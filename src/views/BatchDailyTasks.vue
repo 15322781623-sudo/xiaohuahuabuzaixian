@@ -1290,6 +1290,15 @@
                 </n-button>
                 <n-button
                   size="small"
+                  @click="showGoldFishStatsModal = true"
+                  :disabled="isRunning"
+                  type="success"
+                  ghost
+                >
+                  🐟 金鱼达标账号统计
+                </n-button>
+                <n-button
+                  size="small"
                   @click="executeManualTaskWithRecord('batchClaimConsumeRewards', '领取消耗活动道具', batchClaimConsumeRewards)"
                   :disabled="isRunning || selectedTokens.length === 0"
                 >
@@ -6219,6 +6228,17 @@
       <ConsumeActivityCard />
     </n-modal>
 
+    <!-- 金鱼达标账号统计弹窗 -->
+    <n-modal
+      v-model:show="showGoldFishStatsModal"
+      preset="card"
+      title="🐟 金鱼达标账号统计"
+      style="width: 95%; max-width: 1100px"
+      :segmented="{ content: true }"
+    >
+      <GoldFishStatsCard />
+    </n-modal>
+
     <!-- 批量推图弹窗 -->
     <n-modal
       v-model:show="showPushMapModal"
@@ -6542,6 +6562,7 @@ import YybQrcodeForm from "@/views/TokenImport/yybqrcode.vue";
 import NightmareChallengeCard from "@/components/cards/NightmareChallengeCard.vue";
 import StarTeamCard from "@/components/cards/StarTeamCard.vue";
 import ConsumeActivityCard from "@/components/cards/ConsumeActivityCard.vue";
+import GoldFishStatsCard from "@/components/cards/GoldFishStatsCard.vue";
 import { NightmareAutoBattleService } from "@/utils/nightmareAutoBattle";
 
 // Import batch task modules
@@ -8593,6 +8614,7 @@ const formatDate = (dateStr) => {
 // Helper Modal State
 const showHelperModal = ref(false);
 const showConsumeModal = ref(false);
+const showGoldFishStatsModal = ref(false);
 const helperType = ref("box"); // 'box' | 'fish' | 'recruit'
 const boxCountInfo = ref(null);  // 背包宝箱数量显示
 const helperSettings = reactive({
@@ -10829,6 +10851,22 @@ const deleteTask = (taskId) => {
   if (task) {
     scheduledTasks.value = scheduledTasks.value.filter((t) => t.id !== taskId);
     saveScheduledTasks();
+    // ✅ 删除后同步移除待执行队列中的该任务
+    let removedFromQueue = false;
+    for (let i = pendingTaskQueue.length - 1; i >= 0; i--) {
+      if (pendingTaskQueue[i].id === taskId) {
+        pendingTaskQueue.splice(i, 1);
+        removedFromQueue = true;
+      }
+    }
+    if (removedFromQueue) {
+      syncQueueDisplay();
+      addLog({
+        time: new Date().toLocaleTimeString(),
+        message: `🚫 定时任务 ${task.name} 已删除，已从待执行队列移除`,
+        type: "warning",
+      });
+    }
     addLog({
       time: new Date().toLocaleTimeString(),
       message: `=== 定时任务 ${task.name} 已删除 ===`,
@@ -10859,6 +10897,11 @@ const deleteAllScheduledTasks = () => {
   
   scheduledTasks.value = [];
   saveScheduledTasks();
+  // ✅ 全部删除时清空待执行队列
+  if (pendingTaskQueue.length > 0) {
+    pendingTaskQueue.length = 0;
+    syncQueueDisplay();
+  }
   addLog({
     time: new Date().toLocaleTimeString(),
     message: `=== 已批量删除 ${count} 个定时任务 ===`,
@@ -10873,6 +10916,32 @@ const toggleTaskEnabled = (taskId, enabled) => {
   if (task) {
     task.enabled = enabled;
     saveScheduledTasks();
+    // ✅ 禁用时同步清理待执行队列：已排队等待的该任务不再执行
+    if (!enabled) {
+      let removedFromQueue = false;
+      for (let i = pendingTaskQueue.length - 1; i >= 0; i--) {
+        if (pendingTaskQueue[i].id === taskId) {
+          pendingTaskQueue.splice(i, 1);
+          removedFromQueue = true;
+        }
+      }
+      if (removedFromQueue) {
+        syncQueueDisplay();
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `🚫 定时任务 ${task.name} 已禁用，已从待执行队列移除`,
+          type: "warning",
+        });
+      }
+      // ✅ 若该任务正在执行中，仅提示（已开始的执行不会被中断，但其后不再排队触发）
+      if (currentScheduledTask?.id === taskId) {
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `⚠️ 定时任务 ${task.name} 正在执行中，禁用将在本次执行结束后生效`,
+          type: "warning",
+        });
+      }
+    }
     message.success(`定时任务已${enabled ? "启用" : "禁用"}`);
     addLog({
       time: new Date().toLocaleTimeString(),
@@ -10903,6 +10972,16 @@ const disableAllScheduledTasks = () => {
   if (scheduledTasks.value.length === 0) { message.warning("暂无定时任务"); return; }
   scheduledTasks.value.forEach(t => { t.enabled = false; });
   saveScheduledTasks();
+  // ✅ 全部禁用时清空待执行队列，防止已排队的任务继续执行
+  if (pendingTaskQueue.length > 0) {
+    pendingTaskQueue.length = 0;
+    syncQueueDisplay();
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: `🚫 已全部禁用，清空待执行队列`,
+      type: "warning",
+    });
+  }
   message.success(`已关闭所有 ${scheduledTasks.value.length} 个定时任务`);
   addLog({
     time: new Date().toLocaleTimeString(),
@@ -12431,6 +12510,20 @@ const processPendingQueue = (source = '') => {
     // 已在队列中的任务说明用户需要它执行，时间检查仅作为极端场景的安全兜底
     while (pendingTaskQueue.length > 0) {
       const peek = pendingTaskQueue[0];
+      // ✅ 禁用/删除校验：任务入队后可能被用户禁用或删除，
+      // 出队前须实时复查 scheduledTasks 中该任务仍存在且 enabled，
+      // 否则前序任务结束后仍会执行已被禁用的任务
+      const liveTask = scheduledTasks.value.find((t) => t.id === peek.id);
+      if (!liveTask || !liveTask.enabled) {
+        pendingTaskQueue.shift();
+        syncQueueDisplay(); // 失效任务移除后同步展示
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `🚫 [${source}] 定时任务 ${peek.name} 已被禁用或删除，取消其队列执行（剩余: ${pendingTaskQueue.length}）`,
+          type: 'warning',
+        });
+        continue;
+      }
       const timeCheck = isTaskTimeStillValid(peek, 180);
       if (!timeCheck.valid) {
         pendingTaskQueue.shift();

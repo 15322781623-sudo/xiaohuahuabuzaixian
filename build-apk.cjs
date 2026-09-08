@@ -11,6 +11,7 @@
  *   node build-apk.cjs --skip-upload    # 跳过 R2 上传
  *   node build-apk.cjs --skip-yyb       # 跳过应用宝服务 Go 交叉编译
  *   node build-apk.cjs --clean          # 清理 Gradle 缓存后构建
+ *   node build-apk.cjs --skip-cap-sync  # 跳过 npx cap sync，直接手动同步 web 资源
  */
 
 const { execSync } = require('child_process');
@@ -52,6 +53,7 @@ const SKIP_FRONTEND = args.includes('--skip-build');
 const CLEAN_CACHE = args.includes('--clean');
 const SKIP_UPLOAD = args.includes('--skip-upload');
 const SKIP_YYB = args.includes('--skip-yyb');
+const SKIP_CAP_SYNC = args.includes('--skip-cap-sync');
 const BUILD_TYPE = BUILD_DEBUG ? 'debug' : 'release';
 
 // ========== 工具函数 ==========
@@ -189,6 +191,98 @@ const deleteDir = (dir) => {
   }
 };
 
+/**
+ * 自动探测本机可用的 JDK 主目录。
+ * 优先级：环境变量 JAVA_HOME → 历史硬编码路径 → 常见安装目录（glob）→ PATH 中的 java。
+ * @returns {string} JDK 主目录绝对路径
+ */
+const detectJdkPath = () => {
+  const javaExeName = process.platform === 'win32' ? 'java.exe' : 'java';
+  const javaExe = (home) => path.join(home, 'bin', javaExeName);
+  const validHome = (home) => !!home && fs.existsSync(javaExe(home));
+  const candidates = [];
+
+  // 1) 环境变量 JAVA_HOME（系统级已修正为真实路径时最优先）
+  if (validHome(process.env.JAVA_HOME)) candidates.push(process.env.JAVA_HOME);
+
+  // 2) 历史硬编码路径降级为候选（保留兼容性，消除"唯一硬编码即唯一真相"的脆弱性）
+  const legacyHome = 'C:\\jdk21\\jdk-21.0.8+9';
+  if (validHome(legacyHome)) candidates.push(legacyHome);
+
+  // 3) 常见安装目录下以 jdk* 命名的子目录
+  const globDirs = [
+    'C:\\Program Files\\Java',
+    'C:\\Program Files\\Eclipse Adoptium',
+    'C:\\Program Files\\Microsoft',
+    'C:\\jdk21',
+    ...(process.env.LOCALAPPDATA ? [path.join(process.env.LOCALAPPDATA, 'Programs')] : []),
+    ...(process.env.USERPROFILE ? [path.join(process.env.USERPROFILE, '.jdks')] : []),
+  ];
+  for (const dir of globDirs) {
+    let entries;
+    try {
+      entries = fs.readdirSync(dir);
+    } catch {
+      continue;
+    }
+    for (const name of entries) {
+      if (!/^jdk/i.test(name)) continue;
+      const full = path.join(dir, name);
+      if (validHome(full) && !candidates.includes(full)) candidates.push(full);
+    }
+  }
+
+  // 4) PATH 中的 java（where java 解析）
+  try {
+    const resolved = execSync('where java', { encoding: 'utf-8' })
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .find((s) => s && fs.existsSync(s));
+    if (resolved) {
+      const home = path.dirname(path.dirname(resolved));
+      if (validHome(home) && !candidates.includes(home)) candidates.push(home);
+    }
+  } catch { /* PATH 中无 java，忽略 */ }
+
+  // 逐个验证可执行性（java -version 能输出即为有效）
+  for (const home of candidates) {
+    try {
+      const verLine = execSync(`"${javaExe(home)}" -version 2>&1`, { encoding: 'utf-8' })
+        .split(/\r?\n/)[0] || '';
+      if (/version/.test(verLine)) {
+        log(`探测到 JDK: ${home} (${verLine.trim()})`, 'success');
+        return home;
+      }
+    } catch { /* 不可执行则尝试下一个候选 */ }
+  }
+
+  log(`未自动探测到可用 JDK，回退到 ${legacyHome}`, 'warn');
+  return legacyHome;
+};
+
+/**
+ * 探测当前环境是否会拦截递归删除（受限 fs 保护）。
+ * cap sync 的 update 阶段需要整目录重建，若递归删除被拦截则必然失败，
+ * 并留下"半删除"脏状态（此前 lintVitalRelease 失败即源于此），
+ * 此时应跳过 cap sync 直接手动同步 web 资源。
+ * @returns {boolean} true = 删除正常（可安全执行 cap sync）
+ */
+const probeDeleteCapability = () => {
+  const probeDir = path.join(require('os').tmpdir(), `cap-probe-${process.pid}`);
+  try {
+    fs.mkdirSync(path.join(probeDir, 'sub'), { recursive: true });
+    fs.writeFileSync(path.join(probeDir, 'sub', 'a.txt'), 'probe');
+    fs.rmSync(probeDir, { recursive: true, force: true });
+    return true;
+  } catch (e) {
+    log(`受限环境检测：递归删除被拦截 (${e.message})，将跳过 cap sync 改用手动同步`, 'warn');
+    try {
+      if (fs.existsSync(probeDir)) fs.rmSync(probeDir, { recursive: true, force: true });
+    } catch { /* 清理失败无碍，残留仅在临时目录 */ }
+    return false;
+  }
+};
+
 // ========== 读取版本号 ==========
 const getVersion = () => {
   const pkg = JSON.parse(fs.readFileSync(PACKAGE_JSON_PATH, 'utf-8'));
@@ -303,8 +397,8 @@ const main = async () => {
   const startTime = Date.now();
   const { version, versionCode } = getVersion();
 
-  // 设置正确的 JDK 路径
-  process.env.JAVA_HOME = 'C:\\jdk21\\jdk-21.0.8+9';
+  // 设置正确的 JDK 路径（自动探测：$JAVA_HOME → 已知/常见位置 → PATH）
+  process.env.JAVA_HOME = detectJdkPath();
 
   console.log('');
   log('╔══════════════════════════════════════╗', 'info');
@@ -362,7 +456,15 @@ const main = async () => {
 
     // 步骤 4: Capacitor 同步
     logStep(4, '同步 Capacitor (npx cap sync android)');
-    if (!exec('npx cap sync android')) {
+    // 受限环境（递归删除被拦截）下 cap sync 的整目录重建必然失败，
+    // 直接跳过并改为手动同步 web 资源，避免产生"半删除目录"脏状态。
+    const skipCapSync = SKIP_CAP_SYNC || !probeDeleteCapability();
+    if (skipCapSync) {
+      log('受限环境或指定 --skip-cap-sync：跳过 npx cap sync，直接手动同步 web 资源', 'warn');
+      if (!syncWebAssetsManually()) {
+        throw new Error('手动同步 web 资源失败');
+      }
+    } else if (!exec('npx cap sync android')) {
       log('Capacitor 同步失败，尝试降级为手动同步 web 资源...', 'warn');
       if (!syncWebAssetsManually()) {
         throw new Error('Capacitor 同步失败，且手动同步 web 资源失败');

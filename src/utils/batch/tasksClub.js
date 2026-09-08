@@ -5,6 +5,7 @@
 import { CarresearchItem } from "./constants.js";
 import { XyzwLegionWarWebSocketClient } from "@/utils/xyzwLegionWarWebSocket.js";
 import { LINEUP_RULES } from "@/utils/HeroList.js";
+import { getModuleDelayCompat } from "@/utils/batch/delayManager";
 
 // ===== 营地挑战常量 =====
 // 统帅节点（基础分8）：3、13、23
@@ -36,9 +37,9 @@ export const DEFAULT_CAMP_CHALLENGE_SETTINGS = {
   cowardEnabled: true, // 畏首畏尾总开关：关闭后不因对手过强而退缩
   powerRatio: 1.0, // 对手战力是自己 N 倍时退缩（0.8~2.0）
   quenchRatio: 1.0, // 对手总红淬炼是自己 N 倍时退缩（0.8~2.0）
-  formation: "arena", // arena竞技场阵容 | current不切换
+  formation: "peach", // peach盐场蟠桃预设（账号"盐场蟠桃"配置的预设槽，0=跟随当前不切换）| arena竞技场阵容 | current不切换
   behavior: "airdrop", // airdrop无失败余地转空投 | pause暂停 | useAll次数直接用完
-  maxConsecutiveFail: 3, // 同一对手连续失败上限 1~10
+  maxConsecutiveFail: 2, // 同一对手连续失败上限 1~10（默认2：失败2次就换打其他成员）
 };
 // 对手阵容缓存：同俱乐部共享（按对手俱乐部id/自身俱乐部id+角色id+日期），有效期1天
 export const CAMP_TARGET_CACHE_KEY = "camp-target-team-cache";
@@ -52,10 +53,15 @@ const loadCampSettings = () => {
   try {
     const raw = localStorage.getItem(CAMP_SETTINGS_KEY);
     const s = { ...DEFAULT_CAMP_CHALLENGE_SETTINGS, ...(raw ? JSON.parse(raw) : {}) };
+    // 兼容旧版默认值：曾保存过旧默认（竞技场阵容+屡战屡败3，即未自定义的旧默认组合）时升级为新默认（盐场蟠桃预设+失败2次换人）
+    if (s.formation === "arena" && s.maxConsecutiveFail === 3) {
+      s.formation = "peach";
+      s.maxConsecutiveFail = 2;
+    }
     s.cowardEnabled = s.cowardEnabled !== false;
     s.powerRatio = clampNum(s.powerRatio, 0.8, 2.0, 1.0);
     s.quenchRatio = clampNum(s.quenchRatio, 0.8, 2.0, 1.0);
-    s.maxConsecutiveFail = Math.round(clampNum(s.maxConsecutiveFail, 1, 10, 3));
+    s.maxConsecutiveFail = Math.round(clampNum(s.maxConsecutiveFail, 1, 10, 2));
     if (!Array.isArray(s.excludeLineups)) s.excludeLineups = [];
     return s;
   } catch (e) {
@@ -69,7 +75,7 @@ export const saveCampChallengeSettings = (settings) => {
     s.cowardEnabled = s.cowardEnabled !== false;
     s.powerRatio = clampNum(s.powerRatio, 0.8, 2.0, 1.0);
     s.quenchRatio = clampNum(s.quenchRatio, 0.8, 2.0, 1.0);
-    s.maxConsecutiveFail = Math.round(clampNum(s.maxConsecutiveFail, 1, 10, 3));
+    s.maxConsecutiveFail = Math.round(clampNum(s.maxConsecutiveFail, 1, 10, 2));
     if (!Array.isArray(s.excludeLineups)) s.excludeLineups = [];
     localStorage.setItem(CAMP_SETTINGS_KEY, JSON.stringify(s));
     return s;
@@ -155,7 +161,17 @@ export function createTasksClub(deps) {
     delayConfig,
     currentSettings,
     loadSettings,
+    getModuleDelay,
+    safeDelay,
+    runStreaming,
   } = deps;
+
+  // 集中式延迟管理：营地挑战归入 club→battle 战斗分组，
+  // 跟随批量设置里的"战斗操作"延迟与单账号加速倍率
+  const _getModuleDelay = (moduleName) => {
+    if (typeof getModuleDelay === "function") return getModuleDelay(moduleName);
+    return getModuleDelayCompat(moduleName, batchSettings);
+  };
 
   /**
    * 俱乐部签到
@@ -190,7 +206,7 @@ export function createTasksClub(deps) {
           message: `=== 开始俱乐部签到: ${token.name} ===`,
           type: "info",
         });
-        await ensureConnection(tokenId, tokens.value);
+        await ensureConnection(tokenId);
         if (shouldStop.value) return;
         await tokenStore.sendMessageWithPromise(
           tokenId,
@@ -275,7 +291,7 @@ export function createTasksClub(deps) {
             type: "info",
           });
 
-          await ensureConnection(tokenId, tokens.value);
+          await ensureConnection(tokenId);
 
           addLog({
             time: new Date().toLocaleTimeString(),
@@ -854,7 +870,7 @@ export function createTasksClub(deps) {
             type: "info",
           });
 
-          await ensureConnection(tokenId, tokens.value);
+          await ensureConnection(tokenId);
 
           addLog({
             time: new Date().toLocaleTimeString(),
@@ -1050,7 +1066,7 @@ export function createTasksClub(deps) {
           type: "info",
         });
 
-        await ensureConnection(tokenId, tokens.value);
+        await ensureConnection(tokenId);
 
         addLog({
           time: new Date().toLocaleTimeString(),
@@ -1164,7 +1180,7 @@ export function createTasksClub(deps) {
           type: "info",
         });
 
-        await ensureConnection(tokenId, tokens.value);
+        await ensureConnection(tokenId);
 
         addLog({
           time: new Date().toLocaleTimeString(),
@@ -1282,7 +1298,7 @@ export function createTasksClub(deps) {
           type: "info",
         });
 
-        await ensureConnection(tokenId, tokens.value);
+        await ensureConnection(tokenId);
 
         addLog({
           time: new Date().toLocaleTimeString(),
@@ -1397,7 +1413,7 @@ export function createTasksClub(deps) {
           type: "info",
         });
 
-        await ensureConnection(tokenId, tokens.value);
+        await ensureConnection(tokenId);
 
         await tokenStore.sendMessageWithPromise(
           tokenId,
@@ -1484,7 +1500,7 @@ export function createTasksClub(deps) {
           type: "info",
         });
         
-        await ensureConnection(tokenId, tokens.value);
+        await ensureConnection(tokenId);
         
         const roleInfo = await tokenStore.sendGetRoleInfo(tokenId);
         const itemId = 1037;
@@ -1708,7 +1724,7 @@ export function createTasksClub(deps) {
           type: "info",
         });
 
-        await ensureConnection(tokenId, tokens.value);
+        await ensureConnection(tokenId);
 
         const getCommandDelay = () => batchSettings.commandDelay || 500;
 
@@ -1970,7 +1986,7 @@ export function createTasksClub(deps) {
           type: "info",
         });
 
-        await ensureConnection(tokenId, tokens.value);
+        await ensureConnection(tokenId);
 
         const getCommandDelay = () => batchSettings.commandDelay || 500;
 
@@ -2187,28 +2203,21 @@ export function createTasksClub(deps) {
     shouldStop.value = false;
 
     const settings = { ...loadCampSettings(), ...(customSettings || {}) };
+    // 兼容旧版默认值：任务级/全局保存过旧默认（竞技场阵容+屡战屡败3）时同样升级为新默认
+    if (settings.formation === "arena" && settings.maxConsecutiveFail === 3) {
+      settings.formation = "peach";
+      settings.maxConsecutiveFail = 2;
+    }
 
     selectedTokens.value.forEach((id) => {
       tokenStatus.value[id] = "waiting";
     });
 
-    for (let index = 0; index < selectedTokens.value.length; index++) {
-      if (shouldStop.value) break;
-
-      if (index > 0 && batchSettings.accountSwitchDelay > 0) {
-        addLog({
-          time: new Date().toLocaleTimeString(),
-          message: `等待 ${batchSettings.accountSwitchDelay}秒 后切换账号...`,
-          type: "info",
-        });
-        await new Promise((r) =>
-          setTimeout(r, batchSettings.accountSwitchDelay * 1000),
-        );
-      }
-
-      const tokenId = selectedTokens.value[index];
-      tokenStatus.value[tokenId] = "running";
+    // 单个账号的完整营地挑战流程（由下方并发调度按设置的最大并发数执行）
+    const processToken = async (tokenId) => {
+      if (shouldStop.value) return;
       const token = tokens.value.find((t) => t.id === tokenId);
+      tokenStatus.value[tokenId] = "running";
 
       // 出战阵容切换/还原状态（与竞技场战斗逻辑一致，finally 中还原）
       let campFormationSwitched = false;
@@ -2221,11 +2230,13 @@ export function createTasksClub(deps) {
           type: "info",
         });
 
-        await ensureConnection(tokenId, tokens.value);
+        await ensureConnection(tokenId);
         if (shouldStop.value) return;
 
-        const cmdDelay = batchSettings.commandDelay || 500;
-        const delay = () => new Promise((r) => setTimeout(r, cmdDelay));
+        // 命令间隔延迟：走集中式延迟管理器（club→battle 战斗分组，
+        // 跟随批量设置里的延迟与单账号加速倍率）
+        const delay = () =>
+          new Promise((r) => setTimeout(r, _getModuleDelay("club")));
 
         const send = (cmd, params = {}, timeout = 8000) =>
           tokenStore.sendMessageWithPromise(tokenId, cmd, params, timeout);
@@ -2238,6 +2249,81 @@ export function createTasksClub(deps) {
           typeof r.body === "object"
             ? r.body
             : r;
+
+        // 领取营地奖励（与「营地奖励领取」同一口径 club_taskclaim）：
+        // 读取 taskClaimedMap 跳过已领取档位，其余按 confId 1~4 依次尝试领取，
+        // 是否达标交给服务端裁决（未达标/已领取等业务码仅提示，不阻塞流程）
+        const claimCampTaskRewards = async (fallbackInfo) => {
+          const CLAIM_CONF = [
+            { id: 1, name: "挑战3次奖励" },
+            { id: 2, name: "区域1全通关奖励" },
+            { id: 3, name: "区域2通关奖励" },
+            { id: 4, name: "区域3通关奖励" },
+          ];
+          try {
+            let freshInfo = fallbackInfo;
+            try {
+              freshInfo = unwrap(await send("club_getinfo", {}, 8000));
+            } catch (e) {
+              /* 拉取失败沿用传入的营地信息 */
+            }
+            const siege = freshInfo?.siege || fallbackInfo?.siege || {};
+            const claimedMap = siege.taskClaimedMap || {};
+            const claimedSet = new Set(
+              Object.keys(claimedMap).map((k) => Number(k)),
+            );
+            let claimCnt = 0;
+            for (const conf of CLAIM_CONF) {
+              if (shouldStop.value) break;
+              if (claimedSet.has(conf.id)) continue;
+              try {
+                await send("club_taskclaim", { confId: conf.id }, 5000);
+                await delay();
+                claimCnt++;
+                addLog({
+                  time: new Date().toLocaleTimeString(),
+                  message: `${token.name} 领取营地奖励成功：${conf.name}`,
+                  type: "success",
+                });
+              } catch (e) {
+                const errMsg = e.message || "";
+                if (errMsg.includes("13000160") || errMsg.includes("200020")) {
+                  // 13000160=奖励未达标；200020=未达标奖励无法领取（服务端统一业务码）
+                  addLog({
+                    time: new Date().toLocaleTimeString(),
+                    message: `${token.name} ${conf.name}：未达标奖励无法领取`,
+                    type: "info",
+                  });
+                } else if (/2600040|2600080|2600060|2300280/.test(errMsg)) {
+                  addLog({
+                    time: new Date().toLocaleTimeString(),
+                    message: `${token.name} ${conf.name}：${errMsg}`,
+                    type: "info",
+                  });
+                } else {
+                  addLog({
+                    time: new Date().toLocaleTimeString(),
+                    message: `${token.name} 领取营地奖励 ${conf.id} 失败: ${errMsg}`,
+                    type: "error",
+                  });
+                }
+              }
+            }
+            if (claimCnt > 0) {
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `${token.name} 本轮共领取 ${claimCnt} 项营地奖励`,
+                type: "success",
+              });
+            }
+          } catch (e) {
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `${token.name} 领取营地奖励阶段失败: ${e.message}`,
+              type: "error",
+            });
+          }
+        };
 
         // ---------- 1. 自身信息 ----------
         const roleInfo = unwrap(await send("role_getroleinfo", {}, 15000));
@@ -2257,7 +2343,7 @@ export function createTasksClub(deps) {
           type: "info",
         });
 
-        // ---------- 2. 营地信息 ----------
+        // 营地挑战日检查
         const dayKey = String(new Date().getDay());
         if (!["2", "3", "4"].includes(dayKey)) {
           addLog({
@@ -2266,15 +2352,85 @@ export function createTasksClub(deps) {
             type: "warning",
           });
           tokenStatus.value[tokenId] = "completed";
-          continue;
+          return;
+        }
+
+        // ---------- 2. 营地信息（提前拉取：开局判断今日击杀任务是否已完成） ----------
+        const now = new Date();
+        const yymmdd =
+          String(now.getFullYear() % 100).padStart(2, "0") +
+          String(now.getMonth() + 1).padStart(2, "0") +
+          String(now.getDate()).padStart(2, "0");
+        const todayKey = yymmdd;
+        const todayKeyFull = `${now.getFullYear()}${String(
+          now.getMonth() + 1,
+        ).padStart(2, "0")}${String(now.getDate()).padStart(2, "0")}`;
+
+        const clubInfo = unwrap(await send("club_getinfo", {}, 8000));
+        const oppoDay = clubInfo?.club?.oppoMap?.[dayKey];
+        const defendersRaw = oppoDay?.defenders || {};
+
+        if (Object.keys(defendersRaw).length === 0) {
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `${token.name} 今日营地没有可挑战对手`,
+            type: "warning",
+          });
+          tokenStatus.value[tokenId] = "completed";
+          return;
+        }
+
+        // 今日已用次数与营地任务进度
+        const siegeMap = clubInfo?.siege?.attackMap || {};
+        const siegeToday = siegeMap[todayKey] || siegeMap[todayKeyFull] || {};
+        let attackCnt = Number(siegeToday.attackCnt || 0);
+        let killCnt = Number(siegeToday.aSuccessCnt || 0);
+        // 挑战目标 = 通行证对应的击败上限（无通行证 3 杀 / 有效通行证 5 杀）。
+        // 开局检测：今日击败已达目标上限、或攻击次数已用完，
+        // 则无需真人挑战直接领奖（「击败3名敌人」等营地任务奖励在领奖阶段一并领取）
+        if (killCnt >= maxKill || attackCnt >= maxAttack) {
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `${token.name} 开局检测：今日已击败 ${killCnt}/${maxKill}、攻击 ${attackCnt}/${maxAttack}，跳过挑战直接领奖`,
+            type: "success",
+          });
+          await claimCampTaskRewards(clubInfo);
+          tokenStatus.value[tokenId] = "completed";
+          return;
         }
 
         // ---------- 出战阵容（与竞技场战斗相同的切换/还原逻辑） ----------
         let battleTeam = null;
 
-        if (settings.formation === "arena") {
+        // 出战阵容来源：
+        //  - peach：盐场蟠桃预设（读取账号设置"盐场蟠桃"的预设槽 1-6；配置为 0=跟随当前出战阵容时不切换）
+        //  - arena：竞技场阵容（旧选项，仅兼容历史保存值）
+        //  - 其它（current）：不切换，使用当前出战阵容
+        let formationMode = "current";
+        let targetTeamId = 1;
+        let formationLabel = "当前阵容";
+        if (settings.formation === "arena" || settings.formation === "peach") {
           const tokenSettings = loadSettings ? loadSettings(tokenId) || {} : {};
-          const teamId = Number(tokenSettings?.arenaFormation || 1);
+          const isPeach = settings.formation === "peach";
+          const raw = isPeach
+            ? Number(tokenSettings?.saltFieldPeachFormation || 0)
+            : Number(tokenSettings?.arenaFormation || 1);
+          if (isPeach && raw < 1) {
+            // 盐场蟠桃预设 0 = 跟随当前出战阵容，无需切换
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `${token.name} 盐场蟠桃预设配置为跟随当前出战阵容（0），不切换阵容`,
+              type: "info",
+            });
+          } else {
+            formationMode = "switch";
+            targetTeamId = raw < 1 || raw > 6 ? 1 : raw; // 非法值回退阵容 1
+            formationLabel = `${isPeach ? "盐场蟠桃预设" : "竞技场阵容"}${targetTeamId}`;
+          }
+        }
+
+        if (formationMode === "switch") {
+          const teamId = targetTeamId;
 
           // 解析角色队伍数据（切换阵容响应 / 当前角色信息通用）
           const parseRoleTeam = (r) => {
@@ -2311,7 +2467,7 @@ export function createTasksClub(deps) {
           if (currentFormation === teamId) {
             addLog({
               time: new Date().toLocaleTimeString(),
-              message: `${token.name} 当前已是竞技场阵容${teamId}，无需切换`,
+              message: `${token.name} 当前已是${formationLabel}，无需切换`,
               type: "success",
             });
           } else {
@@ -2337,7 +2493,7 @@ export function createTasksClub(deps) {
             } catch (e) {
               addLog({
                 time: new Date().toLocaleTimeString(),
-                message: `${token.name} 切换竞技场阵容失败: ${e.message}，尝试强制切换`,
+                message: `${token.name} 切换${formationLabel}失败: ${e.message}，尝试强制切换`,
                 type: "warning",
               });
             }
@@ -2359,7 +2515,7 @@ export function createTasksClub(deps) {
               await delay();
               addLog({
                 time: new Date().toLocaleTimeString(),
-                message: `${token.name} 成功切换到竞技场阵容${teamId}，切换后战力 ${fmtPower(selfPower)}`,
+                message: `${token.name} 成功切换到${formationLabel}，切换后战力 ${fmtPower(selfPower)}`,
                 type: "success",
               });
             }
@@ -2367,7 +2523,7 @@ export function createTasksClub(deps) {
         }
 
         if (!battleTeam) {
-          // 未切换（当前已是竞技场阵容）/ 不切换 / 切换失败兜底：使用当前阵容
+          // 未切换（当前已是目标阵容）/ 不切换 / 切换失败兜底：使用当前阵容
           const bt = {};
           for (const [pos, hero] of Object.entries(role.battleTeam || {})) {
             const hid = hero?.heroId ?? hero?.id;
@@ -2381,39 +2537,9 @@ export function createTasksClub(deps) {
         const teamSetParams = { lordWeaponId, petUId, battleTeam };
         addLog({
           time: new Date().toLocaleTimeString(),
-          message: `${token.name} 出战阵容: ${Object.values(battleTeam).join(", ")}（${settings.formation === "arena" ? "竞技场阵容" : "当前阵容"}）`,
+          message: `${token.name} 出战阵容: ${Object.values(battleTeam).join(", ")}（${formationLabel}）`,
           type: "info",
         });
-
-        const now = new Date();
-        const yymmdd =
-          String(now.getFullYear() % 100).padStart(2, "0") +
-          String(now.getMonth() + 1).padStart(2, "0") +
-          String(now.getDate()).padStart(2, "0");
-        const todayKey = yymmdd;
-        const todayKeyFull = `${now.getFullYear()}${String(
-          now.getMonth() + 1,
-        ).padStart(2, "0")}${String(now.getDate()).padStart(2, "0")}`;
-
-        const clubInfo = unwrap(await send("club_getinfo", {}, 8000));
-        const oppoDay = clubInfo?.club?.oppoMap?.[dayKey];
-        const defendersRaw = oppoDay?.defenders || {};
-
-        if (Object.keys(defendersRaw).length === 0) {
-          addLog({
-            time: new Date().toLocaleTimeString(),
-            message: `${token.name} 今日营地没有可挑战对手`,
-            type: "warning",
-          });
-          tokenStatus.value[tokenId] = "completed";
-          continue;
-        }
-
-        // 今日已用次数
-        const siegeMap = clubInfo?.siege?.attackMap || {};
-        const siegeToday = siegeMap[todayKey] || siegeMap[todayKeyFull] || {};
-        let attackCnt = Number(siegeToday.attackCnt || 0);
-        let killCnt = Number(siegeToday.aSuccessCnt || 0);
 
         // 构建防守者模型
         const defenders = {};
@@ -2912,61 +3038,7 @@ export function createTasksClub(deps) {
         });
 
         // ---------- 领取营地任务奖励 ----------
-        try {
-          const freshInfo = unwrap(await send("club_getinfo", {}, 8000));
-          const siege = freshInfo?.siege || clubInfo?.siege || {};
-          const taskProgress = siege.taskProgress || {};
-          const taskClaimedMap = siege.taskClaimedMap || {};
-          const claimedKeyMap = { 1: "3", 2: "2", 3: "1", 4: "4" };
-          const claimableIds = [];
-          for (const id of [1, 2, 3]) {
-            if (
-              taskProgress[String(id)] === 1 &&
-              !taskClaimedMap[claimedKeyMap[id]]
-            ) {
-              claimableIds.push(id);
-            }
-          }
-          if (
-            (Number(taskProgress["4"]) || 0) >= 3 &&
-            !taskClaimedMap[claimedKeyMap[4]]
-          ) {
-            claimableIds.push(4);
-          }
-
-          if (claimableIds.length === 0) {
-            addLog({
-              time: new Date().toLocaleTimeString(),
-              message: `${token.name} 没有可领取的营地任务奖励`,
-              type: "warning",
-            });
-          } else {
-            for (const confId of claimableIds) {
-              if (shouldStop.value) break;
-              try {
-                await send("club_taskclaim", { confId }, 5000);
-                await delay();
-                addLog({
-                  time: new Date().toLocaleTimeString(),
-                  message: `${token.name} 成功领取营地任务 ${confId} 奖励`,
-                  type: "success",
-                });
-              } catch (e) {
-                addLog({
-                  time: new Date().toLocaleTimeString(),
-                  message: `${token.name} 领取营地任务 ${confId} 失败: ${e.message}`,
-                  type: "error",
-                });
-              }
-            }
-          }
-        } catch (e) {
-          addLog({
-            time: new Date().toLocaleTimeString(),
-            message: `${token.name} 领取营地任务奖励阶段失败: ${e.message}`,
-            type: "error",
-          });
-        }
+        await claimCampTaskRewards(clubInfo);
 
         tokenStatus.value[tokenId] = "completed";
       } catch (error) {
@@ -3035,6 +3107,23 @@ export function createTasksClub(deps) {
             type: "info",
           });
         }
+      }
+    };
+
+    // 并发控制：按批量设置里的最大并发数（任务级 maxActive / 全局）同时挑战多个账号，
+    // 每个账号的 WebSocket 连接槽仍由连接池统一限制
+    const tokenIds = [...selectedTokens.value];
+    const maxConcurrent = Math.max(1, Number(batchSettings.maxActive) || 1);
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: `营地挑战批量执行：共 ${tokenIds.length} 个账号，并发数 ${maxConcurrent}（连接槽由连接池控制）`,
+      type: "info",
+    });
+    if (typeof runStreaming === "function") {
+      await runStreaming(tokenIds, processToken, maxConcurrent);
+    } else {
+      for (const tokenId of tokenIds) {
+        await processToken(tokenId);
       }
     }
 

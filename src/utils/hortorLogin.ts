@@ -145,7 +145,7 @@ export const hortorLoginWithCode = async (
         gameId: "xyzwprod",
         code,
         gameTp: "minigame",
-        version: "2.43.3-wx",
+        version: "2.44.2-wx",
         sysInfo:
           '{"system":"Android","hortorSDKVersion":"4.0.6-cn","model":"22081212C","brand":"Redmi"}',
         channel: "hortor",

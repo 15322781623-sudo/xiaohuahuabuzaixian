@@ -755,89 +755,23 @@ export function createTasksDungeon(deps) {
     message.success("批量梦境购买结束");
   };
 
-  // 灯神势力信息：魏1/蜀2/吴3/群4/深海5（深海最多10层，其余17层）
+  // 灯神势力信息：魏1/蜀2/吴3/群4/深海5（深海不限阵营、最多10层；魏蜀吴群最多17层）
   const GENIE_NAMES = { 1: "魏国", 2: "蜀国", 3: "吴国", 4: "群雄", 5: "深海" };
-
-  // 武将信息表（heroId -> { name, club }），用于灯神挑战自动匹配"该国纯阵营"预设阵容
-  // 来源：咸鱼之王武将配置（101-314 段）
-  const GENIE_HERO_INFO = {
-    101: { name: "司马懿", club: "魏国" },
-    102: { name: "郭嘉", club: "魏国" },
-    103: { name: "关羽", club: "蜀国" },
-    104: { name: "诸葛亮", club: "蜀国" },
-    105: { name: "周瑜", club: "吴国" },
-    106: { name: "太史慈", club: "吴国" },
-    107: { name: "吕布", club: "群雄" },
-    108: { name: "华佗", club: "群雄" },
-    109: { name: "甄姬", club: "魏国" },
-    110: { name: "黄月英", club: "蜀国" },
-    111: { name: "孙策", club: "吴国" },
-    112: { name: "贾诩", club: "群雄" },
-    113: { name: "曹仁", club: "魏国" },
-    114: { name: "姜维", club: "蜀国" },
-    115: { name: "孙坚", club: "吴国" },
-    116: { name: "公孙瓒", club: "群雄" },
-    117: { name: "典韦", club: "魏国" },
-    118: { name: "赵云", club: "蜀国" },
-    119: { name: "大乔", club: "吴国" },
-    120: { name: "张角", club: "群雄" },
-    121: { name: "鲁肃", club: "吴国" },
-    201: { name: "徐晃", club: "魏国" },
-    202: { name: "荀彧", club: "魏国" },
-    203: { name: "典韦", club: "魏国" },
-    204: { name: "张飞", club: "蜀国" },
-    205: { name: "赵云", club: "蜀国" },
-    206: { name: "庞统", club: "蜀国" },
-    207: { name: "鲁肃", club: "吴国" },
-    208: { name: "陆逊", club: "吴国" },
-    209: { name: "甘宁", club: "吴国" },
-    210: { name: "貂蝉", club: "群雄" },
-    211: { name: "董卓", club: "群雄" },
-    212: { name: "张角", club: "群雄" },
-    213: { name: "张辽", club: "魏国" },
-    214: { name: "夏侯惇", club: "魏国" },
-    215: { name: "许褚", club: "魏国" },
-    216: { name: "夏侯渊", club: "魏国" },
-    217: { name: "魏延", club: "蜀国" },
-    218: { name: "黄忠", club: "蜀国" },
-    219: { name: "马超", club: "蜀国" },
-    220: { name: "马岱", club: "蜀国" },
-    221: { name: "吕蒙", club: "吴国" },
-    222: { name: "黄盖", club: "吴国" },
-    223: { name: "蔡文姬", club: "魏国" },
-    224: { name: "小乔", club: "吴国" },
-    225: { name: "袁绍", club: "群雄" },
-    226: { name: "华雄", club: "群雄" },
-    227: { name: "颜良", club: "群雄" },
-    228: { name: "文丑", club: "群雄" },
-    301: { name: "周泰", club: "吴国" },
-    302: { name: "许攸", club: "魏国" },
-    303: { name: "于禁", club: "魏国" },
-    304: { name: "张星彩", club: "蜀国" },
-    305: { name: "关银屏", club: "蜀国" },
-    306: { name: "关平", club: "蜀国" },
-    307: { name: "程普", club: "吴国" },
-    308: { name: "张昭", club: "吴国" },
-    309: { name: "陆绩", club: "吴国" },
-    310: { name: "吕玲绮", club: "群雄" },
-    311: { name: "潘凤", club: "群雄" },
-    312: { name: "邢道荣", club: "群雄" },
-    313: { name: "祝融夫人", club: "蜀国" },
-    314: { name: "孟获", club: "蜀国" },
-  };
+  // 深海挑战统计键（role.statistics）：值=本周已用次数；role.statisticsTime 同键记录最近一次挑战时间，
+  // 仅当最近一次挑战落在"本周一 00:00 之后"才计为本周已用，否则本周按 0 处理（每周一自动刷新）
+  const WEEKLY_GENIE_KEY = "pearl:genie:battle";
 
   /**
    * 灯神挑战
-   * 按用户指定的势力（魏/蜀/吴/群/深海）逐层挑战灯神。魏蜀吴群玩法要求挑战某国时上阵 5 名该国武将，
-   * 深海(5)不限阵营（任意阵容均可）；使用方式：统一使用手动指定的预设槽 targetFormation（1-6）挑战所有势力
-   * （跨势力共用该队，若与该国阵营不符服务器会拒绝）；已取消"自动按势力匹配该国纯阵营队"。
-   * 每次挑战由服务器按自身进度自动发起（role.genie 记录"已通关层"-1：12=已通关游戏内第13层、挑战第14层；日志显示通关层=值+1、挑战层=值+2），赢则继续下一层，
-   * 失败/出错/次数用尽则停止该势力。次数周期：魏蜀吴群按"每日"（共享）、深海(5)按"每周一刷新"独立计数（键 pearl:genie:battle，固定 10 次）。
+   * 按用户指定的势力（魏/蜀/吴/群/深海）逐层挑战灯神，使用批量设置中选择的预设阵容。
+   * 魏蜀吴群：从该势力"当前进度层"（role.genie 已通关数 + 1）开始，赢则推进下一层；
+   * 失败不停止，停留当前层继续挑战直到当日次数用尽/全部通关/出错或结果无法判定才停止该势力；每日 10 次（四国共享）。
+   * 深海(5)：不限阵营，按账号设置的"深海预设阵容"逐层挑战（最高 10 层），次数为每周 10 次（每周一刷新），与魏蜀吴群互不影响。
    * @param {number[]} [genieIds=[1,2,3,4]] - 要挑战的势力 id 列表（魏1/蜀2/吴3/群4/深海5）
-   * @param {number} [formation=1] - 指定预设编号（1-6），所有势力共用该队；0/非法值回退为 1
-   * @param {object|number} [options={}] - 附加配置；可传 { dailyLimit: 每日总次数上限(默认10) } 或直接传数字
+   * @param {number} [formation=1] - 使用的预设阵容编号（1-6）
+   * @param {object|number} [options={}] - 附加配置；可传 { dailyLimit: 每日总次数上限(默认10) } 或 { weeklyLimit: 深海每周次数上限(默认10) }
    */
-  const batchGenieChallenge = async (genieIds = [1, 2, 3, 4], formation = 0, options = {}) => {
+  const batchGenieChallenge = async (genieIds = [1, 2, 3, 4], formation = 1, options = {}) => {
     const genieOpts = options && typeof options === "object" ? options : { dailyLimit: Number(options) || undefined };
     const genieDailyLimit = Math.max(1, Math.floor(Number(genieOpts.dailyLimit) || 10));
     if (selectedTokens.value.length === 0)
@@ -847,14 +781,10 @@ export function createTasksDungeon(deps) {
       ? genieIds.filter((g) => GENIE_NAMES[g] !== undefined)
       : [1, 2, 3, 4];
     if (targetGenieIds.length === 0) {
-      message.warning("灯神挑战：请至少选择一个势力（魏/蜀/吴/群）");
+      message.warning("灯神挑战：请至少选择一个势力（魏/蜀/吴/群/深海）");
       return;
     }
-    // 阵容固定使用手动指定的预设槽（1-6），所有势力共用同一队；已取消"0=自动匹配该国纯阵营队"。
-    // 兼容历史值 0 / 非法值：一律回退到阵容 1。
-    let targetFormation = Math.floor(Number(formation));
-    if (!(targetFormation >= 1 && targetFormation <= 6))
-      targetFormation = 1;
+    const targetFormation = Number(formation) || 1;
     const targetGenieNames = targetGenieIds.map((g) => GENIE_NAMES[g]).join("、");
 
     isRunning.value = true;
@@ -890,23 +820,16 @@ export function createTasksDungeon(deps) {
           return res?.role || res?.data?.role || {};
         };
 
-        // 灯神挑战次数上限：魏蜀吴群为"每日总次数"（四国共享，默认 10 次/天，dailyLimit 可配置）；
-        // 深海(5)为"每周 10 次"（每周一 00:00 刷新，与深海灯神免费扫荡同步），固定上限 WEEKLY_GENIE_LIMIT
+        // 挑战次数上限：魏蜀吴群为每日共享（默认 10 次/天）；深海为每周独立（默认 10 次/周，每周一刷新）
         const dailyLimit = genieDailyLimit;
-        const WEEKLY_GENIE_KEY = "pearl:genie:battle"; // 深海挑战统计键：statistics=本周已用，statisticsTime=最近一次挑战时间
-        const WEEKLY_GENIE_LIMIT = 10; // 深海挑战每周可挑战次数
+        const weeklyLimit = Math.max(1, Math.floor(Number(genieOpts.weeklyLimit) || 10));
 
         // 从 role 探测"已用灯神挑战次数"：
-        // 魏蜀吴群按"今日"判定，服务器把次数记录在 role.statistics / role.statisticsTime（键随版本可能变化）；
-        // 深海按"本周一 00:00 起"判定（statistics 值仅在最近一次挑战落在本周内时才计为本周已用，否则本周为 0）。
+        // 服务器把次数记录在 role.statistics / role.statisticsTime（键随版本可能变化）。
         const probeKeys = [
           "genie:challenge", "genie:battle", "genie:daily:challenge",
           "genie:daily:battle", "genie:fight", "genie:daily:fight",
         ];
-        const today0 = new Date();
-        today0.setHours(0, 0, 0, 0);
-        const monday0 = new Date(today0);
-        monday0.setDate(monday0.getDate() - ((monday0.getDay() + 6) % 7)); // 本周一 00:00
         const toMs = (v) => {
           if (v === undefined || v === null || v === "")
             return null;
@@ -915,31 +838,34 @@ export function createTasksDungeon(deps) {
             return null;
           return n < 1e12 ? n * 1000 : n; // 兼容秒/毫秒时间戳
         };
-        const isToday = (v) => {
-          const ms = toMs(v);
-          return ms !== null && ms >= today0.getTime();
-        };
-        const isThisWeek = (v) => {
-          const ms = toMs(v);
-          return ms !== null && ms >= monday0.getTime();
-        };
         const detectUsed = (role, genieId) => {
           const stats = (role && (role.statistics || role.stats)) || {};
           const timeMap = (role && (role.statisticsTime || role.statsTime)) || {};
           if (genieId === 5) {
-            // 深海挑战：周计数。最近一次挑战在本周内 → statistics 即本周已用；不在本周/无记录 → 本周 0
+            // 深海挑战：周计数。最近一次挑战在本周内 → statistics 即本周已用；不在本周/无记录 → 本周为 0
+            const now = new Date();
+            const monday0 = new Date(now);
+            monday0.setHours(0, 0, 0, 0);
+            monday0.setDate(monday0.getDate() - ((monday0.getDay() + 6) % 7)); // 本周一 00:00
+            const lastTs = toMs(timeMap[WEEKLY_GENIE_KEY]);
             const rawUsed = Math.max(0, Math.floor(Number(stats[WEEKLY_GENIE_KEY]) || 0));
             return {
               key: WEEKLY_GENIE_KEY,
-              used: isThisWeek(timeMap[WEEKLY_GENIE_KEY]) ? rawUsed : 0,
+              used: lastTs !== null && lastTs >= monday0.getTime() ? rawUsed : 0,
             };
           }
+          const today0 = new Date();
+          today0.setHours(0, 0, 0, 0);
+          const isToday = (v) => {
+            const ms = toMs(v);
+            return ms !== null && ms >= today0.getTime();
+          };
           for (const key of probeKeys) {
             if (isToday(timeMap[key])) {
               return { key, used: Math.max(0, Math.floor(Number(stats[key]) || 0)) };
             }
           }
-          // 兜底：扫描所有含 genie 且今天有记录的键（排除免费扫荡/购买类与深海周计数键 pearl:genie:battle，取数值最大的作为挑战计数）
+          // 兜底：扫描所有含 genie 且今天有记录的键（排除深海周统计键/免费扫荡/购买类，取数值最大的作为挑战计数）
           const found = Object.keys(timeMap)
             .filter((k) => /genie|Genie/.test(k) && k !== WEEKLY_GENIE_KEY && isToday(timeMap[k]) && !/(free|sweep|buy|benefit)/i.test(k))
             .map((k) => ({ key: k, used: Math.max(0, Math.floor(Number(stats[k]) || 0)) }))
@@ -951,89 +877,50 @@ export function createTasksDungeon(deps) {
         if (shouldStop.value)
           return;
         const petUId = role?.pet?.petUId || role?.petUId || "";
-        const detectedToday = detectUsed(role, targetGenieIds[0] || 1);
-        let usedToday = detectedToday ? detectedToday.used : 0; // 已用次数（读不到时为本地计数）
-        let usedTodayKnown = !!detectedToday;
 
         await new Promise((r) => setTimeout(r, _getModuleDelay('tower')));
 
         // 2. 获取预设队伍（阵容 + 主公武器）
-        // 说明：每次 presetteam_getinfo 都是实时读取服务器，工具侧无缓存；
-        // 但游戏端修改预设后到服务器之间可能存在同步窗口，因此在需要时可重复拉取（见下方 pickedNeedRefresh 逻辑）
-        let presetInfo = {};
-        let presetTeams = [];
-        const loadPresetTeams = async () => {
+        // 说明：presetteam_getinfo 每次实时读取服务器，但游戏端刚保存预设时服务器存在同步窗口
+        // （仅发 getinfo 可能读到旧数据），需要"切换保存"动作触发服务器把账号最新预设同步到当前会话，
+        // 这与「游戏功能→阵容卡片→刷新数据」的内部逻辑一致（getinfo→saveteam 切到其他槽→切回原槽→再 getinfo）。
+        // 因此挑战开始时先执行一次该刷新机制，并在每个势力开始前重读一次，批量运行期间游戏端修改阵容也能被感知。
+        const loadPresetTeam = async () => {
           const presetTeamRes = await tokenStore.sendMessageWithPromise(
             tokenId,
             "presetteam_getinfo",
             {},
             batchSettings.defaultCommandTimeout || 5000,
           );
-          presetInfo =
+          const presetInfo =
             presetTeamRes?.presetTeamInfo?.presetTeamInfo
             || presetTeamRes?.presetTeamInfo
             || presetTeamRes?.presetTeamMap
             || {};
-          // 解析全部预设阵容（编号 1..8），供"自动匹配该国纯阵营队"使用
-          presetTeams = [];
-          for (let pi = 1; pi <= 8; pi++) {
-            const t = presetInfo[String(pi)] || presetInfo[pi] || {};
-            if (t?.teamInfo && Object.keys(t.teamInfo).length > 0) {
-              presetTeams.push({ no: pi, data: t });
+          let teamData = presetInfo[String(targetFormation)] || presetInfo[targetFormation] || {};
+          if (!teamData?.teamInfo || Object.keys(teamData.teamInfo).length === 0) {
+            // 目标队伍为空时回退到第一个有阵容的队伍
+            const firstValid = Object.entries(presetInfo).find(([, t]) => t?.teamInfo && Object.keys(t.teamInfo).length > 0);
+            if (firstValid) {
+              teamData = firstValid[1];
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `⚠️ ${token.name} 预设阵容${targetFormation}为空，自动使用队伍${firstValid[0]}`,
+                type: "warning",
+              });
             }
           }
-        };
-        // 提取队伍：上阵武将(槽位->heroId) + 主公武器
-        const parseTeam = (td) => {
-          const bt = {};
-          for (const [slot, hero] of Object.entries(td?.teamInfo || {})) {
+          const lordWeaponId = teamData?.weapon?.weaponId || 0;
+          const battleTeam = {};
+          for (const [slot, hero] of Object.entries(teamData?.teamInfo || {})) {
             if (hero?.heroId !== undefined && hero?.heroId !== null) {
-              bt[slot] = hero.heroId;
+              battleTeam[slot] = hero.heroId;
             }
           }
-          return { battleTeam: bt, lordWeaponId: Number(td?.weapon?.weaponId) || 0 };
+          return { presetInfo, teamData, lordWeaponId, battleTeam };
         };
-        // 阵营统计辅助
-        const countClubs = (ids) => {
-          const m = {};
-          for (const h of ids) {
-            const c = (GENIE_HERO_INFO[h] && GENIE_HERO_INFO[h].club) || "未知";
-            m[c] = (m[c] || 0) + 1;
-          }
-          const parts = Object.entries(m).map(([c, n]) => `${c}${n}`);
-          return parts.length ? parts.join("/") : "空";
-        };
-        // 摘要文本：全部预设槽的阵营统计 + 纯国队槽，用于核对服务器是否已同步游戏端修改
-        const buildPresetSummary = () => {
-          if (presetTeams.length === 0) return "";
-          const slotsSummary = presetTeams
-            .map((pt) => {
-              const ids = Object.values(parseTeam(pt.data).battleTeam);
-              return `#${pt.no}(${ids.length}人:${countClubs(ids)})`;
-            })
-            .join("  ");
-          const pureSlots = presetTeams
-            .filter((pt) => {
-              const ids = Object.values(parseTeam(pt.data).battleTeam);
-              const clubs = new Set(ids.map((h) => (GENIE_HERO_INFO[h] && GENIE_HERO_INFO[h].club) || ""));
-              return ids.length >= 5 && clubs.size === 1;
-            })
-            .map((pt) => {
-              const ids = Object.values(parseTeam(pt.data).battleTeam);
-              return `#${pt.no}(纯${(GENIE_HERO_INFO[ids[0]] && GENIE_HERO_INFO[ids[0]].club) || ""})`;
-            });
-          return `${slotsSummary}${pureSlots.length ? `；纯国队槽：${pureSlots.join("、")}` : ""}`;
-        };
-        // 说明：presetteam_getinfo 每次都是实时读取服务器，工具侧无缓存；但游戏端刚保存预设时，
-        // 服务器存在同步窗口（仅发 getinfo 会读到旧数据），需要"切换保存"动作触发服务器把账号最新预设
-        // 同步到当前会话。这一点与"游戏功能→阵容卡片→刷新数据"按钮的内部逻辑一致：
-        // getinfo → saveteam 切到 otherTeamId → saveteam 切回 useTeamId → 再 getinfo 即可拿到新预设。
-        // 因此批量灯神挑战开始时先复用该同步机制，并在每个势力开始前重读一次（见下方循环内）。
-        addLog({
-          time: new Date().toLocaleTimeString(),
-          message: `${token.name} 正在同步服务器预设（复用"阵容→刷新数据"机制）...`,
-          type: "info",
-        });
+
+        // 阵容→刷新数据 同步机制：通过"切换保存"触发服务器下发账号最新预设
         const syncPresetFromServer = async () => {
           const t = batchSettings.defaultCommandTimeout || 5000;
           const r1 = await tokenStore.sendMessageWithPromise(
@@ -1075,6 +962,11 @@ export function createTasksDungeon(deps) {
             await new Promise((r) => setTimeout(r, 250));
           }
         };
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `${token.name} 正在同步服务器预设（复用"阵容→刷新数据"机制）...`,
+          type: "info",
+        });
         try {
           await syncPresetFromServer();
         } catch (e) {
@@ -1086,143 +978,83 @@ export function createTasksDungeon(deps) {
         }
         if (shouldStop.value)
           return;
-        await loadPresetTeams();
-        const presetSummary = buildPresetSummary();
-        let lastPresetSummary = presetSummary;
-        if (presetSummary) {
+
+        let { lordWeaponId, battleTeam } = await loadPresetTeam();
+
+        if (Object.keys(battleTeam).length === 0) {
           addLog({
             time: new Date().toLocaleTimeString(),
-            message: `${token.name} 服务器预设阵容：${presetSummary}`,
-            type: "info",
-          });
-        } else {
-          addLog({
-            time: new Date().toLocaleTimeString(),
-            message: `⚠️ ${token.name} 服务器未返回任何预设阵容数据`,
+            message: `⚠️ ${token.name} 未获取到有效上阵阵容（预设${targetFormation}），跳过灯神挑战`,
             type: "warning",
           });
+          tokenStatus.value[tokenId] = "completed";
+          return;
         }
-        // 灯神玩法：挑战某国灯神必须上阵 5 名该国武将。
-        // 已取消"自动按势力匹配该国纯阵营队"：所有势力统一使用手动指定的预设槽 targetFormation（1-6）；
-        // 该槽为空时跳过该势力；非该国纯队时仅警告，是否放行交由服务器校验。
-        const pickTeamForGenie = () => {
-          const t = presetInfo[String(targetFormation)] || presetInfo[targetFormation];
-          if (t?.teamInfo && Object.keys(t.teamInfo).length > 0) {
-            return { no: targetFormation, data: t, auto: false };
-          }
-          return null;
-        };
 
-        // 3. 逐个势力发起灯神挑战：role.genie 记录"已通关层"-1（如 12=已通关游戏内第13层），服务器按自身进度自动发起下一场战斗；
-        //    日志显示：通关进度层 = 值+1，本场挑战层 = 值+2；赢则继续下一层，失败/出错/当日次数用尽则停止该势力（次数四国共享，用尽后不再挑战剩余势力）
+        // 3. 逐个势力发起灯神挑战：从该势力当前进度层（role.genie 已通关层数+1）开始，
+        //    赢则推进下一层；失败不停止势力，继续挑战当前层直到次数用尽/全部通关/出错才停止。
+        //    魏蜀吴群每日 10 次共享（用尽后不再挑战剩余每日势力）；深海每周 10 次独立（每周一刷新）。
         const MAX_ROUNDS = 25; // 安全上限（魏蜀吴群最高 17 层、深海 10 层，含冗余防御）
         for (const genieId of targetGenieIds) {
           if (shouldStop.value)
             break;
-
-          // 每个势力开始挑战前重读一次服务器预设：批量运行期间在游戏端修改阵容也能被感知
+          const isDeepSea = genieId === 5;
+          const periodLabel = isDeepSea ? "本周" : "今日";
+          const periodLimit = isDeepSea ? weeklyLimit : dailyLimit;
+          // 每个势力开始前重读一次服务器预设（刷新机制后拿到最新数据），
+          // 批量运行期间在游戏端修改阵容也能被感知
           try {
-            await loadPresetTeams();
-          } catch (_) { /* 重读失败则沿用现有数据 */ }
-          const curPresetSummary = buildPresetSummary();
-          if (curPresetSummary && curPresetSummary !== lastPresetSummary) {
-            addLog({
-              time: new Date().toLocaleTimeString(),
-              message: `${token.name} 已同步最新预设：${curPresetSummary}`,
-              type: "info",
-            });
-            lastPresetSummary = curPresetSummary;
-          }
-
-          // 为该势力挑选阵容：所有势力统一使用手动指定的预设槽（1-6），跨势力共用该队
-          const picked = pickTeamForGenie();
-          if (!picked) {
-            addLog({
-              time: new Date().toLocaleTimeString(),
-              message: `⚠️ ${token.name} ${GENIE_NAMES[genieId]}灯神：预设阵容${targetFormation}无效或为空，跳过该势力`,
-              type: "warning",
-            });
-            continue;
-          }
-          const { battleTeam, lordWeaponId } = parseTeam(picked.data);
-          if (Object.keys(battleTeam).length === 0) {
-            addLog({
-              time: new Date().toLocaleTimeString(),
-              message: `⚠️ ${token.name} ${GENIE_NAMES[genieId]}灯神：所选预设阵容${picked.no}没有有效上阵武将，跳过该势力`,
-              type: "warning",
-            });
-            continue;
-          }
-          // 阵容武将明细与阵营分布（用于日志核对）
-          const heroNames = [];
-          const clubDist = {};
-          for (const hid of Object.values(battleTeam)) {
-            const info = GENIE_HERO_INFO[hid];
-            heroNames.push(info?.name || hid);
-            const c = info?.club || "未知";
-            clubDist[c] = (clubDist[c] || 0) + 1;
-          }
-          const clubText = Object.entries(clubDist).map(([c, n]) => `${c}${n}`).join("、");
-
+            const freshTeam = await loadPresetTeam();
+            if (Object.keys(freshTeam.battleTeam).length > 0) {
+              lordWeaponId = freshTeam.lordWeaponId;
+              battleTeam = freshTeam.battleTeam;
+            }
+          } catch (_) { /* 重读失败则沿用现有阵容 */ }
+          // 进入该势力时按对应周期（日/周）检测已用次数
+          const detected = detectUsed(role, genieId);
+          let usedToday = detected ? detected.used : 0; // 已用次数（读不到时为本地计数）
+          let usedTodayKnown = !!detected;
           let winCount = 0;
           let loseCount = 0;
-          // 服务器 role.genie[genieId] 记录"已通关层"-1：值 12 = 已通关游戏内第 13 层，下次挑战游戏内第 14 层；
-          // 通关后服务器自增 1（值 13 = 已通关第 14 层）。curIndex 直接保存服务器原值，
-          // 日志显示：通关进度层 = curIndex+1，本场挑战层 = curIndex+2。
+          // 当前已通关层数索引：0 表示尚未通关（下一场打第 1 层）
           let curIndex = Number(role.genie?.[genieId]);
           if (Number.isNaN(curIndex) || curIndex < 0)
             curIndex = 0;
-          let exhaustToday = false; // 今日次数用尽标志（跨势力停止）
+          const startLayer = curIndex + 1;
+          const maxLayer = isDeepSea ? 10 : 17; // 深海最高 10 层，魏蜀吴群最高 17 层
+          // 已全部通关（如深海第10层、魏蜀吴第17层）则跳过该势力
+          if (curIndex >= maxLayer - 1) {
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `✅ ${token.name} ${GENIE_NAMES[genieId]}灯神已全部通关（第${maxLayer}层满），无需挑战`,
+              type: "success",
+            });
+            continue;
+          }
+          let exhaustToday = false; // 次数用尽标志（魏蜀吴群用尽后不再挑战剩余每日势力）
 
           addLog({
             time: new Date().toLocaleTimeString(),
-            message: `${token.name} 挑战${GENIE_NAMES[genieId]}灯神：当前进度通关在第${curIndex + 1}层，挑战第${curIndex + 2}层，使用${picked.auto ? "自动匹配" : "手动指定"}预设阵容${picked.no}（${heroNames.join("、")}）${usedTodayKnown ? `，${genieId === 5 ? "本周" : "今日"}已挑战 ${usedToday}/${dailyLimit} 次` : `（未能读取${genieId === 5 ? "本周" : "今日"}已用次数，本地按≤${dailyLimit}次控制，超限以服务器为准）`}`,
+            message: `${token.name} 挑战${GENIE_NAMES[genieId]}灯神：当前进度第${startLayer}层，使用预设阵容${targetFormation}${usedTodayKnown ? `，${periodLabel}已挑战 ${usedToday}/${periodLimit} 次` : `（未能读取${periodLabel}已用次数，本地按≤${periodLimit}次控制，超限以服务器为准）`}`,
             type: "info",
           });
-          // 深海(5)不限阵营，无需"该国纯阵营"校验；魏蜀吴群仍要求 5 名该国武将
-          if (genieId !== 5 && !picked.auto && (clubDist[GENIE_NAMES[genieId]] || 0) < 5) {
-            addLog({
-              time: new Date().toLocaleTimeString(),
-              message: `⚠️ ${token.name} ${GENIE_NAMES[genieId]}灯神：所选预设阵容${picked.no}并非纯${GENIE_NAMES[genieId]}队（${clubText}），服务器可能拒绝挑战，建议切换为"自动匹配"或使用该国纯阵营阵容`,
-              type: "warning",
-            });
-          }
-          if (genieId === 5) {
-            addLog({
-              time: new Date().toLocaleTimeString(),
-              message: `ℹ️ ${token.name} 深海灯神不限阵营（任意阵容均可挑战）`,
-              type: "info",
-            });
-          }
-          // 满层数：魏蜀吴群 17 层满，深海(5) 10 层满
-          const maxLayerAll = genieId === 5 ? 10 : 17;
 
           for (let round = 0; round < MAX_ROUNDS; round++) {
             if (shouldStop.value || exhaustToday)
               break;
 
-            // 已通关满层（role.genie 记录"已通关层"-1，满层时 curIndex+1 === maxLayerAll）
-            if (curIndex + 1 >= maxLayerAll) {
+            // 次数用尽则停止（仅当能从 role 读到周期已用时生效）
+            if (usedTodayKnown && usedToday >= periodLimit) {
               addLog({
                 time: new Date().toLocaleTimeString(),
-                message: `✅ ${token.name} ${GENIE_NAMES[genieId]}灯神已全部通关（第${maxLayerAll}层满），无需挑战`,
-                type: "success",
-              });
-              break;
-            }
-
-            // 次数用尽则停止（魏蜀吴群按日 / 深海按周，仅当能从 role 读到已用时生效）
-            if (usedTodayKnown && usedToday >= dailyLimit) {
-              addLog({
-                time: new Date().toLocaleTimeString(),
-                message: `ℹ️ ${token.name} ${GENIE_NAMES[genieId]}灯神${genieId === 5 ? "本周" : "今日"}挑战次数已用尽（${usedToday}/${dailyLimit}），停止挑战`,
+                message: `ℹ️ ${token.name} ${GENIE_NAMES[genieId]}灯神${periodLabel}挑战次数已用尽（${usedToday}/${periodLimit}），停止挑战`,
                 type: "info",
               });
               exhaustToday = true;
               break;
             }
 
-            const curLayer = curIndex + 2; // 本场实际挑战的游戏层号（服务器已通关层为 curIndex+1，下一层即 +2）
+            const curLayer = curIndex + 1;
             let fightResp;
             let fightErrMsg = "";
             try {
@@ -1267,27 +1099,66 @@ export function createTasksDungeon(deps) {
                 });
                 break;
               }
-              // 3300040：服务器返回"当前势力层数已通关"，属正常结束（本地进度滞后于服务器时挑战到已通关层会触发）
-              if (errMsg.includes("3300040")) {
-                addLog({
-                  time: new Date().toLocaleTimeString(),
-                  message: `✅ ${token.name} ${GENIE_NAMES[genieId]}灯神：当前势力层数已通关（服务器拒绝第${curLayer}层挑战，3300040）`,
-                  type: "success",
-                });
-                break;
-              }
-              // 3300020（33xxxx 为灯神模块错误码）：服务器拒绝本次挑战。
-              // 实测确认该错误即"使用的阵容英雄不是对应的势力"（魏蜀吴群要求5名该国武将），
-              // 重试无意义 → 直接提示调整阵容并停止本账号挑战。
+              // 3300020：进度不一致（本地读到的目标层可能已通关/服务器结算延迟）
+              // → 先刷新服务器真实进度；若已推进则校准后从下一层继续，否则等待重试一次
               if (errMsg.includes("3300020")) {
+                let calIdx = curIndex;
+                try {
+                  const calRole = await fetchRole();
+                  const calN = Number(calRole?.genie?.[genieId]);
+                  if (!Number.isNaN(calN))
+                    calIdx = calN;
+                  const calDet = detectUsed(calRole, genieId);
+                  if (calDet) {
+                    usedToday = calDet.used;
+                    usedTodayKnown = true;
+                  }
+                } catch (_) {
+                  /* 刷新失败按本地进度处理 */
+                }
+                if (calIdx > curIndex) {
+                  curIndex = calIdx;
+                  addLog({
+                    time: new Date().toLocaleTimeString(),
+                    message: `ℹ️ ${token.name} ${GENIE_NAMES[genieId]}灯神第${curLayer}层返回进度不一致(3300020)，检测到服务器实际进度已至第${curIndex + 1}层，已校准并继续挑战`,
+                    type: "warning",
+                  });
+                  continue; // 重新按校准后进度挑战下一层
+                }
                 addLog({
                   time: new Date().toLocaleTimeString(),
-                  message: genieId === 5
-                    ? `❌ ${token.name} ${GENIE_NAMES[genieId]}灯神第${curLayer}层挑战被服务器拒绝(3300020)，无法挑战`
-                    : `❌ ${token.name} ${GENIE_NAMES[genieId]}灯神第${curLayer}层挑战被服务器拒绝(3300020)：使用的阵容英雄不是对应的势力，无法挑战。请切换为"自动匹配"或使用该国纯阵营阵容后重试`,
-                  type: "error",
+                  message: `ℹ️ ${token.name} ${GENIE_NAMES[genieId]}灯神第${curLayer}层返回进度不一致(3300020)，等待2秒后按当前进度重试...`,
+                  type: "warning",
                 });
-                break;
+                await new Promise((r) => setTimeout(r, 2000));
+                try {
+                  fightResp = await tokenStore.sendMessageWithPromise(
+                    tokenId,
+                    "fight_startgenie",
+                    { genieId, battleTeam, lordWeaponId, petUId },
+                    batchSettings.battleCommandTimeout || 12000,
+                  );
+                  fightErrMsg = "";
+                } catch (e2) {
+                  fightErrMsg = e2?.message || "";
+                }
+                if (!fightResp || fightErrMsg) {
+                  if (fightErrMsg.includes("3300020")) {
+                    addLog({
+                      time: new Date().toLocaleTimeString(),
+                      message: `${token.name} ${GENIE_NAMES[genieId]}灯神第${curLayer}层重试仍返回3300020（本地索引=${curIndex}，刷新索引=${calIdx}，role.genie=${JSON.stringify(role?.genie ?? null)?.slice(0, 200) ?? "null"}），请核对游戏内实际进度后手动挑战`,
+                      type: "error",
+                    });
+                  } else {
+                    addLog({
+                      time: new Date().toLocaleTimeString(),
+                      message: `${token.name} ${GENIE_NAMES[genieId]}灯神第${curLayer}层重试仍出错: ${fightErrMsg || "未知错误"}`,
+                      type: "error",
+                    });
+                  }
+                  break;
+                }
+                // 重试成功，继续执行下方胜负判定流程
               } else {
                 addLog({
                   time: new Date().toLocaleTimeString(),
@@ -1298,7 +1169,7 @@ export function createTasksDungeon(deps) {
               }
             }
 
-            usedToday += 1; // 本地次数推进（若可读今日统计，随后按刷新结果校准）
+            usedToday += 1; // 本地次数推进（若可读周期统计，随后按刷新结果校准）
 
             // 4. 判定胜负：
             //    - 战斗响应 battleData.result.sponsor=我方 / accept=守关（历史实现漏了 .result 层级导致误判失败）
@@ -1309,7 +1180,7 @@ export function createTasksDungeon(deps) {
             const hpOk = !Number.isNaN(sponsorHp) && !Number.isNaN(acceptHp);
             const winByHp = hpOk && sponsorHp > 0 && acceptHp === 0;
 
-            // 刷新角色：校准进度层 + 更新今日已用次数
+            // 刷新角色：校准进度层 + 更新周期已用次数
             let nextIndex = curIndex;
             let winByProgress = false;
             let refreshFailed = false;
@@ -1338,39 +1209,47 @@ export function createTasksDungeon(deps) {
               curIndex = Math.max(nextIndex, curIndex + 1);
               addLog({
                 time: new Date().toLocaleTimeString(),
-                message: `${token.name} ${GENIE_NAMES[genieId]}灯神第${curLayer}层挑战成功🎉${hpOk ? `（我方剩余${sponsorHp} / 敌方剩余${acceptHp}）` : ""}，当前进度第${curIndex + 1}层，下一层挑战第${curIndex + 2}层`,
+                message: `${token.name} ${GENIE_NAMES[genieId]}灯神第${curLayer}层挑战成功🎉${hpOk ? `（我方剩余${sponsorHp} / 敌方剩余${acceptHp}）` : ""}，当前进度第${curIndex + 1}层`,
                 type: "success",
               });
+              // 达到该势力最高层（魏蜀吴群 17 层 / 深海 10 层）即全部通关，结束本势力挑战
+              if (curIndex >= maxLayer - 1) {
+                addLog({
+                  time: new Date().toLocaleTimeString(),
+                  message: `🎉 ${token.name} ${GENIE_NAMES[genieId]}灯神已全部通关（第${maxLayer}层满）`,
+                  type: "success",
+                });
+                break;
+              }
             } else {
               loseCount++;
               if (!hpOk && refreshFailed) {
                 addLog({
                   time: new Date().toLocaleTimeString(),
-                  message: `${token.name} ${GENIE_NAMES[genieId]}灯神第${curLayer}层结果无法判定（血量字段缺失且角色刷新失败），继续重试该层`,
+                  message: `${token.name} ${GENIE_NAMES[genieId]}灯神第${curLayer}层结果无法判定（血量字段缺失且角色刷新失败），为安全起见停止该势力`,
                   type: "warning",
                 });
-              } else {
-                addLog({
-                  time: new Date().toLocaleTimeString(),
-                  message: `${token.name} ${GENIE_NAMES[genieId]}灯神第${curLayer}层挑战失败（我方剩余${hpOk ? sponsorHp : "?"} / 敌方剩余${hpOk ? acceptHp : "?"}），失败不停止，稍后重试该层（直到打赢、今日次数用完或手动停止）`,
-                  type: "warning",
-                });
+                break;
               }
-              // 失败不停止该势力：等待后重试同一层，直到成功推进、今日次数用尽(上方检测)或手动停止
-              await new Promise((r) => setTimeout(r, _getModuleDelay('tower')));
-              continue;
+              // 单次失败不停止势力：停留当前层继续挑战，直到打赢推进/次数用尽/正常结束（次数用尽由循环顶部判断退出）
+              const remainCnt = Math.max(0, periodLimit - usedToday);
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `${token.name} ${GENIE_NAMES[genieId]}灯神第${curLayer}层挑战失败（我方剩余${hpOk ? sponsorHp : "?"} / 敌方剩余${hpOk ? acceptHp : "?"}），继续挑战${remainCnt > 0 ? `（${periodLabel}剩余约 ${remainCnt} 次）` : ""}`,
+                type: "warning",
+              });
             }
             await new Promise((r) => setTimeout(r, _getModuleDelay('tower')));
           }
 
           addLog({
             time: new Date().toLocaleTimeString(),
-            message: `${token.name} ${GENIE_NAMES[genieId]}灯神挑战结束：${winCount}胜${loseCount}负${usedTodayKnown ? `（${genieId === 5 ? "本周" : "今日"}已挑战 ${usedToday}/${dailyLimit} 次）` : ""}${winCount > 0 ? `，已推进至第${curIndex + 1}层` : ""}`,
+            message: `${token.name} ${GENIE_NAMES[genieId]}灯神挑战结束：${winCount}胜${loseCount}负${usedTodayKnown ? `（${periodLabel}已挑战 ${usedToday}/${periodLimit} 次）` : ""}${winCount > 0 ? `，已推进至第${curIndex + 1}层` : ""}`,
             type: "info",
           });
 
           if (exhaustToday)
-            break; // 今日次数用尽，不再挑战剩余势力
+            break; // 次数用尽，不再挑战同周期的剩余势力
         }
 
         tokenStatus.value[tokenId] = "completed";
@@ -1382,15 +1261,9 @@ export function createTasksDungeon(deps) {
       } catch (error) {
         console.error(error);
         tokenStatus.value[tokenId] = "failed";
-        const errText = error?.message || "";
-        const friendlyErr = errText.includes("3300020")
-          ? "使用的阵容英雄不是对应的势力，无法挑战"
-          : errText.includes("3300040")
-            ? "当前势力层数已通关"
-            : errText || "未知错误";
         addLog({
           time: new Date().toLocaleTimeString(),
-          message: `${token.name} 灯神挑战失败: ${friendlyErr}`,
+          message: `${token.name} 灯神挑战失败: ${error.message || "未知错误"}`,
           type: "error",
         });
       } finally {
@@ -1426,19 +1299,20 @@ export function createTasksDungeon(deps) {
 
   /**
    * 深海挑战（副本）
-   * 深海即灯神第 5 个势力（genieId=5）：深海怪物 75xx 系列，不限阵营、最多 10 层（role.genie[5] 0-9 对应已通关 1-10 层）。
-   * 使用方式：与灯神挑战一致，按账号设置中的"灯神预设阵容"（1-6）从服务器实时读取预设队进行挑战；
-   * 战斗请求复用 fight_startgenie 且 genieId=5（见 xyzwWebSocket.js 命令注册）。
-   * 次数规则：深海挑战与魏蜀吴群灯神相互独立，按"每周 10 次"计（每周一 00:00 刷新，抓包统计键 role.statistics["pearl:genie:battle"]）。
-   * @param {number} [formation=1] - 指定预设编号（1-6）；0/非法值回退为 1
+   * 深海即灯神第 5 个势力（genieId=5）：深海怪物，不限阵营、最多 10 层。
+   * 阵容使用账号设置中单独配置的"深海预设阵容"（deepSeaFormation，1-6，与灯神预设相互独立）。
+   * 次数规则：与魏蜀吴群灯神互不影响，按"每周 10 次"计（每周一 00:00 刷新，统计键 role.statistics["pearl:genie:battle"]）。
+   * 战斗请求复用 fight_startgenie（genieId=5）。
+   * @param {number} [formation=1] - 使用的预设阵容编号（1-6）
    * @param {object|number} [options={}] - 附加配置；可传 { weeklyLimit: 每周挑战次数上限(默认10) } 或直接传数字
    */
-  const batchDeepSeaChallenge = async (formation = 0, options = {}) => {
-    const weeklyLimit = options && typeof options === "object" ? Math.max(1, Math.floor(Number(options.weeklyLimit) || 10)) : Math.max(1, Math.floor(Number(options) || 10));
+  const batchDeepSeaChallenge = async (formation = 1, options = {}) => {
+    const genieOpts = options && typeof options === "object" ? options : { weeklyLimit: Number(options) || undefined };
+    const weeklyLimit = Math.max(1, Math.floor(Number(genieOpts.weeklyLimit) || 10));
     if (selectedTokens.value.length === 0)
       return;
-    // 深海挑战次数为"每周"周期，内部按 genieId=5 走周计数检测；dailyLimit 仅作为数值上限传入
-    return batchGenieChallenge([5], formation, { dailyLimit: weeklyLimit });
+    // 深海挑战次数为"每周"周期，内部按 genieId=5 走周计数检测；weeklyLimit 作为每周次数上限传入
+    return batchGenieChallenge([5], formation, { weeklyLimit });
   };
 
   return {

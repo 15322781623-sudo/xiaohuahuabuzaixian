@@ -25,6 +25,7 @@ const targetFilterOptions = [
   { label: '仅挑战统帅/骁将/困难/炼狱', value: 'both' },
 ];
 const formationOptions = [
+  { label: '盐场蟠桃预设', value: 'peach' },
   { label: '竞技场阵容', value: 'arena' },
   { label: '不切换（使用当前阵容）', value: 'current' },
 ];

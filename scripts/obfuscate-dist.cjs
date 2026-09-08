@@ -234,7 +234,6 @@ function obfuscateInlineScripts(filePath) {
     return { error };
   }
 
-  try { fs.chmodSync(filePath, 0o666); } catch {}
   fs.writeFileSync(filePath, out, 'utf-8');
   return { success: true, count, skipped, originalSize, obfuscatedSize: out.length, cost: Date.now() - t0 };
 }

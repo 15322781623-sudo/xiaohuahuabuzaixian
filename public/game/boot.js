@@ -1,4 +1,4 @@
-﻿// boot.js - 肝王之王 v9.3 (force-reload-20260830) - 修复 manifest platform=hortor
+// boot.js - 肝王之王 v9.3 (force-reload-20260830) - 修复 manifest platform=hortor
 // ★ 替代 main.2a00e.js 中阻塞的 async boot()
 // ★ v9.2: 深度预热调用 cc.game.run() 预加载登录场景，点击进入瞬间显示
 // ★ 兼容：preload=1 行为不变；preload=2 触发深度预热
@@ -172,7 +172,7 @@ var FORCE_REMOTE = window.PATCH_FORCE_MANIFEST_REFRESH === true ||
         var ver = settings.codeVersion ||
                   (typeof globalThis !== 'undefined' && globalThis.CODE_VERSION) ||
                   (typeof window !== 'undefined' && window.CODE_VERSION) ||
-                  '2.43.3';
+                  '2.44.2';
         // ★ 自动版本覆盖: manifest 返回的 codeVersion 优先拼 -wx 后缀（游戏更新后
         //   无需改代码），manifest 失败时退回 game-defines 静态值，再退兜底
         var gameVer = (settings.codeVersion ? settings.codeVersion + '-wx' : null) ||

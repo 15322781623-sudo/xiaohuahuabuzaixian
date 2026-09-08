@@ -1326,9 +1326,9 @@ export function createTasksHangUp(deps) {
               addLog({ time: new Date().toLocaleTimeString(), message: `✅ ${token.name} 领取营地奖励成功：${conf.name}`, type: "success" });
             } catch (e) {
               const errMsg = e.message || "";
-              // 13000160=奖励未达标；其余为已领取/未开放等业务提示（不中断整体流程），未识别错误抛出
-              if (errMsg.includes('13000160')) {
-                addLog({ time: new Date().toLocaleTimeString(), message: `ℹ️ ${token.name} ${conf.name}：奖励未达标`, type: "info" });
+              // 13000160=奖励未达标；200020=未达标奖励无法领取（服务端统一业务码）；其余为已领取/未开放等业务提示（不中断整体流程），未识别错误抛出
+              if (errMsg.includes('13000160') || errMsg.includes('200020')) {
+                addLog({ time: new Date().toLocaleTimeString(), message: `ℹ️ ${token.name} ${conf.name}：未达标奖励无法领取`, type: "info" });
               } else if (/2600040|2600080|2600060|2300280/.test(errMsg)) {
                 addLog({ time: new Date().toLocaleTimeString(), message: `ℹ️ ${token.name} ${conf.name}：${errMsg}`, type: "info" });
               } else {

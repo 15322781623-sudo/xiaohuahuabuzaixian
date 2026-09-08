@@ -5,7 +5,7 @@ async function debugManifestAPI() {
     console.log('   🧪 Manifest API 调试工具 v1.0');
     console.log('═══════════════════════════════════════════\n');
     
-    const version = '2.43.3-wx';
+    const version = '2.44.2-wx';
     const url = '/api/manifest';
     
     try {

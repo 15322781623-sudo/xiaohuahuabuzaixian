@@ -141,7 +141,7 @@
     try {
       const xhr = new XMLHttpRequest();
       const response = await new Promise((resolve, reject) => {
-        xhr.open('POST', '/api/manifest?platform=wx&version=2.43.3-wx', false);
+        xhr.open('POST', '/api/manifest?platform=wx&version=2.44.2-wx', false);
         xhr.setRequestHeader('Content-Type', 'application/json;charset=UTF-8');
         xhr.onload = () => resolve(xhr.response);
         xhr.onerror = reject;

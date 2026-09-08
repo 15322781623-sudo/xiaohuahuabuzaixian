@@ -117,6 +117,16 @@
               @update:value="(val) => setTeamSlot(tid, val)"
             />
           </div>
+          <n-button
+            v-if="idx !== 0"
+            size="tiny"
+            quaternary
+            type="warning"
+            @click="setAsCaptain(tid)"
+            title="将该成员设为队长，原队长自动转为队员"
+          >
+            👑设为队长
+          </n-button>
           <n-button size="tiny" quaternary type="error" @click="removeMember(tid)">×</n-button>
         </div>
         <n-select
@@ -476,6 +486,27 @@ const removeMember = (tokenId) => {
     delete form.value.teamSlots[tokenId];
   }
   reinitAllLevels();
+};
+
+// 更换队长：将指定成员设为队长，原队长自动转为队员
+// ✅ 只切换队长身份，不修改任何关卡配置（出战顺序/恢复/满怒均按角色绑定）
+const setAsCaptain = (tokenId) => {
+  if (!form.value || !tokenId || tokenId === form.value.captainTokenId) return;
+  const oldCaptain = form.value.captainTokenId;
+  const idx = (form.value.memberTokenIds || []).indexOf(tokenId);
+  if (idx < 0) return;
+
+  if (oldCaptain) {
+    // 身份交换：原队员位置替换为原队长（保持其余成员相对顺序不变）
+    form.value.memberTokenIds[idx] = oldCaptain;
+    form.value.captainTokenId = tokenId;
+  } else {
+    // 旧数据无队长：直接晋升
+    form.value.memberTokenIds.splice(idx, 1);
+    form.value.captainTokenId = tokenId;
+  }
+  // 注意：不调用 reinitAllLevels()，避免覆盖用户已配置好的各关卡出战设置
+  message.success(`已将「${getTokenName(tokenId)}」设为队长`);
 };
 
 // ====== 套用第1关 ======
