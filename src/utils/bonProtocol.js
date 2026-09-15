@@ -986,7 +986,11 @@ export const GameMessages = {
 export const g_utils = {
   getEnc,
   encode: (obj, encName = "x") => encode(obj, getEnc(encName)),
-  parse: (data, encName = "auto") => parse(data, getEnc(encName)),
+  // 注意：第三个参数 isLegion 以前被静默忽略，导致盐场(军团战)消息
+  // 全部按主服 ProtoMsg 解析。现已支持，第二个参数仍为通道名（兼容旧调用）。
+  parse: (data, encName = "auto", isLegion = false) => parse(data, getEnc(encName), isLegion),
+  // 盐场(军团战)专用解析：等价于 parse(data, encName, true)
+  parseLegion: (data, encName = "auto") => parseLegion(data, getEnc(encName), true),
   bon, // 添加BON编解码器
 };
 

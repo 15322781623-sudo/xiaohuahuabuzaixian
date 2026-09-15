@@ -32,97 +32,63 @@
           </n-icon>
         </div>
         <n-checkbox :checked="isSelected" :value="token.id" @update:checked="handleSelect"></n-checkbox>
+        <!-- 连接状态指示 -->
+        <div class="status-dot" :class="connectionStatusClass" :title="connectionStatusText"></div>
+        <!-- 账号名称 -->
         <span class="token-name" :title="token.name">{{ displayName }}</span>
       </div>
       <div class="header-right">
-        <!-- 连接状态指示灯 -->
-        <div class="status-dot" :class="connectionStatusClass" :title="connectionStatusText"></div>
         <template v-if="!isHeaderCompact">
-        <!-- 设置按钮 -->
-        <n-button circle quaternary size="small" @click.stop="openSettings">
-          <template #icon>
-            <n-icon><Settings></Settings></n-icon>
-          </template>
-        </n-button>
-        <!-- 一键补齐每日任务按钮 -->
-        <n-button circle quaternary size="small" type="primary" :disabled="!isConnected" @click.stop="completeDailyTasks">
-          <template #icon>
-            <n-icon>
-              <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
-                <polyline points="22 4 12 14.01 9 11.01" />
-              </svg>
-            </n-icon>
-          </template>
-        </n-button>
-        <!-- 月度竞技场补齐按钮 -->
-        <n-button circle quaternary size="small" type="warning" :disabled="!isConnected" @click.stop="completeMonthlyArena" title="月度竞技场补齐">
-          <template #icon>
-            <img src="/icons/竞技场.png" alt="竞技场补齐" style="width: 14px; height: 14px; object-fit: contain;">
-          </template>
-        </n-button>
-        <!-- 月度钓鱼补齐按钮 -->
-        <n-button circle quaternary size="small" type="info" :disabled="!isConnected" @click.stop="completeMonthlyFish" title="月度钓鱼补齐">
-          <template #icon>
-            <img src="/icons/钓鱼.png" alt="钓鱼补齐" style="width: 14px; height: 14px; object-fit: contain;">
-          </template>
-        </n-button>
-        <!-- 推图按钮 -->
-        <n-button circle quaternary size="small" :type="isPushing ? 'error' : 'warning'" @click.stop="togglePushMap" :title="isPushing ? '停止推图' : '开始推图'">
-          <template #icon>
-            <n-icon>
-              <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                <path v-if="!isPushing" d="M13 2L3 14h9l-1 8 10-12h-9l1-8z" />
-                <path v-else d="M18 6L6 18M6 6l12 12" />
-              </svg>
-            </n-icon>
-          </template>
-        </n-button>
-        <!-- 打开游戏按钮 -->
-        <n-button circle quaternary size="small" type="success" @click.stop="openGame" title="打开游戏">
-          <template #icon>
-            <n-icon>
-              <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                <path d="M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" />
-                <path d="M9 9h6v6H9z" />
-                <path d="M9 1v2M15 1v2M9 21v2M15 21v2M21 9h2M21 15h2M1 9h2M1 15h2" />
-              </svg>
-            </n-icon>
-          </template>
-        </n-button>
-        <!-- 跳转游戏界面按钮 -->
-        <n-button circle quaternary size="small" type="info" :loading="isJumpingGame" @click.stop="jumpGame" title="跳转游戏界面">
-          <template #icon>
-            <n-icon>
-              <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                <rect x="2" y="3" width="20" height="14" rx="2" ry="2" />
-                <line x1="8" y1="21" x2="16" y2="21" />
-                <line x1="12" y1="17" x2="12" y2="21" />
-                <path d="M10 9l2 2 2-2" />
-              </svg>
-            </n-icon>
-          </template>
-        </n-button>
-        <!-- 连接/断开按钮 -->
-        <n-button 
-          circle 
-          quaternary 
-          size="small" 
-          :type="isConnected ? 'error' : (isConnecting ? 'warning' : 'success')"
-          :disabled="isConnectionButtonDisabled"
-          @click.stop="toggleConnection"
-        >
-          <template #icon>
-            <n-icon>
-              <span v-if="isConnecting" class="connecting-spinner">↻</span>
-              <Link v-else-if="!isConnected" />
-              <Unlink v-else />
-            </n-icon>
-          </template>
-        </n-button>
+          <!-- 设置 -->
+          <n-button circle quaternary size="small" title="设置" @click.stop="openSettings">
+            <template #icon>
+              <n-icon><Settings></Settings></n-icon>
+            </template>
+          </n-button>
+          <!-- 一键补齐每日任务 -->
+          <n-button circle quaternary size="small" type="primary" title="一键补齐每日任务" :disabled="!isConnected" @click.stop="completeDailyTasks">
+            <template #icon>
+              <n-icon>
+                <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                  <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
+                  <polyline points="22 4 12 14.01 9 11.01" />
+                </svg>
+              </n-icon>
+            </template>
+          </n-button>
+          <!-- 打开游戏 -->
+          <n-button circle quaternary size="small" type="success" title="打开游戏" @click.stop="openGame">
+            <template #icon>
+              <n-icon>
+                <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                  <path d="M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" />
+                  <path d="M9 9h6v6H9z" />
+                  <path d="M9 1v2M15 1v2M9 21v2M15 21v2M21 9h2M21 15h2M1 9h2M1 15h2" />
+                </svg>
+              </n-icon>
+            </template>
+          </n-button>
+          <!-- 连接/断开 -->
+          <n-button
+            circle
+            quaternary
+            size="small"
+            :title="isConnected ? '断开连接' : '连接'"
+            :type="isConnected ? 'error' : (isConnecting ? 'warning' : 'success')"
+            :disabled="isConnectionButtonDisabled"
+            @click.stop="toggleConnection"
+          >
+            <template #icon>
+              <n-icon>
+                <span v-if="isConnecting" class="connecting-spinner">↻</span>
+                <Link v-else-if="!isConnected" />
+                <Unlink v-else />
+              </n-icon>
+            </template>
+          </n-button>
         </template>
-        <!-- 窄卡片时自动收纳为下拉菜单 -->
-        <n-dropdown v-else trigger="click" :options="headerActionOptions" @select="handleHeaderAction">
+        <!-- 更多操作：始终显示，紧凑模式收纳全部操作 -->
+        <n-dropdown trigger="click" :options="headerActionOptions" @select="handleHeaderAction">
           <n-button circle quaternary size="small" title="更多操作" @click.stop>
             <template #icon>
               <n-icon>
@@ -582,7 +548,8 @@ import { g_utils } from "@/utils/bonProtocol";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { useGameWindowManager } from "@/composables/useGameWindowManager";
 import { ensureEnhanceCodesCached } from "@/utils/gameEnhanceConfig";
-import { isTauri } from "@tauri-apps/api/core";
+import { isTauri, invoke } from "@tauri-apps/api/core";
+import { WX_MINI_1_UA } from "@/utils/wxUserAgent";
 
 const router = useRouter();
 
@@ -2791,16 +2758,23 @@ const measureHeaderCompact = () => {
   }
 };
 
-const headerActionOptions = computed(() => [
-  { label: "⚙️ 设置", key: "settings" },
-  { label: "✅ 一键补齐每日任务", key: "daily", disabled: !isConnected.value },
-  { label: "⚔️ 月度竞技场补齐", key: "arena", disabled: !isConnected.value },
-  { label: "🎣 月度钓鱼补齐", key: "fish", disabled: !isConnected.value },
-  { label: isPushing.value ? "⏹️ 停止推图" : "⚡ 开始推图", key: "pushMap" },
-  { label: "🎮 打开游戏", key: "openGame" },
-  { label: "🖥️ 跳转游戏界面", key: "jumpGame" },
-  { label: isConnected.value ? "🔌 断开连接" : "🔗 连接", key: "connection", disabled: isConnectionButtonDisabled.value },
-]);
+// 头部常驻显示的核心操作 key
+const CORE_HEADER_ACTIONS = new Set(["settings", "daily", "openGame", "connection"]);
+
+const headerActionOptions = computed(() => {
+  const all = [
+    { label: "⚙️ 设置", key: "settings" },
+    { label: "✅ 一键补齐每日任务", key: "daily", disabled: !isConnected.value },
+    { label: "⚔️ 月度竞技场补齐", key: "arena", disabled: !isConnected.value },
+    { label: "🎣 月度钓鱼补齐", key: "fish", disabled: !isConnected.value },
+    { label: isPushing.value ? "⏹️ 停止推图" : "⚡ 开始推图", key: "pushMap" },
+    { label: "🎮 打开游戏", key: "openGame" },
+    { label: "🖥️ 跳转游戏界面", key: "jumpGame" },
+    { label: isConnected.value ? "🔌 断开连接" : "🔗 连接", key: "connection", disabled: isConnectionButtonDisabled.value },
+  ];
+  // 紧凑模式时所有操作都收入下拉；否则下拉只保留非核心操作
+  return isHeaderCompact.value ? all : all.filter(item => !CORE_HEADER_ACTIONS.has(item.key));
+});
 
 const handleHeaderAction = (key) => {
   switch (key) {
@@ -2824,7 +2798,9 @@ onMounted(async () => {
       measureHeaderCompact();
     });
     headerResizeObserver.observe(cardRootRef.value);
-    nextTick(() => measureHeaderCompact());
+    nextTick(() => {
+      measureHeaderCompact();
+    });
   }
 
   // 恢复卡片状态
@@ -3335,28 +3311,47 @@ const jumpGame = async () => {
         query: { autoLogin: token.id }
       });
     } else if (isTauri()) {
-      // ★ Tauri 环境: 使用 WebviewWindow 创建应用内窗口
+      // ★ Tauri 环境: 由 Rust 侧建窗
+      //   前端 new WebviewWindow() 做不到两件事，导致游戏窗口请求头无法伪装：
+      //   1) tauri.conf.json 的 userAgent 只作用于初始 main 窗口，新窗口需显式指定；
+      //   2) 本地代理的 XHR/fetch/WS Hook 必须以 initialization_script 形式在页面
+      //      脚本执行前注入，事后 eval() 时游戏第一条请求早已发出。
+      const windowLabel = `game-${token.id.replace(/[^a-zA-Z0-9]/g, '')}-${Date.now()}`;
+      let createdByRust = false;
       try {
-        const windowLabel = `game-${token.id.replace(/[^a-zA-Z0-9]/g, '')}-${Date.now()}`;
-        const webview = new WebviewWindow(windowLabel, {
+        await invoke('open_game_window', {
+          label: windowLabel,
           url: gameUrl,
           title: `${token.name} - 游戏界面`,
           width: 420,
           height: 750,
-          resizable: true,
-          center: true
         });
-        webview.once('tauri://created', () => {
-          console.log('[jumpGame] Tauri窗口已创建:', windowLabel);
-        });
-        webview.once('tauri://error', (e) => {
-          console.error('[jumpGame] Tauri窗口创建失败:', e);
-          window.open(gameUrl, '_blank', 'width=420,height=750');
-        });
+        createdByRust = true;
       } catch (tauriErr) {
-        console.warn('[jumpGame] Tauri窗口创建异常:', tauriErr);
-        const fallbackWin = window.open(gameUrl, '_blank', 'width=420,height=750,popup=yes');
-        if (fallbackWin) { fallbackWin.focus(); registerGameWindow(token.id, token.name, fallbackWin); }
+        console.warn('[jumpGame] Rust 建窗失败，回退前端建窗:', tauriErr);
+      }
+
+      if (!createdByRust) {
+        // 回退路径：至少保证 UA 生效（代理 Hook 注入不到，请求头只能部分伪装）
+        try {
+          const webview = new WebviewWindow(windowLabel, {
+            url: gameUrl,
+            title: `${token.name} - 游戏界面`,
+            width: 420,
+            height: 750,
+            resizable: true,
+            center: true,
+            userAgent: WX_MINI_1_UA,
+          });
+          webview.once('tauri://error', (e) => {
+            console.error('[jumpGame] Tauri窗口创建失败:', e);
+            window.open(gameUrl, '_blank', 'width=420,height=750');
+          });
+        } catch (e2) {
+          console.warn('[jumpGame] Tauri窗口创建异常:', e2);
+          const fallbackWin = window.open(gameUrl, '_blank', 'width=420,height=750,popup=yes');
+          if (fallbackWin) { fallbackWin.focus(); registerGameWindow(token.id, token.name, fallbackWin); }
+        }
       }
     } else {
       // 浏览器环境: 直接 window.open
@@ -5358,16 +5353,16 @@ const challengeTower = async (type) => {
 
 <style scoped lang="scss">
 .token-card {
-  background: linear-gradient(135deg, #ffffff 0%, #f8f9fa 100%);
-  border-radius: 12px;
-  padding: 12px;
+  background: #ffffff;
+  border-radius: 16px;
+  padding: 16px;
   transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
   cursor: pointer;
   position: relative;
   overflow: hidden;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06), 0 4px 12px rgba(0, 0, 0, 0.04);
   container-type: inline-size;
-  border: 1px solid rgba(0, 0, 0, 0.06);
+  border: 1px solid rgba(0, 0, 0, 0.05);
 
   // 防止拖动时选择文本
   user-select: none;
@@ -5382,52 +5377,29 @@ const challengeTower = async (type) => {
 
   // 拖放目标高亮样式
   &.is-drop-target {
-    border: 2px solid #52c41a;
-    box-shadow: 0 0 12px rgba(82, 196, 26, 0.4);
+    border-color: #52c41a;
+    box-shadow: 0 0 0 2px rgba(82, 196, 26, 0.2), 0 8px 24px rgba(82, 196, 26, 0.12);
     transform: scale(1.02);
-
-    &::before {
-      opacity: 1;
-      background: linear-gradient(90deg, #52c41a 0%, #389e0d 100%);
-    }
-  }
-
-  &::before {
-    content: '';
-    position: absolute;
-    top: 0;
-    left: 0;
-    right: 0;
-    height: 3px;
-    background: linear-gradient(90deg, #667eea 0%, #764ba2 100%);
-    opacity: 0;
-    transition: opacity 0.3s ease;
   }
 
   &:hover {
-    box-shadow: 0 4px 16px rgba(102, 126, 234, 0.12);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08);
     transform: translateY(-2px);
-
-    &::before {
-      opacity: 1;
-    }
   }
 
   &.is-selected {
-    background: linear-gradient(135deg, #e3f2fd 0%, #bbdefb 100%);
-    border-color: rgba(33, 150, 243, 0.3);
-
-    &::before {
-      opacity: 1;
-      background: linear-gradient(90deg, #2196f3 0%, #1976d2 100%);
-    }
+    background: #f0f7ff;
+    border-color: rgba(33, 150, 243, 0.35);
+    box-shadow: 0 0 0 1px rgba(33, 150, 243, 0.08), 0 8px 24px rgba(33, 150, 243, 0.1);
   }
 
+  // 已连接：左侧绿色强调条
   &.is-connected {
-    &::before {
-      opacity: 1;
-      background: linear-gradient(90deg, #4caf50 0%, #388e3c 100%);
-    }
+    box-shadow: inset 3px 0 0 0 #4caf50, 0 1px 3px rgba(0, 0, 0, 0.06), 0 4px 12px rgba(0, 0, 0, 0.04);
+  }
+
+  &.is-selected.is-connected {
+    box-shadow: inset 3px 0 0 0 #4caf50, 0 0 0 1px rgba(33, 150, 243, 0.08), 0 8px 24px rgba(33, 150, 243, 0.1);
   }
 }
 
@@ -5435,9 +5407,10 @@ const challengeTower = async (type) => {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 12px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid rgba(0, 0, 0, 0.06);
+  gap: 12px;
+  margin-bottom: 14px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid rgba(0, 0, 0, 0.05);
 
   .header-left {
     display: flex;
@@ -5445,6 +5418,7 @@ const challengeTower = async (type) => {
     gap: 8px;
     flex: 1;
     min-width: 0;
+    // 允许账号名称换行到下一行，卡片变窄时也能完整显示
     flex-wrap: wrap;
 
     // 拖动手柄样式
@@ -5453,23 +5427,22 @@ const challengeTower = async (type) => {
       align-items: center;
       justify-content: center;
       cursor: grab;
-      padding: 4px 8px;
-      border-radius: 4px;
-      color: #94a3b8;
+      padding: 4px 6px;
+      border-radius: 6px;
+      color: #cbd5e1;
       transition: all 0.2s ease;
       user-select: none;
       -webkit-user-select: none;
 
       &:hover {
-        background: rgba(148, 163, 184, 0.15);
-        color: #64748b;
+        background: rgba(148, 163, 184, 0.12);
+        color: #94a3b8;
       }
 
       &:active {
         cursor: grabbing;
       }
 
-      // 拖动时的样式
       .is-dragging & {
         opacity: 0.5;
         cursor: grabbing;
@@ -5481,15 +5454,67 @@ const challengeTower = async (type) => {
       }
     }
 
+    // 勾选框：放大框体 + 扩大点击热区
+    .n-checkbox {
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 5px;
+      margin: -5px;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: background-color 0.2s ease;
+
+      &:hover {
+        background: rgba(148, 163, 184, 0.12);
+      }
+
+      .n-checkbox-box-wrapper {
+        transform: scale(1.25);
+      }
+    }
+
+    // 连接状态指示点
+    .status-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      margin-left: -2px;
+      transition: all 0.3s ease;
+      box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.9);
+
+      &.status-connected {
+        background: #22c55e;
+        box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.2);
+      }
+
+      &.status-disconnected {
+        background: #cbd5e1;
+      }
+
+      &.status-connecting {
+        background: #f59e0b;
+        animation: pulse 1.5s ease-in-out infinite;
+      }
+
+      &.status-error {
+        background: #ef4444;
+        animation: pulse 1.5s ease-in-out infinite;
+      }
+    }
+
+    // 账号名称：单独占一整行显示，避免卡片变窄时名称被裁掉
     .token-name {
       flex-basis: 100%;
+      min-width: 0;
       font-weight: 600;
-      font-size: clamp(8px, 7cqi, 15px);
-      color: #000000;
-      word-break: break-all;
+      font-size: clamp(13px, 4cqi, 17px);
+      color: #1e293b;
       line-height: 1.3;
-      letter-spacing: 0.3px;
-      padding-left: 2px;
+      letter-spacing: 0.2px;
+      word-break: break-all;
       display: -webkit-box;
       -webkit-box-orient: vertical;
       -webkit-line-clamp: 2;
@@ -5500,42 +5525,11 @@ const challengeTower = async (type) => {
   .header-right {
     display: flex;
     align-items: center;
-    gap: 4px;
-    // 允许被压缩，配合 JS 溢出检测自动切换为下拉菜单
-    min-width: 0;
+    gap: 6px;
+    flex-shrink: 0;
 
-    // 防止按钮被压缩变形（溢出时由 JS 收纳为下拉）
-    .n-button,
-    .status-dot {
+    .n-button {
       flex-shrink: 0;
-    }
-
-    .status-dot {
-      width: 10px;
-      height: 10px;
-      border-radius: 50%;
-      margin-right: 4px;
-      transition: all 0.3s ease;
-      box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.8);
-
-      &.status-connected {
-        background: #4caf50;
-        box-shadow: 0 0 0 2px rgba(76, 175, 80, 0.2), 0 0 8px rgba(76, 175, 80, 0.4);
-      }
-
-      &.status-disconnected {
-        background: #9e9e9e;
-      }
-
-      &.status-connecting {
-        background: #ff9800;
-        animation: pulse 1.5s ease-in-out infinite;
-      }
-
-      &.status-error {
-        background: #f44336;
-        animation: pulse 1.5s ease-in-out infinite;
-      }
     }
   }
 
@@ -5559,283 +5553,117 @@ const challengeTower = async (type) => {
 
 .status-tags {
   display: flex;
-  gap: 6px;
-  margin-bottom: 10px;
   flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
 
   .status-tag {
-    display: flex;
+    display: inline-flex;
     align-items: center;
-    gap: 3px;
-    padding: 3px 8px;
-    min-width: fit-content;
-    flex-shrink: 1;
-    border-radius: 14px;
-    font-size: 10px;
+    gap: 4px;
+    padding: 4px 9px;
+    border-radius: 999px;
+    font-size: 11px;
     font-weight: 500;
+    line-height: 1.4;
+    color: #475569;
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
     cursor: pointer;
-    pointer-events: auto;
-    z-index: 1;
-    transition: all 0.3s ease;
-    border: 1px solid transparent;
-    overflow: hidden;
+    transition: all 0.2s ease;
+    min-width: fit-content;
 
     &:hover {
-      transform: translateY(-1px);
-      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+      background: #f1f5f9;
+      border-color: #cbd5e1;
     }
 
-    // 默认底色：统一的浅灰蓝色
-    background: rgba(241, 245, 249, 0.8);
-    color: #000000;
-    border-color: rgba(226, 232, 240, 0.6);
-
-    // 连接成功时的底色变化
-    .token-card.is-connected & {
-      background: rgba(220, 252, 231, 0.6);
-      color: #059669;
-      border-color: rgba(167, 243, 208, 0.4);
-    }
-
-    &.salt-tag {
-      &.is-active {
-        background: rgba(220, 252, 231, 0.8) !important;
-        color: #059669 !important;
-        border-color: rgba(167, 243, 208, 0.6) !important;
-      }
-    }
-
-    &.hangup-tag {
-      .tag-icon-img {
-        width: 14px;
-        height: 14px;
-        object-fit: contain;
-        margin-right: 3px;
-      }
-
-      &.is-active {
-        background: rgba(220, 252, 231, 0.8) !important;
-        color: #059669 !important;
-        border-color: rgba(167, 243, 208, 0.6) !important;
-      }
-
-      .hangup-elapsed {
-        font-weight: 600;
-      }
-
-      .hangup-separator {
-        margin: 0 2px;
-        opacity: 0.5;
-      }
-
-      .hangup-remaining {
-        opacity: 0.7;
-        font-size: 10px;
-      }
-    }
-
-    &.study-tag {
-      &.is-completed {
-        background: rgba(220, 252, 231, 0.8) !important;
-        color: #059669 !important;
-        border-color: rgba(167, 243, 208, 0.6) !important;
-      }
-
-      &.is-answering {
-        background: rgba(254, 243, 199, 0.8) !important;
-        color: #b45309 !important;
-        border-color: rgba(253, 230, 138, 0.6) !important;
-        animation: pulse-glow 1.5s infinite;
-      }
-    }
-
-    &.refresh-tag {
-      .tag-icon-img {
-        width: 14px;
-        height: 14px;
-        object-fit: contain;
-        margin-right: 3px;
-      }
-
-      min-width: 80px;
-      justify-content: center;
-
-      &.is-refreshing {
-        background: rgba(219, 234, 254, 0.8) !important;
-        color: #1d4ed8 !important;
-        border-color: rgba(191, 219, 254, 0.6) !important;
-        animation: pulse-glow 1.5s infinite;
-      }
-    }
-
-    &.legacy-tag {
-      .tag-icon-img {
-        width: 14px;
-        height: 14px;
-        object-fit: contain;
-        margin-right: 3px;
-      }
-
-      &.is-available {
-        background: rgba(220, 252, 231, 0.8) !important;
-        color: #059669 !important;
-        border-color: rgba(167, 243, 208, 0.6) !important;
-        animation: pulse-glow 1.5s infinite;
-      }
-    }
-
-    &.star-challenge-tag {
-      .tag-icon-img {
-        width: 14px;
-        height: 14px;
-        object-fit: contain;
-        margin-right: 3px;
-      }
-
-      font-weight: 600;
-
-      // 连接成功且0星时标记为黄色
-      .token-card.is-connected & {
-        &.is-zero-stars {
-          background: rgba(254, 243, 199, 0.8) !important;
-          color: #b45309 !important;
-          border-color: rgba(253, 230, 138, 0.6) !important;
-          animation: pulse-glow 2s infinite;
-        }
-      }
-
-      // 挑战中状态
-      &.is-challenging {
-        background: rgba(191, 219, 254, 0.8) !important;
-        color: #1d4ed8 !important;
-        border-color: rgba(147, 197, 253, 0.6) !important;
-        animation: pulse-glow 1.5s infinite;
-      }
-    }
-
-    &.merit-book-tag {
-      .tag-icon-img {
-        width: 14px;
-        height: 14px;
-        object-fit: contain;
-        margin-right: 3px;
-      }
-
-      font-weight: 600;
-      background: rgba(253, 230, 138, 0.6) !important;
-      color: #92400e !important;
-      border-color: rgba(252, 211, 77, 0.5) !important;
-
-      // 满120星时显示金色
-      &.merit-full {
-        background: linear-gradient(135deg, rgba(251, 191, 36, 0.8), rgba(245, 158, 11, 0.8)) !important;
-        color: #78350f !important;
-        border-color: rgba(245, 158, 11, 0.6) !important;
-        animation: pulse-glow 2s infinite;
-      }
-    }
-
-    &.nightmare-tag {
-      .tag-icon-img {
-        width: 14px;
-        height: 14px;
-        object-fit: contain;
-        margin-right: 3px;
-      }
-
-      font-weight: 600;
-
-      // 通关8关：绿色
-      &.nightmare-cleared {
-        background: rgba(134, 239, 172, 0.8) !important;
-        color: #059669 !important;
-        border-color: rgba(110, 231, 183, 0.6) !important;
-      }
-
-      // 未通关8关：橙色
-      &.nightmare-uncleared {
-        background: rgba(254, 215, 170, 0.8) !important;
-        color: #9a3412 !important;
-        border-color: rgba(253, 186, 116, 0.6) !important;
-      }
-
-      // 本周未通关：灰色
-      &.nightmare-none {
-        background: rgba(203, 213, 225, 0.5) !important;
-        color: #64748b !important;
-        border-color: rgba(203, 213, 225, 0.4) !important;
-      }
-    }
-
-    &.arena-rank-tag {
-      .tag-icon-img {
-        width: 14px;
-        height: 14px;
-        object-fit: contain;
-        margin-right: 3px;
-      }
-
-      font-weight: 600;
-
-      // 有排名时显示绿色
-      &.has-rank {
-        background: rgba(134, 239, 172, 0.8) !important;
-        color: #059669 !important;
-        border-color: rgba(110, 231, 183, 0.6) !important;
-      }
-
-      // 战斗中显示橙色
-      &.is-fighting {
-        background: rgba(254, 215, 170, 0.8) !important;
-        color: #c2410c !important;
-        border-color: rgba(253, 186, 116, 0.6) !important;
-        animation: pulse-glow 1s infinite;
-      }
-    }
-
-    &.genie-tag {
-      .tag-icon {
-        margin-right: 2px;
-      }
-
-      .tag-icon-img {
-        width: 16px;
-        height: 16px;
-        vertical-align: middle;
-        object-fit: contain;
-      }
-
-      .tag-text {
-        font-weight: 600;
-      }
-
-      // 全部通关：绿色
-      &.genie-all-cleared {
-        background: rgba(134, 239, 172, 0.8) !important;
-        color: #059669 !important;
-        border-color: rgba(110, 231, 183, 0.6) !important;
-      }
+    // 通用图标
+    .tag-icon-img {
+      width: 13px;
+      height: 13px;
+      object-fit: contain;
     }
 
     .tag-icon {
-      font-size: 13px;
+      font-size: 12px;
     }
 
-    .tag-icon-img {
-      width: 14px;
-      height: 14px;
-      object-fit: contain;
+    // 关键完成/可领取状态：柔和绿
+    &.is-active,
+    &.is-completed,
+    &.is-available,
+    &.nightmare-cleared,
+    &.has-rank,
+    &.genie-all-cleared,
+    &.all-met {
+      background: #f0fdf4;
+      border-color: #bbf7d0;
+      color: #15803d;
     }
 
-    .refresh-icon-img {
-      width: 12px;
-      height: 12px;
-      object-fit: contain;
-      cursor: pointer;
-      transition: transform 0.2s ease;
+    // 进行中/提醒状态：柔和黄
+    &.is-answering,
+    &.is-challenging,
+    &.is-fighting,
+    &.is-pushing,
+    &.is-refreshing {
+      background: #fffbeb;
+      border-color: #fde68a;
+      color: #b45309;
+    }
 
-      &:hover {
-        transform: rotate(180deg);
+    // 未达成/未开启：中性灰
+    &.not-met,
+    &.nightmare-none,
+    &.activity-closed {
+      background: #f8fafc;
+      border-color: #e2e8f0;
+      color: #64748b;
+    }
+
+    // 部分进度：柔和橙
+    &.nightmare-uncleared {
+      background: #fff7ed;
+      border-color: #fed7aa;
+      color: #9a3412;
+    }
+
+    // 推图状态
+    &.push-tag .tag-text {
+      color: #b45309;
+      font-weight: 600;
+    }
+
+    // 功德簿
+    &.merit-book-tag {
+      background: #fffbeb;
+      border-color: #fde68a;
+      color: #92400e;
+
+      &.merit-full {
+        background: #fef3c7;
+        border-color: #fbbf24;
+        color: #78350f;
+      }
+    }
+
+    // 刷新标签固定宽度
+    &.refresh-tag {
+      min-width: 72px;
+      justify-content: center;
+    }
+
+    // 挂机时间样式微调
+    &.hangup-tag {
+      .hangup-separator {
+        margin: 0 2px;
+        opacity: 0.45;
+      }
+
+      .hangup-remaining {
+        opacity: 0.65;
+        font-size: 10px;
       }
     }
   }
@@ -5844,53 +5672,39 @@ const challengeTower = async (type) => {
 /* 模块Grid容器 */
 .module-grid {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 6px;
-  margin-top: 6px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  min-width: 0;
+  margin-top: 10px;
 }
 
-/* 换皮闯关状态容器样式 */
+/* 模块容器统一底色 */
 .tower-status-container {
-  padding: 5px;
-  border-radius: 8px;
-  transition: all 0.3s ease;
-  border: 1px solid transparent;
-
-  // 默认底色：统一的浅灰蓝色
-  background: rgba(241, 245, 249, 0.6);
-  border-color: rgba(226, 232, 240, 0.4);
-
-  // 连接成功时的底色变化
-  .token-card.is-connected & {
-    background: rgba(220, 252, 231, 0.4);
-    border-color: rgba(167, 243, 208, 0.3);
-  }
+  padding: 8px;
+  min-width: 0;
+  border-radius: 10px;
+  transition: all 0.2s ease;
+  background: #ffffff;
+  border: 1px solid #f1f5f9;
 }
 
 .tower-status-header {
   display: flex;
   align-items: center;
-  margin-bottom: 4px;
-  font-weight: 600;
-  font-size: 9px;
-  color: #000000;
+  // 空间不足时状态标签/图标换行，避免挤压模块标题文字
+  flex-wrap: wrap;
+  row-gap: 4px;
+  margin-bottom: 6px;
+  font-weight: 500;
+  font-size: 11px;
+  color: #334155;
   cursor: pointer;
-  transition: color 0.3s ease;
-
-  .token-card.is-connected & {
-    color: #000000;
-  }
-
-  .tag-icon {
-    margin-right: 3px;
-    font-size: 11px;
-  }
 
   .tag-icon-img {
     width: 14px;
     height: 14px;
     object-fit: contain;
-    margin-right: 3px;
+    margin-right: 4px;
   }
 
   .tag-text {
@@ -5898,52 +5712,37 @@ const challengeTower = async (type) => {
   }
 
   .activity-status-tag {
-    font-size: 8px;
-    padding: 1px 4px;
-    border-radius: 3px;
-    margin-left: 3px;
+    font-size: 9px;
+    padding: 1px 5px;
+    border-radius: 999px;
+    margin-left: 4px;
     font-weight: 500;
-    line-height: 1.2;
-    
+    line-height: 1.3;
+
     &.activity-open {
-      background: #dcfce7;
-      color: #166534;
-      border: 1px solid #a7f3d0;
+      background: #f0fdf4;
+      color: #15803d;
+      border: 1px solid #bbf7d0;
     }
-    
+
     &.activity-closed {
-      background: #fee2e2;
-      color: #991b1b;
-      border: 1px solid #fecaca;
+      background: #f8fafc;
+      color: #64748b;
+      border: 1px solid #e2e8f0;
     }
   }
 
   .expand-icon {
-    font-size: 9px;
+    font-size: 10px;
+    margin-left: auto;
     margin-right: 6px;
-    color: #000000;
-    transition: transform 0.3s ease;
-  }
-
-  &:hover .expand-icon {
-    color: #000000;
-  }
-
-  .refresh-icon {
-    font-size: 11px;
-    color: #000000;
-    cursor: pointer;
-    transition: all 0.2s ease;
-
-    &:hover {
-      color: #000000;
-      transform: rotate(180deg);
-    }
+    color: #94a3b8;
+    transition: transform 0.2s ease;
   }
 
   .refresh-icon-img {
-    width: 11px;
-    height: 11px;
+    width: 12px;
+    height: 12px;
     object-fit: contain;
     cursor: pointer;
     transition: transform 0.2s ease;
@@ -5956,16 +5755,17 @@ const challengeTower = async (type) => {
 
 .tower-grid {
   display: grid;
-  grid-template-columns: repeat(6, 1fr);
-  gap: 2px;
-  margin-bottom: 3px;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 3px;
+  min-width: 0;
+  margin-bottom: 4px;
 
   @media (max-width: 768px) {
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 
   @media (max-width: 480px) {
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
 
@@ -5973,110 +5773,92 @@ const challengeTower = async (type) => {
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 4px 2px 3px 2px;
-  border-radius: 4px;
-  background-color: #ffffff;
+  padding: 5px 2px;
+  border-radius: 6px;
+  background: #f8fafc;
   transition: all 0.2s ease;
-  min-height: 30px;
+  min-height: 32px;
   justify-content: center;
-}
 
-.tower-item:hover {
-  background-color: #f1f5f9;
-}
+  &:hover {
+    background: #f1f5f9;
+  }
 
-.tower-item.tower-active {
-  background: #eff6ff;
-}
+  &.tower-active {
+    background: #eff6ff;
+  }
 
-.tower-item.tower-cleared {
-  background: #d1fae5;
-}
+  &.tower-cleared {
+    background: #f0fdf4;
+  }
 
-.tower-item.tower-locked {
-  background: #f1f5f9;
-  opacity: 0.5;
+  &.tower-locked {
+    background: #f8fafc;
+    opacity: 0.5;
+  }
 }
 
 .tower-number {
-  font-size: 8px;
+  font-size: 9px;
   font-weight: 700;
-  color: #000000;
-  margin-bottom: 0px;
+  color: #334155;
   line-height: 1;
 }
 
 .tower-level {
-  font-size: 6px;
-  color: #000000;
-  margin-bottom: 1px;
+  font-size: 7px;
+  color: #64748b;
+  margin: 1px 0;
   font-weight: 500;
 }
 
 .tower-status {
   display: flex;
   justify-content: center;
-}
 
-.tower-status .status-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-}
+  .status-dot {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
 
-.tower-status .status-dot.active {
-  background: linear-gradient(135deg, #3b82f6, #60a5fa);
-}
+    &.active {
+      background: #3b82f6;
+    }
 
-.tower-status .status-dot.cleared {
-  background: linear-gradient(135deg, #10b981, #34d399);
-}
+    &.cleared {
+      background: #22c55e;
+    }
 
-.tower-status .status-dot.locked {
-  background: #94a3b8;
+    &.locked {
+      background: #cbd5e1;
+    }
+  }
 }
 
 /* 爬塔状态容器样式 */
 .climb-tower-container {
-  padding: 6px;
+  padding: 8px;
+  min-width: 0;
   border-radius: 10px;
-  transition: all 0.3s ease;
-  border: 1px solid transparent;
-
-  // 默认底色：统一的浅灰蓝色
-  background: rgba(241, 245, 249, 0.6);
-  border-color: rgba(226, 232, 240, 0.4);
-
-  // 连接成功时的底色变化
-  .token-card.is-connected & {
-    background: rgba(220, 252, 231, 0.4);
-    border-color: rgba(167, 243, 208, 0.3);
-  }
+  transition: all 0.2s ease;
+  background: #ffffff;
+  border: 1px solid #f1f5f9;
 }
 
 .climb-tower-header {
   display: flex;
   align-items: center;
-  margin-bottom: 5px;
-  font-weight: 600;
-  font-size: 10px;
-  color: #000000;
+  margin-bottom: 6px;
+  font-weight: 500;
+  font-size: 11px;
+  color: #334155;
   cursor: pointer;
-  transition: color 0.3s ease;
-
-  .token-card.is-connected & {
-    color: #000000;
-  }
-
-  .tag-icon {
-    margin-right: 3px;
-    font-size: 11px;
-  }
 
   .tag-icon-img {
     width: 14px;
     height: 14px;
-    margin-right: 3px;
+    margin-right: 4px;
+    object-fit: contain;
   }
 
   .tag-text {
@@ -6084,31 +5866,16 @@ const challengeTower = async (type) => {
   }
 
   .expand-icon {
-    font-size: 9px;
+    font-size: 10px;
+    margin-left: auto;
     margin-right: 6px;
-    color: #000000;
+    color: #94a3b8;
     transition: transform 0.2s ease;
   }
 
-  &:hover .expand-icon {
-    color: #000000;
-  }
-
-  .refresh-icon {
-    font-size: 11px;
-    color: #000000;
-    cursor: pointer;
-    transition: all 0.2s ease;
-
-    &:hover {
-      color: #000000;
-      transform: rotate(180deg);
-    }
-  }
-
   .refresh-icon-img {
-    width: 11px;
-    height: 11px;
+    width: 12px;
+    height: 12px;
     object-fit: contain;
     cursor: pointer;
     transition: transform 0.2s ease;
@@ -6121,48 +5888,49 @@ const challengeTower = async (type) => {
 
 .climb-tower-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 4px;
+  min-width: 0;
 }
 
 .climb-tower-item {
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 4px 3px;
-  border-radius: 5px;
-  background-color: #ffffff;
+  padding: 5px 3px;
+  border-radius: 6px;
+  background: #f8fafc;
   min-height: 38px;
 
   &.energy-item {
-    min-height: 42px;
+    min-height: 40px;
   }
 
   .item-label {
-    font-size: 8px;
-    color: #000000;
+    font-size: 9px;
+    color: #64748b;
     margin-bottom: 3px;
   }
 
   .item-value {
-    font-size: 10px;
+    font-size: 11px;
     font-weight: 600;
-    color: #000000;
+    color: #334155;
   }
 }
 
 .energy-wrapper {
   position: relative;
   width: 100%;
-  height: 8px;
+  height: 6px;
   background: #e2e8f0;
-  border-radius: 4px;
+  border-radius: 3px;
   overflow: hidden;
 
   .energy-bar {
     height: 100%;
     background: linear-gradient(90deg, #f59e0b, #fbbf24);
-    border-radius: 4px;
+    border-radius: 3px;
     transition: width 0.3s ease;
   }
 
@@ -6177,52 +5945,35 @@ const challengeTower = async (type) => {
     transform: translateY(-50%);
     font-size: 8px;
     font-weight: 500;
-    color: #000000;
+    color: #334155;
     white-space: nowrap;
   }
 }
 
 /* 怪异塔状态容器样式 */
 .weird-tower-container {
-  padding: 6px;
+  padding: 8px;
+  min-width: 0;
   border-radius: 10px;
-  transition: all 0.3s ease;
-  border: 1px solid transparent;
-
-  // 默认底色：统一的浅灰蓝色
-  background: rgba(241, 245, 249, 0.6);
-  border-color: rgba(226, 232, 240, 0.4);
-
-  // 连接成功时的底色变化
-  .token-card.is-connected & {
-    background: rgba(220, 252, 231, 0.4);
-    border-color: rgba(167, 243, 208, 0.3);
-  }
+  transition: all 0.2s ease;
+  background: #ffffff;
+  border: 1px solid #f1f5f9;
 }
 
 .weird-tower-header {
   display: flex;
   align-items: center;
-  margin-bottom: 5px;
-  font-weight: 600;
-  font-size: 10px;
-  color: #000000;
+  margin-bottom: 6px;
+  font-weight: 500;
+  font-size: 11px;
+  color: #334155;
   cursor: pointer;
-  transition: color 0.3s ease;
-
-  .token-card.is-connected & {
-    color: #000000;
-  }
-
-  .tag-icon {
-    margin-right: 3px;
-    font-size: 11px;
-  }
 
   .tag-icon-img {
     width: 14px;
     height: 14px;
-    margin-right: 3px;
+    margin-right: 4px;
+    object-fit: contain;
   }
 
   .tag-text {
@@ -6230,52 +5981,37 @@ const challengeTower = async (type) => {
   }
 
   .activity-status-tag {
-    font-size: 8px;
-    padding: 1px 4px;
-    border-radius: 3px;
-    margin-left: 3px;
+    font-size: 9px;
+    padding: 1px 5px;
+    border-radius: 999px;
+    margin-left: 4px;
     font-weight: 500;
-    line-height: 1.2;
-    
+    line-height: 1.3;
+
     &.activity-open {
-      background: #dcfce7;
-      color: #166534;
-      border: 1px solid #a7f3d0;
+      background: #f0fdf4;
+      color: #15803d;
+      border: 1px solid #bbf7d0;
     }
-    
+
     &.activity-closed {
-      background: #fee2e2;
-      color: #991b1b;
-      border: 1px solid #fecaca;
+      background: #f8fafc;
+      color: #64748b;
+      border: 1px solid #e2e8f0;
     }
   }
 
   .expand-icon {
-    font-size: 9px;
+    font-size: 10px;
+    margin-left: auto;
     margin-right: 6px;
-    color: #000000;
+    color: #94a3b8;
     transition: transform 0.2s ease;
   }
 
-  &:hover .expand-icon {
-    color: #000000;
-  }
-
-  .refresh-icon {
-    font-size: 11px;
-    color: #000000;
-    cursor: pointer;
-    transition: all 0.2s ease;
-
-    &:hover {
-      color: #000000;
-      transform: rotate(180deg);
-    }
-  }
-
   .refresh-icon-img {
-    width: 11px;
-    height: 11px;
+    width: 12px;
+    height: 12px;
     object-fit: contain;
     cursor: pointer;
     transition: transform 0.2s ease;
@@ -6288,33 +6024,34 @@ const challengeTower = async (type) => {
 
 .weird-tower-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 4px;
+  min-width: 0;
 }
 
 .weird-tower-item {
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 4px 3px;
-  border-radius: 5px;
-  background-color: #ffffff;
+  padding: 5px 3px;
+  border-radius: 6px;
+  background: #f8fafc;
   min-height: 38px;
 
   &.energy-item {
-    min-height: 42px;
+    min-height: 40px;
   }
 
   .item-label {
-    font-size: 8px;
-    color: #000000;
+    font-size: 9px;
+    color: #64748b;
     margin-bottom: 3px;
   }
 
   .item-value {
-    font-size: 10px;
+    font-size: 11px;
     font-weight: 600;
-    color: #000000;
+    color: #334155;
   }
 }
 
@@ -6322,7 +6059,7 @@ const challengeTower = async (type) => {
   display: flex;
   justify-content: space-between;
   font-size: 9px;
-  color: #000000;
+  color: #64748b;
   padding-top: 4px;
 }
 
@@ -6332,16 +6069,16 @@ const challengeTower = async (type) => {
   gap: 4px;
   padding: 6px 8px;
   margin-top: 6px;
-  background: #fef3c7;
-  border: 1px solid #fde68a;
-  border-radius: 4px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 6px;
   font-size: 9px;
-  color: #92400e;
-  
+  color: #64748b;
+
   .closed-tip-icon {
     font-size: 10px;
   }
-  
+
   .closed-tip-text {
     line-height: 1.3;
   }
@@ -6349,45 +6086,28 @@ const challengeTower = async (type) => {
 
 /* 赛车状态容器样式 */
 .car-status-container {
-  padding: 6px;
+  padding: 8px;
+  min-width: 0;
   border-radius: 10px;
-  transition: all 0.3s ease;
-  border: 1px solid transparent;
-
-  // 默认底色：统一的浅灰蓝色
-  background: rgba(241, 245, 249, 0.6);
-  border-color: rgba(226, 232, 240, 0.4);
-
-  // 连接成功时的底色变化
-  .token-card.is-connected & {
-    background: rgba(220, 252, 231, 0.4);
-    border-color: rgba(167, 243, 208, 0.3);
-  }
+  transition: all 0.2s ease;
+  background: #ffffff;
+  border: 1px solid #f1f5f9;
 }
 
 .car-status-header {
   display: flex;
   align-items: center;
-  margin-bottom: 5px;
-  font-weight: 600;
-  font-size: 10px;
-  color: #000000;
+  margin-bottom: 6px;
+  font-weight: 500;
+  font-size: 11px;
+  color: #334155;
   cursor: pointer;
-  transition: color 0.3s ease;
-
-  .token-card.is-connected & {
-    color: #000000;
-  }
-
-  .tag-icon {
-    margin-right: 3px;
-    font-size: 11px;
-  }
 
   .tag-icon-img {
     width: 14px;
     height: 14px;
-    margin-right: 3px;
+    margin-right: 4px;
+    object-fit: contain;
   }
 
   .tag-text {
@@ -6395,26 +6115,24 @@ const challengeTower = async (type) => {
   }
 
   .expand-icon {
-    font-size: 9px;
+    font-size: 10px;
+    margin-left: auto;
     margin-right: 6px;
-    color: #000000;
+    color: #94a3b8;
     transition: transform 0.2s ease;
-  }
-
-  &:hover .expand-icon {
-    color: #000000;
   }
 
   .loading-indicator {
     display: flex;
     align-items: center;
     gap: 2px;
+    margin-left: 6px;
 
     .loading-dot {
       width: 4px;
       height: 4px;
       border-radius: 50%;
-      background-color: #d97706;
+      background-color: #f59e0b;
       animation: dot-pulse 1.5s infinite ease-in-out;
 
       &:nth-child(2) {
@@ -6428,8 +6146,8 @@ const challengeTower = async (type) => {
   }
 
   .refresh-icon-img {
-    width: 11px;
-    height: 11px;
+    width: 12px;
+    height: 12px;
     object-fit: contain;
     cursor: pointer;
     transition: transform 0.2s ease;
@@ -6453,8 +6171,9 @@ const challengeTower = async (type) => {
 
 .car-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 3px;
+  min-width: 0;
   margin-bottom: 5px;
 }
 
@@ -6462,20 +6181,20 @@ const challengeTower = async (type) => {
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 3px 2px;
-  border-radius: 4px;
-  background-color: #ffffff;
+  padding: 4px 2px;
+  border-radius: 6px;
+  background: #f8fafc;
   transition: all 0.2s ease;
-  min-height: 35px;
-}
+  min-height: 36px;
 
-.car-item:hover {
-  background-color: #fef9c3;
+  &:hover {
+    background: #f1f5f9;
+  }
 }
 
 .car-number {
-  font-size: 8px;
-  color: #92400e;
+  font-size: 9px;
+  color: #64748b;
   margin-bottom: 0px;
   font-weight: 500;
 }
@@ -6487,66 +6206,53 @@ const challengeTower = async (type) => {
 }
 
 .car-time {
-  font-size: 6px;
-  color: #a16207;
+  font-size: 7px;
+  color: #94a3b8;
   font-family: 'SF Mono', Monaco, monospace;
 }
 
-/* 赛车状态样式 */
+/* 赛车状态样式：低饱和柔和色 */
 .car-available {
-  background: #d1fae5;
-}
+  background: #f0fdf4;
 
-.car-available .car-status-text {
-  color: #059669;
+  .car-status-text {
+    color: #15803d;
+  }
 }
 
 .car-on-mission {
-  background: #fef3c7;
-}
+  background: #fffbeb;
 
-.car-on-mission .car-status-text {
-  color: #d97706;
+  .car-status-text {
+    color: #b45309;
+  }
 }
 
 .car-claimable {
-  background: #fee2e2;
-  animation: claimable-pulse 2s infinite;
-}
+  background: #fef2f2;
 
-.car-claimable .car-status-text {
-  color: #dc2626;
-}
-
-/* 今日已完成：蓝灰色背景，表示当天已发车并收取 */
-.car-completed {
-  background: #dbeafe;
-}
-
-.car-completed .car-status-text {
-  color: #2563eb;
-}
-
-.car-completed .car-number {
-  color: #3b82f6;
-}
-
-@keyframes claimable-pulse {
-  0%, 100% {
-    opacity: 1;
+  .car-status-text {
+    color: #b91c1c;
   }
-  50% {
-    opacity: 0.8;
+}
+
+.car-completed {
+  background: #eff6ff;
+
+  .car-status-text,
+  .car-number {
+    color: #1d4ed8;
   }
 }
 
 .car-placeholder {
-  background: #fef9c3;
+  background: #f8fafc;
   opacity: 0.5;
-}
 
-.car-placeholder .car-status-text {
-  color: #ca8a04;
+  .car-number,
+  .car-status-text {
+    color: #94a3b8;
+  }
 }
 
 /* 加载状态样式 */
@@ -6734,16 +6440,14 @@ html.dark .summary-item .value.warning {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    margin-bottom: 3px;
     font-size: 10px;
 
     .progress-label {
-      color: #000000;
+      color: var(--text-primary);
       font-weight: 500;
-      font-size: 9px;
       display: flex;
       align-items: center;
-      gap: 3px;
+      gap: 4px;
     }
 
     .progress-icon-img {
@@ -6754,7 +6458,7 @@ html.dark .summary-item .value.warning {
 
     .progress-value {
       font-weight: 600;
-      color: #000000;
+      color: var(--text-secondary);
       font-size: 9px;
     }
   }
@@ -6762,7 +6466,6 @@ html.dark .summary-item .value.warning {
   .progress-bar-container {
     height: 4px;
     background: #e2e8f0;
-    border-radius: 2px;
     overflow: hidden;
 
     .progress-bar {
@@ -6864,57 +6567,39 @@ html.dark .summary-item .value.warning {
 /* 手机端响应式设计 */
 @media (max-width: 768px) {
   .token-card {
-    padding: 6px;
-    border-radius: 6px;
+    padding: 10px;
+    border-radius: 12px;
   }
 
   .card-header {
-    margin-bottom: 8px;
+    gap: 8px;
+    margin-bottom: 10px;
+    padding-bottom: 10px;
 
     .header-left {
       gap: 6px;
+    }
 
-      .token-name {
-        // 移动端使用更小的字体范围
-        font-size: clamp(7px, 6cqi, 12px);
-        word-break: break-all;
-        line-height: 1.3;
-        display: -webkit-box;
-        -webkit-box-orient: vertical;
-        -webkit-line-clamp: 2;
-        overflow: hidden;
-      }
+    .token-name {
+      font-size: clamp(11px, 5cqi, 14px);
     }
 
     .header-right {
-      gap: 3px;
+      gap: 4px;
 
-      // 响应式缩小按钮
       .n-button {
-        width: 24px !important;
-        height: 24px !important;
-        min-width: 24px !important;
-        
-        // 缩小图标
+        width: 26px !important;
+        height: 26px !important;
+        min-width: 26px !important;
+
         .n-icon {
           font-size: 14px !important;
-          
+
           svg {
             width: 14px !important;
             height: 14px !important;
           }
         }
-      }
-
-      .status-dot {
-        width: 8px;
-        height: 8px;
-        margin-right: 3px;
-      }
-
-      .status-icon {
-        width: 14px;
-        height: 14px;
       }
     }
   }
@@ -6922,34 +6607,23 @@ html.dark .summary-item .value.warning {
   // 状态标签行
   .status-tags {
     gap: 4px;
-    flex-wrap: wrap;
+    margin-bottom: 8px;
 
     .status-tag {
-      padding: 3px 6px;
+      padding: 3px 7px;
       font-size: 10px;
-      border-radius: 4px;
-      min-width: fit-content;
-      flex-shrink: 1;
-      overflow: hidden;
-
-      .tag-icon {
-        font-size: 12px;
-      }
+      border-radius: 999px;
 
       .tag-icon-img {
-        width: 13px;
-        height: 13px;
-      }
-
-      .tag-text {
-        font-size: 10px;
+        width: 11px;
+        height: 11px;
       }
     }
   }
 
   // 换皮闯关
   .module-grid {
-    grid-template-columns: repeat(2, 1fr) !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
     gap: 6px !important;
 
     .tower-status-container,
@@ -6989,7 +6663,7 @@ html.dark .summary-item .value.warning {
 
   .tower-status-container {
     .tower-grid {
-      grid-template-columns: repeat(2, 1fr) !important;
+      grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
       gap: 4px !important;
 
       .tower-item {
@@ -7053,7 +6727,7 @@ html.dark .summary-item .value.warning {
   // 赛车
   .car-status-container {
     .car-grid {
-      grid-template-columns: repeat(2, 1fr) !important;
+      grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
       gap: 4px !important;
 
       .car-item {
@@ -7198,6 +6872,11 @@ html.dark .summary-item .value.warning {
   }
 
   /* 赛车模块 */
+  .car-status-container {
+    background: var(--bg-secondary) !important;
+    border-color: var(--border-light) !important;
+  }
+
   .car-item {
     background-color: var(--bg-tertiary) !important;
 
@@ -7208,6 +6887,11 @@ html.dark .summary-item .value.warning {
 
   .car-number {
     color: var(--text-secondary) !important;
+  }
+
+  // 兜底：无状态色的赛车文字也要能在深色底上看清
+  .car-status-text {
+    color: var(--text-primary) !important;
   }
 
   .car-time {
@@ -7252,11 +6936,11 @@ html.dark .summary-item .value.warning {
 
   .car-placeholder {
     background: var(--bg-secondary) !important;
-    opacity: 0.4;
+    opacity: 0.75;
 
     .car-number,
     .car-status-text {
-      color: var(--text-tertiary) !important;
+      color: var(--text-secondary) !important;
     }
   }
 
@@ -7281,19 +6965,119 @@ html.dark .summary-item .value.warning {
   .tag-text {
     color: var(--text-primary) !important;
   }
+
+  /* 卡片整体与头部 */
+  .token-card {
+    background: var(--bg-secondary) !important;
+    border-color: var(--border-light) !important;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2), 0 4px 12px rgba(0, 0, 0, 0.15) !important;
+
+    &.is-selected {
+      background: rgba(59, 130, 246, 0.12) !important;
+      border-color: rgba(96, 165, 250, 0.35) !important;
+      box-shadow: 0 0 0 1px rgba(96, 165, 250, 0.1), 0 8px 24px rgba(59, 130, 246, 0.15) !important;
+    }
+
+    &.is-connected {
+      box-shadow: inset 3px 0 0 0 #22c55e, 0 1px 3px rgba(0, 0, 0, 0.2), 0 4px 12px rgba(0, 0, 0, 0.15) !important;
+    }
+  }
+
+  .card-header {
+    border-bottom-color: var(--border-light) !important;
+
+    .token-name {
+      color: var(--text-primary) !important;
+    }
+
+    .drag-handle {
+      color: var(--text-tertiary) !important;
+    }
+
+    .status-dot {
+      box-shadow: 0 0 0 2px var(--bg-secondary) !important;
+    }
+  }
+
+  /* 状态标签 */
+  .status-tag {
+    background: var(--bg-tertiary) !important;
+    border-color: var(--border-light) !important;
+    color: var(--text-secondary) !important;
+
+    &.is-active,
+    &.is-completed,
+    &.is-available,
+    &.nightmare-cleared,
+    &.has-rank,
+    &.genie-all-cleared,
+    &.all-met {
+      background: rgba(34, 197, 94, 0.15) !important;
+      border-color: rgba(34, 197, 94, 0.25) !important;
+      color: #4ade80 !important;
+    }
+
+    &.is-answering,
+    &.is-challenging,
+    &.is-fighting,
+    &.is-pushing,
+    &.is-refreshing {
+      background: rgba(245, 158, 11, 0.15) !important;
+      border-color: rgba(245, 158, 11, 0.25) !important;
+      color: #fbbf24 !important;
+    }
+
+    &.not-met,
+    &.nightmare-none,
+    &.activity-closed {
+      background: var(--bg-tertiary) !important;
+      border-color: var(--border-light) !important;
+      color: var(--text-secondary) !important;
+    }
+  }
+
+  /* 活动状态标签（未开启 / 已开启） */
+  .activity-status-tag {
+    &.activity-open {
+      background: rgba(34, 197, 94, 0.18) !important;
+      border-color: rgba(34, 197, 94, 0.35) !important;
+      color: #4ade80 !important;
+    }
+
+    &.activity-closed {
+      background: var(--bg-tertiary) !important;
+      border-color: var(--border-light) !important;
+      color: var(--text-secondary) !important;
+    }
+  }
+
+  /* 活动未开启提示条 */
+  .tower-activity-closed-tip {
+    background: var(--bg-tertiary) !important;
+    border-color: var(--border-light) !important;
+    color: var(--text-secondary) !important;
+  }
+
+  /* 任务进度 */
+  .task-progress {
+    .progress-bar-container {
+      background: rgba(255, 255, 255, 0.12) !important;
+    }
+  }
 }
 
 // ====== 窄卡片适配（小屏时整体缩小） ======
 // 原 @container 查询改为 @media 以兼容 Android 9 WebView (Chrome 70)
 @media (max-width: 600px) {
   .token-card {
-    padding: 6px;
-    border-radius: 8px;
+    padding: 8px;
+    border-radius: 10px;
   }
 
   .card-header {
-    margin-bottom: 6px;
-    padding-bottom: 6px;
+    gap: 6px;
+    margin-bottom: 8px;
+    padding-bottom: 8px;
 
     .header-left {
       gap: 4px;
@@ -7302,18 +7086,23 @@ html.dark .summary-item .value.warning {
         padding: 2px 4px;
       }
 
-      .token-name {
-        font-size: clamp(9px, 2.5vw, 11px);
+      .status-dot {
+        width: 7px;
+        height: 7px;
       }
     }
 
+    .token-name {
+      font-size: clamp(10px, 2.8vw, 12px);
+    }
+
     .header-right {
-      gap: 2px;
+      gap: 3px;
 
       .n-button {
-        width: 20px !important;
-        height: 20px !important;
-        min-width: 20px !important;
+        width: 22px !important;
+        height: 22px !important;
+        min-width: 22px !important;
 
         .n-icon {
           font-size: 12px !important;
@@ -7323,12 +7112,6 @@ html.dark .summary-item .value.warning {
             height: 12px !important;
           }
         }
-      }
-
-      .status-dot {
-        width: 7px;
-        height: 7px;
-        margin-right: 2px;
       }
     }
   }
@@ -7340,7 +7123,7 @@ html.dark .summary-item .value.warning {
     .status-tag {
       padding: 2px 5px;
       font-size: 9px;
-      border-radius: 10px;
+      border-radius: 999px;
       gap: 2px;
       min-width: auto !important;
 
@@ -7352,16 +7135,16 @@ html.dark .summary-item .value.warning {
   }
 
   .module-grid {
-    gap: 4px;
-    margin-top: 4px;
+    gap: 6px;
+    margin-top: 8px;
   }
 
   .tower-status-container,
   .climb-tower-container,
   .weird-tower-container,
   .car-status-container {
-    padding: 4px;
-    border-radius: 6px;
+    padding: 6px;
+    border-radius: 8px;
 
     .tower-status-header,
     .climb-tower-header,

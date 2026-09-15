@@ -39,6 +39,42 @@ export function createTasksStore(deps) {
     return getModuleDelayCompat(moduleName, batchSettings);
   };
 
+  // ✅ 可重试的服务器错误码（限流/服务器内部错误），与「⚙️ 高级配置」的重试设置配合使用
+  const RETRYABLE_SERVER_CODES = ["400340", "200750", "11800010"];
+  const isRetryableServerError = (msg) =>
+    RETRYABLE_SERVER_CODES.some((code) => String(msg || "").includes(code));
+
+  /**
+   * 批量任务失败账号重试
+   * 重试次数 / 重试延迟全部取自「⚙️ 高级配置」面板（defaultRetryCount / retryDelay）
+   * @param {string[]} tokenIds 参与本次执行的账号
+   * @param {Function} processFn 单账号执行函数（需自行设置 tokenStatus）
+   * @returns {Promise<string[]>} 重试后仍失败的账号
+   */
+  const retryFailedTokens = async (tokenIds, processFn) => {
+    const maxRetries = batchSettings.defaultRetryCount ?? 2;
+    // 默认间隔与「高级配置」默认值保持一致（10 秒）
+    const retryWaitMs = batchSettings.retryDelay || 10000;
+    let failedTokenIds = tokenIds.filter((id) => tokenStatus.value[id] === "failed");
+
+    for (let retryRound = 0; retryRound < maxRetries && failedTokenIds.length > 0; retryRound++) {
+      if (shouldStop.value) break;
+      addLog({
+        time: new Date().toLocaleTimeString(),
+        message: `等待${Math.round(retryWaitMs / 1000)}秒后重试 ${failedTokenIds.length} 个失败账号（第${retryRound + 1}/${maxRetries}轮）`,
+        type: "info",
+      });
+      if (!(await safeDelay(retryWaitMs))) break;
+      const currentRetry = [...failedTokenIds];
+      failedTokenIds = [];
+      currentRetry.forEach((id) => { tokenStatus.value[id] = "waiting"; });
+      await runStreaming(currentRetry, processFn);
+      currentRetry.forEach((id) => { if (tokenStatus.value[id] === "failed") failedTokenIds.push(id); });
+    }
+
+    return failedTokenIds;
+  };
+
   // 记录每个Token本月是否已领取助威币 { tokenId: { month: '2026-01', claimed: true } }
   // 从localStorage加载持久化数据
   const STORAGE_KEY = "guess_coin_claimed_records";
@@ -4580,11 +4616,15 @@ const apexShopConfig = ref([
     isRunning.value = true;
     shouldStop.value = false;
 
-    selectedTokens.value.forEach((id) => {
+    // ✅ 本次执行的账号快照（重试轮复用，避免执行过程中列表变化）
+    const petMergeTokenIds = [...selectedTokens.value];
+
+    petMergeTokenIds.forEach((id) => {
       tokenStatus.value[id] = "waiting";
     });
 
-    await runStreaming(selectedTokens.value, async (tokenId) => {
+    // 单账号宠物合成流程（首轮与失败重试轮复用）
+    const processPetMerge = async (tokenId) => {
       if (shouldStop.value)
         return;
 
@@ -4736,6 +4776,15 @@ const apexShopConfig = ref([
               );
 
               if (result?.error) {
+                // ✅ 服务器限流/内部错误（400340/200750/11800010）：抛出交由账号级重试机制处理
+                if (isRetryableServerError(result.error)) {
+                  addLog({
+                    time: new Date().toLocaleTimeString(),
+                    message: `${token.name} ${level}级合成遇到服务器错误: ${result.error}，交由重试机制处理`,
+                    type: "warning",
+                  });
+                  throw new Error(String(result.error));
+                }
                 addLog({
                   time: new Date().toLocaleTimeString(),
                   message: `${token.name} ${level}级合成失败: ${result.error}`,
@@ -4757,6 +4806,16 @@ const apexShopConfig = ref([
               // 合成成功后立即跳出等级循环，重新拉取列表
               break;
             } catch (error) {
+              // ✅ 服务器限流/内部错误（400340/200750/11800010）：抛出交由账号级重试机制处理，
+              // 不再静默跳过（否则日志上看不到失败、账号还会被误判为完成）
+              if (isRetryableServerError(error?.message)) {
+                addLog({
+                  time: new Date().toLocaleTimeString(),
+                  message: `${token.name} ${level}级合成遇到服务器错误: ${error.message}，交由重试机制处理`,
+                  type: "warning",
+                });
+                throw error;
+              }
               addLog({
                 time: new Date().toLocaleTimeString(),
                 message: `${token.name} ${level}级合成异常: ${error.message}`,
@@ -4784,6 +4843,8 @@ const apexShopConfig = ref([
         });
 
         tokenStatus.value[tokenId] = "completed";
+        // 重试成功时清除失败原因，避免任务记录里残留旧失败信息
+        delete tokenFailReasons.value[tokenId];
       } catch (error) {
         addLog({
           time: new Date().toLocaleTimeString(),
@@ -4791,6 +4852,7 @@ const apexShopConfig = ref([
           type: "error",
         });
         tokenStatus.value[tokenId] = "failed";
+        tokenFailReasons.value[tokenId] = `宠物合成异常: ${error.message}`;
       } finally {
         tokenStore.closeWebSocketConnection(tokenId);
         releaseConnectionSlot();
@@ -4800,7 +4862,19 @@ const apexShopConfig = ref([
           type: "info",
         });
       }
-    });
+    };
+
+    await runStreaming(petMergeTokenIds, processPetMerge);
+
+    // ✅ 失败账号重试：次数/间隔取自「⚙️ 高级配置」（400340/200750/11800010 等服务器错误）
+    const petMergeStillFailed = await retryFailedTokens(petMergeTokenIds, processPetMerge);
+    if (petMergeStillFailed.length > 0) {
+      addLog({
+        time: new Date().toLocaleTimeString(),
+        message: `❌ 宠物合成重试后仍有 ${petMergeStillFailed.length} 个账号失败`,
+        type: "error",
+      });
+    }
 
     currentRunningTokenId.value = null;
     isRunning.value = false;
@@ -4818,11 +4892,15 @@ const apexShopConfig = ref([
     isRunning.value = true;
     shouldStop.value = false;
 
-    selectedTokens.value.forEach((id) => {
+    // ✅ 本次执行的账号快照（重试轮复用，避免执行过程中列表变化）
+    const eggMergeTokenIds = [...selectedTokens.value];
+
+    eggMergeTokenIds.forEach((id) => {
       tokenStatus.value[id] = "waiting";
     });
 
-    await runStreaming(selectedTokens.value, async (tokenId) => {
+    // 单账号点蛋+合成流程（首轮与失败重试轮复用）
+    const processEggMergeCycle = async (tokenId) => {
       if (shouldStop.value) return;
       tokenStatus.value[tokenId] = "running";
 
@@ -4928,6 +5006,11 @@ const apexShopConfig = ref([
               }, cmdTimeout);
 
               if (result?.error) {
+                // ✅ 服务器限流/内部错误（400340/200750/11800010）：抛出交由账号级重试机制处理
+                if (isRetryableServerError(result.error)) {
+                  addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} ${level}级合成遇到服务器错误: ${result.error}，交由重试机制处理`, type: "warning" });
+                  throw new Error(String(result.error));
+                }
                 // 200400 限流：等待后重试
                 if (result.error.includes("200400")) {
                   addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} ${level}级合成: 操作太快(200400)，等待10秒后重试`, type: "warning" });
@@ -4968,6 +5051,11 @@ const apexShopConfig = ref([
               await new Promise(r => setTimeout(r, _getModuleDelay('store')));
               return true;
             } catch (err) {
+              // ✅ 服务器限流/内部错误（400340/200750/11800010）：抛出交由账号级重试机制处理
+              if (isRetryableServerError(err?.message)) {
+                addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} ${level}级合成遇到服务器错误: ${err.message}，交由重试机制处理`, type: "warning" });
+                throw err;
+              }
               // 200400 限流：等待后重试
               if (err.message?.includes("200400")) {
                 addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} ${level}级合成: 操作太快(200400)，等待10秒后重试`, type: "warning" });
@@ -5054,6 +5142,11 @@ const apexShopConfig = ref([
               try {
                 const result = await tokenStore.sendMessageWithPromise(tokenId, "pet_openegg", { itemId: egg.itemId }, cmdTimeout);
                 if (result?.error) {
+                  // ✅ 服务器限流/内部错误（400340/200750/11800010）：抛出交由账号级重试机制处理
+                  if (isRetryableServerError(result.error)) {
+                    addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 第${e + 1}个蛋(${egg.name})遇到服务器错误: ${result.error}，交由重试机制处理`, type: "warning" });
+                    throw new Error(String(result.error));
+                  }
                   if (result.error.includes("12600020") || result.error.includes("1260020")) {
                     addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 第${e + 1}个蛋(${egg.name}): 宠物格子已满，先合成`, type: "info" });
                     gridFull = true;
@@ -5081,6 +5174,11 @@ const apexShopConfig = ref([
                 addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 第${e + 1}个蛋(${egg.name})使用成功`, type: "success" });
                 await new Promise(r => setTimeout(r, _getModuleDelay('store')));
               } catch (err) {
+                // ✅ 服务器限流/内部错误（400340/200750/11800010）：抛出交由账号级重试机制处理
+                if (isRetryableServerError(err?.message)) {
+                  addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 第${e + 1}个蛋(${egg.name})遇到服务器错误: ${err.message}，交由重试机制处理`, type: "warning" });
+                  throw err;
+                }
                 if (err.message?.includes("12600020") || err.message?.includes("1260020")) {
                   addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 第${e + 1}个蛋(${egg.name}): 宠物格子已满，开始批量合成`, type: "info" });
                   gridFull = true;
@@ -5174,6 +5272,8 @@ const apexShopConfig = ref([
         });
 
         tokenStatus.value[tokenId] = "completed";
+        // 重试成功时清除失败原因，避免任务记录里残留旧失败信息
+        delete tokenFailReasons.value[tokenId];
       } catch (error) {
         addLog({
           time: new Date().toLocaleTimeString(),
@@ -5181,6 +5281,7 @@ const apexShopConfig = ref([
           type: "error",
         });
         tokenStatus.value[tokenId] = "failed";
+        tokenFailReasons.value[tokenId] = `点蛋+合成循环异常: ${error.message}`;
       } finally {
         tokenStore.closeWebSocketConnection(tokenId);
         releaseConnectionSlot();
@@ -5190,7 +5291,19 @@ const apexShopConfig = ref([
           type: "info",
         });
       }
-    });
+    };
+
+    await runStreaming(eggMergeTokenIds, processEggMergeCycle);
+
+    // ✅ 失败账号重试：次数/间隔取自「⚙️ 高级配置」（400340/200750/11800010 等服务器错误）
+    const eggMergeStillFailed = await retryFailedTokens(eggMergeTokenIds, processEggMergeCycle);
+    if (eggMergeStillFailed.length > 0) {
+      addLog({
+        time: new Date().toLocaleTimeString(),
+        message: `❌ 点蛋+合成重试后仍有 ${eggMergeStillFailed.length} 个账号失败`,
+        type: "error",
+      });
+    }
 
     currentRunningTokenId.value = null;
     isRunning.value = false;

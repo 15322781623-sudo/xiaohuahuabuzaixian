@@ -123,7 +123,7 @@
 
         <!-- 本地资源管理 -->
         <div class="script-section">
-          <div class="script-header" @click="localResCollapsed = !localResCollapsed" style="cursor:pointer;">
+          <div class="script-header" @click="toggleLocalResPanel" style="cursor:pointer;">
             <span style="font-size:12px;font-weight:500;">📦 本地资源管理<span v-if="localRes.enabled && localRes.count" style="color:#18a058;"> ({{ localRes.count }}项)</span></span>
             <span style="font-size:10px;color:#aaa;">{{ localResCollapsed ? '▶' : '▼' }}</span>
           </div>
@@ -145,6 +145,52 @@
               </n-radio-group>
             </div>
             <div style="font-size:10px;color:#888;">{{ localRes.statusText }}</div>
+            <div style="display:flex;align-items:center;gap:6px;font-size:11px;color:#888;">
+              <span style="flex:1;">贴图缓存: {{ localResCacheText }}<span v-if="localResCache.loading" style="color:#999;"> 统计中…</span></span>
+              <n-button size="tiny" @click="refreshLocalResCacheStats" :loading="localResCache.loading">刷新</n-button>
+              <n-button size="tiny" type="error" :disabled="localResCache.count === 0" @click="clearLocalResCache">清空</n-button>
+            </div>
+            <div style="font-size:10px;color:#999;">
+              登录页加载过的贴图会自动缓存到 IndexedDB，独立窗口（跳转游戏界面）优先读取该缓存；
+              未命中或资源包更换后仍走 CDN。
+            </div>
+          </div>
+        </div>
+
+        <!-- CDN 贴图缓存 -->
+        <div class="script-section">
+          <div class="script-header" @click="toggleCdnCachePanel" style="cursor:pointer;">
+            <span style="font-size:12px;font-weight:500;">🗂️ CDN 贴图缓存<span v-if="cdnStats.count > 0" style="color:#18a058;"> ({{ cdnStatsText }})</span></span>
+            <span style="font-size:10px;color:#aaa;">{{ cdnCacheCollapsed ? '▶' : '▼' }}</span>
+          </div>
+          <div v-show="!cdnCacheCollapsed" style="padding:6px 12px;display:flex;flex-direction:column;gap:6px;">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <n-switch :value="cdnCacheEnabled" size="small" @update:value="toggleCdnImgCache" />
+              <span style="font-size:11px;">开启后首次加载的贴图自动存到本地，之后优先读取本地；CDN 出新资源时自动重新下载</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;font-size:11px;color:#888;">
+              <span style="flex:1;">{{ cdnStatsText }}<span v-if="cdnStats.loading" style="color:#999;"> 统计中…</span></span>
+              <n-button size="tiny" @click="refreshCdnCacheStats" :loading="cdnStats.loading">刷新</n-button>
+              <n-button size="tiny" type="error" :disabled="cdnStats.count === 0" @click="clearCdnImgCache">清空</n-button>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;">
+              <n-button size="tiny" :loading="cdnBackup.exporting" :disabled="cdnBackup.importing || cdnStats.count === 0" @click="exportCdnCache">导出备份</n-button>
+              <n-button size="tiny" :loading="cdnBackup.importing" :disabled="cdnBackup.exporting" @click="importCdnCache">导入备份</n-button>
+              <span style="flex:1;font-size:10px;color:#999;">{{ cdnBackup.tip || '导出为 .xzcb 单文件，可在其它设备/浏览器导入复用' }}</span>
+            </div>
+            <div style="font-size:11px;color:#888;">
+              游戏窗口实时: {{ cdnRuntimeText }}
+              <span v-if="cdnRuntime.ts && !cdnRuntime.enabled" style="color:#d03050;">（开关已关闭，走 CDN）</span>
+            </div>
+            <div v-if="cdnRuntime.lastErr" style="font-size:10px;color:#d03050;word-break:break-all;">
+              最近失败: {{ cdnRuntime.lastErr }}
+            </div>
+            <div style="font-size:10px;color:#999;">
+              缓存与游戏同源存放于 IndexedDB，容量超限时自动清理最旧资源；
+              关闭后改为直接从 CDN 加载，已有缓存文件会保留（重新开启后继续本地优先）。
+              导出文件为自包含二进制（含键名与贴图字节），导入时按缓存键合并覆盖，
+              导入的条目按导入时间参与「最旧优先清理」。
+            </div>
           </div>
         </div>
 
@@ -500,9 +546,11 @@ import UrlTokenForm from '@/views/TokenImport/url.vue';
 import BinTokenForm from '@/views/TokenImport/bin.vue';
 import SingleBinTokenForm from '@/views/TokenImport/singlebin.vue';
 import WxQrcodeForm from '@/views/TokenImport/wxqrcode.vue';
-import { pickAsarFile, restoreAsarFile, requestStoredAsarFile, clearAsarHandle, parseAsarIndex } from '@/utils/localResManager';
-import { ENHANCE_KEY, ENHANCE_CODES_KEY, SCRIPTS_KEY, ENHANCEMENTS, ENHANCE_CODE, DEFAULT_ENABLED, PANEL_ENHANCER_FILE, PANEL_ENHANCER_DEPS, loadScriptFile, buildAndCacheEnhanceCodes, migrateEnhancementConfig } from '@/utils/gameEnhanceConfig';
+import { pickAsarFile, restoreAsarFile, requestStoredAsarFile, clearAsarHandle, parseAsarIndex, putCachedEntry, getCachedEntryStats, clearCachedEntries } from '@/utils/localResManager';
+import { ENHANCE_KEY, ENHANCE_CODES_KEY, SCRIPTS_KEY, ENHANCEMENTS, ENHANCE_CODE, DEFAULT_ENABLED, PANEL_ENHANCER_FILE, PANEL_ENHANCER_DEPS, LOCAL_RES_FILE, LOCAL_RES_CONFIG_KEY, loadScriptFile, buildAndCacheEnhanceCodes, migrateEnhancementConfig } from '@/utils/gameEnhanceConfig';
 import { getKV, setKV } from '@/utils/tokenDb';
+import { openCdnImgDb, pickCdnCacheBackupFile, exportCdnImgCache, importCdnImgCache, formatBytes } from '@/utils/cdnImgCache';
+import { downloadFile } from '@/utils/imageExport';
 
 const message = useMessage();
 const tokenStore = useTokenStore();
@@ -886,10 +934,11 @@ const enhanceGroups = computed(() => {
 const enhanceCollapsed = ref(true);
 
 // ── 本地资源管理（asar 贴图优先加载）──
-const LOCAL_RES_CONFIG_KEY = '__local_res_config__';
-const LOCAL_RES_FILE = 'enhance-scripts/local_res_dds.js';
+// 注: LOCAL_RES_CONFIG_KEY / LOCAL_RES_FILE 来自 utils/gameEnhanceConfig
 const localResCollapsed = ref(true);
 const localRes = reactive({ enabled: false, mode: 'dds', fileName: '', count: 0, needPermission: false, statusText: '未选择资源文件' });
+// 贴图条目缓存统计（登录页命中 asar 条目后落 IndexedDB，供独立游戏窗口复用）
+const localResCache = reactive({ count: 0, bytes: 0, loading: false });
 try {
   const savedRes = JSON.parse(localStorage.getItem(LOCAL_RES_CONFIG_KEY) || '{}');
   if (typeof savedRes.enabled === 'boolean') localRes.enabled = savedRes.enabled;
@@ -899,6 +948,23 @@ let _localResFile = null;      // asar File 对象（惰性 slice 读取，不�
 let _localResIndex = null;     // uuid → {offset, size}
 let _localResDataOffset = 0;   // asar 数据区基址
 
+// 当前资源包标识（文件名+大小），用于换包后失效独立窗口里的旧缓存
+function localResSrc() {
+  if (!_localResFile) return '';
+  return localRes.fileName + ':' + (_localResFile.size || 0);
+}
+
+// 提供给 game.html 注入脚本的配置快照
+function localResConfigSnapshot() {
+  return {
+    enabled: localRes.enabled,
+    mode: localRes.mode,
+    file: localRes.fileName,
+    size: _localResFile ? (_localResFile.size || 0) : 0,
+    src: localResSrc()
+  };
+}
+
 // 提供给 game.html 注入脚本的资源读取器（同源 iframe 直接引用）
 const localResProvider = {
   get count() { return localRes.count; },
@@ -906,12 +972,19 @@ const localResProvider = {
   read(uuid) {
     const entry = _localResIndex && _localResIndex.get(uuid);
     if (!entry || !_localResFile) return Promise.reject(new Error('资源不存在: ' + uuid));
-    return _localResFile.slice(_localResDataOffset + entry.offset, _localResDataOffset + entry.offset + entry.size).arrayBuffer();
+    return _localResFile
+      .slice(_localResDataOffset + entry.offset, _localResDataOffset + entry.offset + entry.size)
+      .arrayBuffer()
+      .then(buf => {
+        // 预热缓存：独立窗口（无 asar 句柄）后续可复用该条目
+        putCachedEntry(uuid, buf, localResSrc());
+        return buf;
+      });
   }
 };
 
 function saveLocalResConfig() {
-  localStorage.setItem(LOCAL_RES_CONFIG_KEY, JSON.stringify({ enabled: localRes.enabled, mode: localRes.mode }));
+  localStorage.setItem(LOCAL_RES_CONFIG_KEY, JSON.stringify(localResConfigSnapshot()));
 }
 
 function updateLocalResStatus() {
@@ -935,16 +1008,18 @@ async function applyLocalResFile(file) {
   localRes.fileName = file.name;
   localRes.count = count;
   localRes.needPermission = false;
+  saveLocalResConfig(); // 持久化 file/size，独立窗口据此校验贴图缓存是否属于当前资源包
 }
 
 // 同步启用状态/贴图模式到所有已打开的游戏窗口
 function broadcastLocalResConfig() {
+  const snapshot = localResConfigSnapshot();
   iframeList.value.forEach(f => {
     const el = iframeRefs[f.tokenId];
     if (!el || !el.contentWindow) return;
     try {
       el.contentWindow.__localResProvider = localResProvider;
-      el.contentWindow.__localResConfig = { enabled: localRes.enabled, mode: localRes.mode };
+      el.contentWindow.__localResConfig = snapshot;
     } catch(e) {}
   });
 }
@@ -960,11 +1035,50 @@ async function injectLocalResScript() {
   });
 }
 
+// ── 贴图条目缓存统计 / 清空（登录页预热，独立游戏窗口复用）──
+const localResCacheText = computed(() => {
+  const n = localResCache.count;
+  if (!n) return '0 项';
+  const b = localResCache.bytes;
+  if (b >= 1024 * 1024) return `${n} 项 / ${(b / 1024 / 1024).toFixed(1)} MB`;
+  if (b >= 1024) return `${n} 项 / ${Math.round(b / 1024)} KB`;
+  return `${n} 项 / ${b} B`;
+});
+
+async function refreshLocalResCacheStats() {
+  if (localResCache.loading) return;
+  localResCache.loading = true;
+  try {
+    const { count, bytes } = await getCachedEntryStats();
+    localResCache.count = count;
+    localResCache.bytes = bytes;
+  } catch (e) {
+    localResCache.count = 0;
+    localResCache.bytes = 0;
+  } finally {
+    localResCache.loading = false;
+  }
+}
+
+function toggleLocalResPanel() {
+  localResCollapsed.value = !localResCollapsed.value;
+  if (!localResCollapsed.value) refreshLocalResCacheStats();
+}
+
+async function clearLocalResCache() {
+  if (!window.confirm('确定清空本地贴图缓存？\n清空后独立窗口（跳转游戏界面）需重新预热，未命中时走 CDN。')) return;
+  await clearCachedEntries();
+  await refreshLocalResCacheStats();
+  message.success('本地贴图缓存已清空');
+}
+
 function toggleLocalRes(v) {
   localRes.enabled = v;
   saveLocalResConfig();
   updateLocalResStatus();
   broadcastLocalResConfig();
+  // 同步 __game_enhance_codes__：独立窗口自注入时据此决定是否加载本地资源脚本
+  cacheEnhanceCodes();
   if (v) injectLocalResScript();
 }
 
@@ -1000,6 +1114,9 @@ function clearLocalRes() {
   localRes.count = 0;
   localRes.needPermission = false;
   clearAsarHandle();
+  // 资源包已移除，预热缓存一并清掉（避免独立窗口继续命中旧贴图）
+  clearCachedEntries();
+  refreshLocalResCacheStats();
   updateLocalResStatus();
   broadcastLocalResConfig();
 }
@@ -1018,8 +1135,224 @@ async function initLocalRes() {
   }
   updateLocalResStatus();
   broadcastLocalResConfig();
+  refreshLocalResCacheStats();
 }
 initLocalRes();
+
+// ── CDN 贴图缓存（网络贴图本地缓存管理）──
+// 开关与 main.2a00e.js / local 的游戏侧实时读取同键（xyzw_cdn_img_cache，'0'=关闭）
+const CDN_IMG_DB = 'xyzw-cdn-img';
+const CDN_IMG_STORE = 'img';
+const cdnCacheCollapsed = ref(true);
+const cdnCacheEnabled = ref(true);
+try {
+  cdnCacheEnabled.value = localStorage.getItem('xyzw_cdn_img_cache') !== '0';
+} catch (e) {}
+const cdnStats = reactive({ count: 0, bytes: 0, loading: false });
+
+// 游戏侧 CDN 贴图缓存实时统计（由游戏窗口回传，见 public/game/main.2a00e.js）
+// 独立游戏窗口没有开发者工具，这里把命中/新下载/失败数直接展示出来
+const cdnRuntime = reactive({ hit: 0, write: 0, fail: 0, drop: 0, lastErr: '', total: -1, enabled: true, ts: 0 });
+const cdnRuntimeText = computed(() => {
+  if (!cdnRuntime.ts) return '等待游戏窗口回传…';
+  // 命中/新下载是本窗口本次会话的计数；库内条目数是所有账号共享的缓存总量
+  const base = `命中 ${cdnRuntime.hit} / 新下载 ${cdnRuntime.write}`;
+  const extra = (cdnRuntime.fail ? ` / 失败 ${cdnRuntime.fail}` : '')
+    + (cdnRuntime.drop ? ` / 自愈丢弃 ${cdnRuntime.drop}` : '')
+    + (cdnRuntime.total >= 0 ? ` / 库内 ${cdnRuntime.total} 项` : '');
+  return base + extra;
+});
+let cdnRuntimeTimer = null;
+function readCdnRuntime() {
+  try {
+    const rep = JSON.parse(localStorage.getItem('__cdn_img_report__') || 'null');
+    if (!rep || !rep.ts) return;
+    cdnRuntime.hit = rep.hit || 0;
+    cdnRuntime.write = rep.write || 0;
+    cdnRuntime.fail = rep.fail || 0;
+    cdnRuntime.drop = rep.drop || 0;
+    cdnRuntime.lastErr = rep.lastErr || '';
+    cdnRuntime.total = typeof rep.total === 'number' ? rep.total : -1;
+    cdnRuntime.enabled = rep.enabled !== false;
+    cdnRuntime.ts = rep.ts;
+  } catch (e) {}
+}
+function startCdnRuntimePoll() {
+  stopCdnRuntimePoll();
+  readCdnRuntime();
+  // 游戏加载贴图期间统计持续变化，展开面板时自动刷新
+  // ★ 统计需遍历整个 img store（数万条），3 秒一次会持续抢占磁盘 IO，
+  //   把游戏窗口的开库拖到超过 5 秒超时；放宽到 15 秒足够观察趋势
+  cdnRuntimeTimer = setInterval(() => {
+    readCdnRuntime();
+    refreshCdnCacheStats();
+  }, 15000);
+}
+function stopCdnRuntimePoll() {
+  if (cdnRuntimeTimer) {
+    clearInterval(cdnRuntimeTimer);
+    cdnRuntimeTimer = null;
+  }
+}
+
+const cdnStatsText = computed(() => {
+  const n = cdnStats.count;
+  if (!n) return '0 项';
+  const b = cdnStats.bytes;
+  if (b >= 1024 * 1024) return `${n} 项 / ${(b / 1024 / 1024).toFixed(1)} MB`;
+  if (b >= 1024) return `${n} 项 / ${Math.round(b / 1024)} KB`;
+  return `${n} 项 / ${b} B`;
+});
+
+function toggleCdnCachePanel() {
+  cdnCacheCollapsed.value = !cdnCacheCollapsed.value;
+  if (!cdnCacheCollapsed.value) {
+    refreshCdnCacheStats();
+    startCdnRuntimePoll();
+  } else {
+    stopCdnRuntimePoll();
+  }
+}
+
+function toggleCdnImgCache(v) {
+  cdnCacheEnabled.value = v;
+  try {
+    localStorage.setItem('xyzw_cdn_img_cache', v ? '1' : '0');
+  } catch (e) {}
+  // 同源游戏窗口实时读取该键，开关立即生效
+  if (v) {
+    message.success('已开启 CDN 贴图缓存，加载过的贴图将自动保存到本地');
+  } else {
+    message.warning('已关闭 CDN 贴图缓存，贴图将直接从 CDN 加载（已有缓存保留）');
+  }
+}
+
+// 注：openCdnImgDb 统一由 utils/cdnImgCache 提供（与导出/导入共用同一实现）
+
+// 统计缓存条目与体积（遍历游标，累计 blob.size）
+async function refreshCdnCacheStats() {
+  if (cdnStats.loading) return;
+  cdnStats.loading = true;
+  let db = null;
+  try {
+    db = await openCdnImgDb();
+    const stat = await new Promise((resolve, reject) => {
+      if (!db.objectStoreNames.contains(CDN_IMG_STORE)) return resolve({ count: 0, bytes: 0 });
+      let count = 0, bytes = 0;
+      const tx = db.transaction(CDN_IMG_STORE, 'readonly');
+      const req = tx.objectStore(CDN_IMG_STORE).openCursor();
+      req.onsuccess = () => {
+        const cur = req.result;
+        if (cur) {
+          count++;
+          try { bytes += (cur.value && cur.value.b && cur.value.b.size) || 0; } catch (err) {}
+          cur.continue();
+        }
+      };
+      tx.oncomplete = () => resolve({ count, bytes });
+      tx.onerror = () => reject(tx.error || new Error('读取缓存失败'));
+    });
+    cdnStats.count = stat.count;
+    cdnStats.bytes = stat.bytes;
+  } catch (e) {
+    console.warn('[CDN缓存] 统计失败:', e);
+    cdnStats.count = 0;
+    cdnStats.bytes = 0;
+  } finally {
+    if (db) db.close();
+    cdnStats.loading = false;
+  }
+}
+
+async function clearCdnImgCache() {
+  if (!window.confirm('确定清空全部 CDN 贴图缓存？\n清空后需重新从 CDN 下载。')) return;
+  let db = null;
+  try {
+    db = await openCdnImgDb();
+    await new Promise((resolve, reject) => {
+      if (!db.objectStoreNames.contains(CDN_IMG_STORE)) return resolve();
+      const tx = db.transaction(CDN_IMG_STORE, 'readwrite');
+      tx.objectStore(CDN_IMG_STORE).clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error('清空缓存失败'));
+    });
+    message.success('CDN 贴图缓存已清空');
+  } catch (e) {
+    message.error('清空缓存失败: ' + (e.message || e));
+  } finally {
+    if (db) db.close();
+    refreshCdnCacheStats();
+  }
+}
+
+// ── CDN 贴图缓存备份：导出 / 导入（.xzcb 单文件，见 utils/cdnImgCache）──
+const cdnBackup = reactive({ exporting: false, importing: false, progress: 0, tip: '' });
+
+function cdnBackupStamp() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`;
+}
+
+async function exportCdnCache() {
+  if (cdnBackup.exporting || cdnBackup.importing) return;
+  cdnBackup.exporting = true;
+  cdnBackup.tip = '正在读取缓存…';
+  try {
+    const { blob, count, bytes } = await exportCdnImgCache();
+    if (!blob || !count) {
+      cdnBackup.tip = '';
+      message.warning('当前没有可导出的贴图缓存');
+      return;
+    }
+    const filename = `cdn-img-cache-${cdnBackupStamp()}.xzcb`;
+    cdnBackup.tip = `正在写出 ${filename}…`;
+    const ok = await downloadFile(blob, filename);
+    if (ok === false) throw new Error('浏览器未完成下载');
+    cdnBackup.tip = `已导出 ${count} 项 / ${formatBytes(bytes)}`;
+    message.success(`已导出 ${count} 项贴图缓存（${formatBytes(bytes)}）`);
+    addLog(`🗂️ CDN 贴图缓存已导出: ${filename} (${count} 项 / ${formatBytes(bytes)})`, 'success');
+  } catch (e) {
+    cdnBackup.tip = '';
+    message.error('导出失败: ' + (e.message || e));
+  } finally {
+    cdnBackup.exporting = false;
+  }
+}
+
+async function importCdnCache() {
+  if (cdnBackup.exporting || cdnBackup.importing) return;
+  let file = null;
+  try {
+    file = await pickCdnCacheBackupFile();
+  } catch (e) {
+    if (e && e.name === 'AbortError') return; // 用户取消选择
+    message.error('选择文件失败: ' + (e.message || e));
+    return;
+  }
+  if (!file) return;
+  cdnBackup.importing = true;
+  cdnBackup.progress = 0;
+  cdnBackup.tip = `正在导入 ${file.name}…`;
+  try {
+    const { count, skipped, total } = await importCdnImgCache(file, (done, all) => {
+      cdnBackup.progress = all ? Math.floor((done / all) * 100) : 0;
+      cdnBackup.tip = `导入中 ${cdnBackup.progress}%（${done}/${all}）`;
+    });
+    await refreshCdnCacheStats();
+    cdnBackup.tip = `已导入 ${count} 项${skipped ? ` / 跳过 ${skipped} 项` : ''}`;
+    message.success(`已导入 ${count} 项贴图缓存${skipped ? `（跳过 ${skipped} 项无效条目）` : ''}`);
+    addLog(`🗂️ CDN 贴图缓存已导入: ${file.name} (${count}/${total} 项)`, 'success');
+  } catch (e) {
+    cdnBackup.tip = '';
+    message.error('导入失败: ' + (e.message || e));
+  } finally {
+    cdnBackup.importing = false;
+  }
+}
+
+// 打开面板时展示一次统计
+refreshCdnCacheStats();
 
 // ★ loadScriptFile 已从 gameEnhanceConfig.js 导入
 
@@ -1143,7 +1476,7 @@ async function onIframeLoad(tokenId) {
   if (localRes.enabled) {
     try {
       el.contentWindow.__localResProvider = localResProvider;
-      el.contentWindow.__localResConfig = { enabled: localRes.enabled, mode: localRes.mode };
+      el.contentWindow.__localResConfig = localResConfigSnapshot();
     } catch(e) {}
     fileLoads.push(loadScriptFile(LOCAL_RES_FILE).then(code => {
       if (code) codes.push({ name: '本地资源', code });
@@ -2092,6 +2425,7 @@ watch(effectiveCols, () => {
 // 监听 iframeList 变化时重新设置 cell 的 ResizeObserver (merged above)
 
 onBeforeUnmount(() => {
+  stopCdnRuntimePoll();
   window.removeEventListener('message', onIframeMessage);
   window.removeEventListener('resize', onWindowResize);
   if (gridResizeObserver) gridResizeObserver.disconnect();

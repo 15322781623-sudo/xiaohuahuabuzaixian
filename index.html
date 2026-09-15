@@ -5,6 +5,43 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" type="image/png" href="/favicon.png" />
     <title>批量日常 - 肝王之王</title>
+    <!-- 兼容层：Chrome 117+ 起 unload 事件被 Permissions Policy 限制/废弃，
+         第三方脚本（含宿主环境注入的桥接脚本）注册 unload 时会打印
+         「[Violation] Permissions policy violation: unload is not allowed in this document」。
+         这里统一把 unload 监听降级为等价的 pagehide，既消除该告警，也有利于页面进入 bfcache。
+         如不需要，直接删除本段 script 即可。 -->
+    <script>
+      (function () {
+        try {
+          var proto = window.EventTarget && EventTarget.prototype;
+          if (!proto) return;
+          var nativeAdd = proto.addEventListener;
+          if (!nativeAdd || nativeAdd.__unloadShim) return;
+          var patchedAdd = function (type, listener, options) {
+            if (type === "unload") type = "pagehide";
+            return nativeAdd.call(this, type, listener, options);
+          };
+          patchedAdd.__unloadShim = true;
+          proto.addEventListener = patchedAdd;
+
+          // 覆盖 window.onunload = fn 这类属性赋值写法
+          var winProto = window.Window && Window.prototype;
+          if (!winProto) return;
+          var desc = Object.getOwnPropertyDescriptor(winProto, "onunload");
+          if (!desc || !desc.configurable) return;
+          Object.defineProperty(winProto, "onunload", {
+            configurable: true,
+            enumerable: desc.enumerable,
+            get: function () {
+              return this.onpagehide || null;
+            },
+            set: function (fn) {
+              this.onpagehide = fn;
+            },
+          });
+        } catch (e) {}
+      })();
+    </script>
     <style>
       * {
         margin: 0;

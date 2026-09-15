@@ -42,9 +42,10 @@
                   <div style="font-size: 14px; color: #666666; margin-bottom: 6px; font-weight: 500;">
                     ⏰ 即将执行
                   </div>
-                  <div style="font-size: 15px; font-weight: 600; word-break: break-word; line-height: 1.4; color: #333333;">
-                    {{ shortestCountdownTask ? `${shortestCountdownTask.task.name} (${shortestCountdownTask.countdown.formatted})` : '暂无任务' }}
-                  </div>
+                  <BatchNextTaskCountdown
+                    :tasks="scheduledTasks"
+                    style="display: block; font-size: 15px; font-weight: 600; word-break: break-word; line-height: 1.4; color: #333333;"
+                  />
                 </div>
               </div>
             </div>
@@ -1106,6 +1107,14 @@
                 </n-button>
                 <n-button
                   size="small"
+                  @click="executeManualTaskWithRecord('batchSaltFieldLineup', '盐场布阵', () => batchSaltFieldLineup({ skipWindowCheck: true }))"
+                  :disabled="isRunning || selectedTokens.length === 0"
+                  title="提前进场布阵：每批N个账号并发布阵，一批完成关闭连接后切下一批（手动执行不受20:00-21:00时间窗限制）"
+                >
+                  盐场布阵
+                </n-button>
+                <n-button
+                  size="small"
                   @click="executeManualTaskWithRecord('batchPayloadSignup', '蟠桃报名', batchPayloadSignup)"
                   :disabled="isRunning || selectedTokens.length === 0"
                 >
@@ -1120,10 +1129,17 @@
                 </n-button>
                 <n-button
                   size="small"
-                  @click="openCampChallengeModal"
+                  @click="executeManualTaskWithRecord('batchCampChallenge', '营地挑战', batchCampChallenge)"
                   :disabled="isRunning || selectedTokens.length === 0"
                 >
                   营地挑战
+                </n-button>
+                <n-button
+                  size="small"
+                  @click="openCampChallengePresetModal"
+                  :disabled="isRunning || selectedTokens.length === 0"
+                >
+                  营地挑战预设
                 </n-button>
               </n-space>
             </n-tab-pane>
@@ -1640,6 +1656,8 @@
                   </n-tooltip>
                 </div>
               </div>
+              <!-- 卡片网格容器：自动列数按该容器实际可用宽度计算（已扣除右侧日志面板等占位） -->
+              <div ref="tokenGridRef" class="token-grid-container" style="width: 100%; min-width: 0;">
               <n-grid
                 :x-gap="12"
                 :y-gap="12"
@@ -1675,6 +1693,7 @@
                   />
                 </n-grid-item>
               </n-grid>
+              </div>
             </n-space>
             </div>
           </div>
@@ -1808,6 +1827,16 @@
             <span class="tr-dot-running"></span>
             <span class="tr-queue-task-name">{{ currentScheduledTaskDisplay.name }}</span>
             <span class="tr-queue-task-time">{{ currentScheduledTaskDisplay.runTime }}</span>
+            <n-button
+              size="tiny"
+              tertiary
+              type="warning"
+              style="margin-left: 8px"
+              title="定时任务异常卡死（长时间无任何进度推进、也没有账号在执行）时，可强制解除它占用的执行状态；真正在跑的任务请等它执行完"
+              @click="showForceReleaseModal = true"
+            >
+              强制解除
+            </n-button>
           </div>
         </div>
         <!-- 排队等待列表 -->
@@ -1829,6 +1858,29 @@
           队列为空
         </div>
       </div>
+
+      <!-- 强制解除卡死的定时任务占用状态 -->
+      <n-modal
+        v-model:show="showForceReleaseModal"
+        preset="card"
+        title="强制解除卡住的定时任务"
+        style="width: 92%; max-width: 460px"
+      >
+        <n-alert type="warning" size="small" style="margin-bottom: 12px">
+          仅在定时任务确实异常卡死时使用：很久没有任何进度推进、也没有任何账号在执行。
+          正在正常执行的任务无需解除，请等它执行完。
+        </n-alert>
+        <div style="font-size: 13px; line-height: 1.9; color: var(--text-color-2)">
+          当前占用：<b>{{ scheduledLockSummary() }}</b><br />
+          解除后会通知旧任务实例尽快停止，并复位「账号执行中」标记与「执行中」记录，之后即可重新开始日常批量。
+        </div>
+        <template #footer>
+          <n-space justify="end">
+            <n-button size="small" @click="showForceReleaseModal = false">取消</n-button>
+            <n-button size="small" type="warning" @click="doForceReleaseScheduledLock">确认解除</n-button>
+          </n-space>
+        </template>
+      </n-modal>
 
       <!-- 任务列表 -->
       <div class="tr-list">
@@ -2098,31 +2150,15 @@
           </div>
         </div>
 
-        <!-- 赛车改装策略 -->
+        <!-- 营地挑战预设 -->
         <div class="st-section">
-          <div class="st-section-title"><span class="st-section-icon">🏎️</span>赛车改装策略</div>
+          <div class="st-section-title"><span class="st-section-icon">🏕️</span>营地挑战预设</div>
           <div class="st-field st-field-full">
-            <label class="st-label">升级策略</label>
-            <n-radio-group v-model:value="currentSettings.carUpgradeStrategy" name="carUpgradeGroup">
-              <n-grid :cols="1" :x-gap="8" :y-gap="8">
-                <n-grid-item>
-                  <n-radio value="score" style="display: flex; align-items: center; gap: 8px; padding: 8px; background: rgba(0,0,0,0.03); border-radius: 6px;">
-                    <div style="flex: 1;">
-                      <div style="font-weight: 600;">积分优先（默认）</div>
-                      <div style="font-size: 12px; color: #888; margin-top: 4px;">升级到 4002 累计消耗分后停止；赛季最后一天若可达 5000 则冲刺，否则只收到刚好 4002</div>
-                    </div>
-                  </n-radio>
-                </n-grid-item>
-                <n-grid-item>
-                  <n-radio value="rank" style="display: flex; align-items: center; gap: 8px; padding: 8px; background: rgba(0,0,0,0.03); border-radius: 6px;">
-                    <div style="flex: 1;">
-                      <div style="font-weight: 600;">排名优先</div>
-                      <div style="font-size: 12px; color: #888; margin-top: 4px;">车辆全收，按门控顺序把发动机→车架→悬架→雷达逐个升满 60 级，不设积分上限</div>
-                    </div>
-                  </n-radio>
-                </n-grid-item>
-              </n-grid>
-            </n-radio-group>
+            <div class="st-hint" style="margin-bottom: 8px;">每个账号独立保存；未单独保存过预设的新账号按应用默认执行（出战阵容默认=盐场蟠桃预设，不再沿用旧全局保存值）。点俱乐部页「营地挑战」时本账号按此预设执行（仅周二~周四生效）；也可用俱乐部页「营地挑战预设」批量设置多个选中账号</div>
+            <camp-challenge-config
+              v-if="currentCampChallengePreset"
+              v-model="currentCampChallengePreset"
+            />
           </div>
         </div>
 
@@ -2281,6 +2317,18 @@
           </div>
         </div>
 
+        <!-- 营地挑战预设 -->
+        <div class="st-section">
+          <div class="st-section-title"><span class="st-section-icon">🏕️</span>营地挑战预设</div>
+          <div class="st-field st-field-full">
+            <div class="st-hint" style="margin-bottom: 8px;">随模板保存/应用同步给账号（每账号独立保存）；保存模板后也会同步给已引用该模板的账号。点俱乐部页「营地挑战」时各账号按各自预设执行（仅周二~周四生效）</div>
+            <camp-challenge-config
+              v-if="currentTemplate.campChallenge"
+              v-model="currentTemplate.campChallenge"
+            />
+          </div>
+        </div>
+
         <!-- 安全设置 -->
         <div class="st-section">
           <div class="st-section-title"><span class="st-section-icon">🔐</span>安全设置</div>
@@ -2296,33 +2344,6 @@
           </div>
         </div>
 
-        <!-- 赛车改装策略 -->
-        <div class="st-section">
-          <div class="st-section-title"><span class="st-section-icon">🏎️</span>赛车改装策略</div>
-          <div class="st-field st-field-full">
-            <label class="st-label">升级策略</label>
-            <n-radio-group v-model:value="currentTemplate.carUpgradeStrategy" name="carUpgradeGroup">
-              <n-grid :cols="1" :x-gap="8" :y-gap="8">
-                <n-grid-item>
-                  <n-radio value="score" style="display: flex; align-items: center; gap: 8px; padding: 8px; background: rgba(0,0,0,0.03); border-radius: 6px;">
-                    <div style="flex: 1;">
-                      <div style="font-weight: 600;">积分优先（默认）</div>
-                      <div style="font-size: 12px; color: #888; margin-top: 4px;">升级到 4002 累计消耗分后停止；赛季最后一天若可达 5000 则冲刺，否则只收到刚好 4002</div>
-                    </div>
-                  </n-radio>
-                </n-grid-item>
-                <n-grid-item>
-                  <n-radio value="rank" style="display: flex; align-items: center; gap: 8px; padding: 8px; background: rgba(0,0,0,0.03); border-radius: 6px;">
-                    <div style="flex: 1;">
-                      <div style="font-weight: 600;">排名优先</div>
-                      <div style="font-size: 12px; color: #888; margin-top: 4px;">车辆全收，按门控顺序把发动机→车架→悬架→雷达逐个升满 60 级，不设积分上限</div>
-                    </div>
-                  </n-radio>
-                </n-grid-item>
-              </n-grid>
-            </n-radio-group>
-          </div>
-        </div>
       </div>
 
       <template #footer>
@@ -3415,9 +3436,7 @@
                   </div>
                   <div class="task-info-item">
                     <span class="info-label">下次开始</span>
-                    <span class="info-value countdown" :class="{'near-execution': taskCountdowns[task.id]?.isNearExecution, 'disabled': !task.enabled}">
-                      {{ task.enabled ? (taskCountdowns[task.id]?.formatted || "计算中...") : "已禁用" }}
-                    </span>
+                    <BatchTaskCountdown :task="task" />
                   </div>
                 </template>
 
@@ -3431,9 +3450,7 @@
                   </div>
                   <div class="task-info-item">
                     <span class="info-label">下次执行</span>
-                    <span class="info-value countdown" :class="{'near-execution': taskCountdowns[task.id]?.isNearExecution, 'disabled': !task.enabled}">
-                      {{ task.enabled ? (taskCountdowns[task.id]?.formatted || "计算中...") : "已禁用" }}
-                    </span>
+                    <BatchTaskCountdown :task="task" />
                   </div>
                   <div class="task-info-item">
                     <span class="info-label">选中账号</span>
@@ -4694,13 +4711,26 @@
           <!-- 营地挑战配置 -->
           <div v-if="taskForm.selectedTasks.includes('batchCampChallenge')" class="task-config-card">
             <div class="config-card-header">
-              <span class="config-card-title">🏕️ 营地挑战 - 挑战设置</span>
+              <span class="config-card-title">🏕️ 营地挑战</span>
             </div>
             <div class="config-card-content">
-              <camp-challenge-config
-                v-if="ensureTaskCampForm()"
-                v-model="taskForm.campChallenge"
-              />
+              <n-alert type="info" size="small" style="margin-bottom: 12px;">
+                各账号按自己保存的营地挑战预设执行（在账号⚙️「任务设置」中保存，也可在俱乐部页用「营地挑战预设」批量设置多个账号）；未单独保存过预设的账号按应用默认执行（出战阵容默认=盐场蟠桃预设）。仅周二~周四生效
+              </n-alert>
+              <div class="task-camp-mode-row">
+                <n-radio-group v-model:value="taskCampMode" size="small">
+                  <n-space vertical :size="8">
+                    <n-radio value="preset">按各账号的营地挑战预设执行（默认，跟随各账号任务设置变化）</n-radio>
+                    <n-radio value="custom">本任务统一使用下方固定挑战配置（不随账号预设变化）</n-radio>
+                  </n-space>
+                </n-radio-group>
+              </div>
+              <div v-if="taskCampMode === 'custom'" style="margin-top: 12px;">
+                <camp-challenge-config
+                  v-if="ensureTaskCampForm()"
+                  v-model="taskForm.campChallenge"
+                />
+              </div>
             </div>
           </div>
         </div>
@@ -4736,15 +4766,21 @@
     <n-modal
       v-model:show="showCampChallengeModal"
       preset="card"
-      title="🏕️ 营地挑战设置"
+      class="camp-challenge-modal"
+      title="🏕️ 营地挑战预设"
       style="width: 95%; max-width: 640px"
       :mask-closable="false"
     >
+      <div v-if="selectedTokens.length > 0" style="margin-bottom: 12px;">
+        <n-alert type="info" size="small">
+          将保存到 {{ selectedTokens.length }} 个选中账号（每账号独立），点「营地挑战」时各账号按各自预设执行
+        </n-alert>
+      </div>
       <camp-challenge-config v-model="campChallengeForm" />
       <template #footer>
         <div style="display: flex; justify-content: flex-end; gap: 12px; width: 100%;">
           <n-button @click="showCampChallengeModal = false">取消</n-button>
-          <n-button type="primary" @click="saveAndRunCampChallenge">保存并开始</n-button>
+          <n-button type="primary" @click="saveCampChallengePreset">保存到选中账号</n-button>
         </div>
       </template>
     </n-modal>
@@ -4860,6 +4896,58 @@
                   <template #checked>开</template>
                   <template #unchecked>关</template>
                 </n-switch>
+              </div>
+            </div>
+
+            <n-divider title-placement="left" style="margin: 16px 0 12px 0">
+              <span style="font-size: 14px; font-weight: 600;">🧂 盐场刨地 / 盐场布阵（轮转 / 并发 / 延迟）</span>
+            </n-divider>
+            <div style="font-size: 11px; color: var(--text-color-3); margin-bottom: 8px; line-height: 1.6;">
+              开启「轮转模式」后：每批 <strong>{{ batchSettings.saltFieldConcurrency > 0 ? batchSettings.saltFieldConcurrency : batchSettings.maxActive }}</strong> 个账号刨
+              <strong>{{ batchSettings.saltFieldRotateMinutes }}</strong> 分钟 → 自动停止并关闭本批账号 → 执行下一批；
+              所有勾选账号轮完一轮后{{ batchSettings.saltFieldRotateLoop ? '自动从第一批重新开始' : '即结束' }}，
+              到 <strong>{{ batchSettings.saltFieldRotateEndTime }}</strong> 结束并关闭全部账号。关闭开关则维持原有的一次跑完。
+            </div>
+            <div style="font-size: 11px; color: var(--text-color-3); margin-bottom: 8px; line-height: 1.6;">
+              「盐场布阵」不使用轮转时长，只按上面的「盐场并发数 / 账号启动间隔 / 批次间隔」分批推进：
+              一批账号全部布阵完成并关闭连接后，间隔「批次间隔」再切下一批，直到勾选账号全部布阵完成。
+              布阵只在盐场活动时间（每周六 20:00-21:00）内生效，手动执行与定时任务同样校验时间窗：
+              非活动时间直接提示并跳过，切批时若已走出时间窗则停止并提示剩余未布阵账号。
+            </div>
+            <div class="settings-grid-responsive">
+              <div class="setting-item-responsive">
+                <label class="setting-label-responsive" title="开启后按批次轮转刨地：每批N个账号刨X分钟→关闭本批→下一批；关闭则一次跑完所有勾选账号">轮转模式</label>
+                <n-switch v-model:value="batchSettings.saltFieldRotateEnabled" size="small" @update:value="autoSaveBatchSettings">
+                  <template #checked>开</template>
+                  <template #unchecked>关</template>
+                </n-switch>
+              </div>
+              <div class="setting-item-responsive">
+                <label class="setting-label-responsive" title="每个账号每批持续刨地的分钟数，到点后停止并关闭该批账号">每批时长(分钟)</label>
+                <n-input-number v-model:value="batchSettings.saltFieldRotateMinutes" :min="1" :max="60" :step="1" size="small" class="input-responsive" @update:value="autoSaveBatchSettings" />
+              </div>
+              <div class="setting-item-responsive">
+                <label class="setting-label-responsive" title="到达该时间后停止轮转并关闭所有账号连接，默认 21:00（盐场活动结束）">结束时间(HH:MM)</label>
+                <n-input v-model:value="batchSettings.saltFieldRotateEndTime" size="small" placeholder="21:00" class="input-responsive" @update:value="autoSaveBatchSettings" />
+              </div>
+              <div class="setting-item-responsive">
+                <label class="setting-label-responsive" title="开启：所有账号轮完一轮后重新从第一批开始（直到结束时间）；关闭：只跑一轮">轮完重头再来</label>
+                <n-switch v-model:value="batchSettings.saltFieldRotateLoop" size="small" @update:value="autoSaveBatchSettings">
+                  <template #checked>开</template>
+                  <template #unchecked>关</template>
+                </n-switch>
+              </div>
+              <div class="setting-item-responsive">
+                <label class="setting-label-responsive" title="盐场刨地专用并发数（同时刨地的账号数）；0=跟随上方全局并发设置">盐场并发数(0=跟随全局)</label>
+                <n-input-number v-model:value="batchSettings.saltFieldConcurrency" :min="0" :max="20" :step="1" size="small" class="input-responsive" @update:value="autoSaveBatchSettings" />
+              </div>
+              <div class="setting-item-responsive">
+                <label class="setting-label-responsive" title="同一批内相邻账号的启动间隔(ms)，用于错开连接、避免同IP同时连接触发风控">账号启动间隔(ms)</label>
+                <n-input-number v-model:value="batchSettings.saltFieldLaunchGapMs" :min="0" :max="60000" :step="500" size="small" class="input-responsive" @update:value="autoSaveBatchSettings" />
+              </div>
+              <div class="setting-item-responsive">
+                <label class="setting-label-responsive" title="批次与批次之间的等待时间(ms)，避免关闭/重连过于频繁">批次间隔(ms)</label>
+                <n-input-number v-model:value="batchSettings.saltFieldBatchGapMs" :min="0" :max="60000" :step="500" size="small" class="input-responsive" @update:value="autoSaveBatchSettings" />
               </div>
             </div>
           </n-grid-item>
@@ -6588,8 +6676,6 @@ import {
   validateCronExpression,
   parseCronField,
   calculateNextRuns,
-  calculateNextExecutionTime,
-  formatTimeDifference,
   matchesCronExpression,
   // Connection manager
   createConnectionManager,
@@ -6627,6 +6713,9 @@ import {
   saveCampChallengeSettings,
 } from "@/utils/batch/tasksClub.js";
 import CampChallengeConfig from "@/components/CampChallengeConfig.vue";
+import LazyMount from "@/components/LazyMount.vue";
+import BatchTaskCountdown from "@/components/BatchTaskCountdown.vue";
+import BatchNextTaskCountdown from "@/components/BatchNextTaskCountdown.vue";
 import { getModuleDelay, loadDelayGroups, saveDelayGroups, DELAY_GROUPS, DELAY_GROUP_LABELS, DELAY_GROUP_DESCRIPTIONS, DELAY_GROUP_MODULES, MODULE_DELAY_GROUP_MAP } from "@/utils/batch/delayManager";
 
 
@@ -6693,10 +6782,14 @@ const sortedAllTokens = computed(() => {
   // 检查是否有自定义排序
   const customOrder = tokenOrder.value;
   if (customOrder && customOrder.length > 0) {
+    // 预构建 id -> 排序序号 的索引表，避免比较函数里反复 indexOf（账号多时是 O(n²)）
+    const customOrderIndex = new Map();
+    customOrder.forEach((id, index) => customOrderIndex.set(id, index));
+
     // 应用自定义排序
     tokens.sort((a, b) => {
-      const indexA = customOrder.indexOf(a.id);
-      const indexB = customOrder.indexOf(b.id);
+      const indexA = customOrderIndex.has(a.id) ? customOrderIndex.get(a.id) : -1;
+      const indexB = customOrderIndex.has(b.id) ? customOrderIndex.get(b.id) : -1;
       
       // 如果两个token都在自定义排序中，按照自定义顺序
       if (indexA !== -1 && indexB !== -1) {
@@ -6713,6 +6806,40 @@ const sortedAllTokens = computed(() => {
       return (a.name || '').localeCompare(b.name || '');
     });
   } else {
+    // 月度排序需要读取每个账号的游戏数据，这里先按账号预计算一次（O(n)），
+    // 否则比较函数里每比较一次都要深读一次游戏数据（O(n log n) 次），账号多时非常慢
+    const monthlyNeedMap = new Map();
+    if (sortConfig.value.field === "monthly") {
+      const FISH_TARGET = 320;
+      const ARENA_TARGET = 240;
+
+      // 当前应该完成的进度（根据日期比例），同一次排序内所有账号共用
+      const now = new Date();
+      const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+      const dayOfMonth = now.getDate();
+      const remainingDays = Math.max(0, daysInMonth - dayOfMonth);
+      const monthProgress = Math.min(1, Math.max(0, dayOfMonth / daysInMonth));
+      const fishShouldBe = remainingDays === 0 ? FISH_TARGET : Math.min(FISH_TARGET, Math.ceil(monthProgress * FISH_TARGET));
+      const arenaShouldBe = remainingDays === 0 ? ARENA_TARGET : Math.min(ARENA_TARGET, Math.ceil(monthProgress * ARENA_TARGET));
+
+      tokens.forEach((token) => {
+        const monthData = tokenStore.getTokenGameData(token.id)?.monthActivity;
+        if (!monthData) {
+          monthlyNeedMap.set(token.id, 999999); // 无数据的排最后
+          return;
+        }
+
+        const myMonthInfo = monthData.myMonthInfo || {};
+        const myArenaInfo = monthData.myArenaInfo || {};
+        const fishNum = Number(myMonthInfo?.["2"]?.num || 0);
+        const arenaNum = Number(myArenaInfo?.num || 0);
+
+        const fishNeed = Math.max(0, fishShouldBe - fishNum);
+        const arenaNeed = Math.max(0, arenaShouldBe - arenaNum);
+        monthlyNeedMap.set(token.id, fishNeed + arenaNeed);
+      });
+    }
+
     // 使用默认排序
     tokens = tokens.sort((tokenA, tokenB) => {
       let valueA, valueB;
@@ -6738,45 +6865,9 @@ const sortedAllTokens = computed(() => {
         case "monthly":
           // 月度排序：根据竞技场和钓鱼的未完成进度排序
           // 未完成进度越多（距离目标越远）越靠前
-          const gameDataA = tokenStore.getTokenGameData(tokenA.id);
-          const gameDataB = tokenStore.getTokenGameData(tokenB.id);
-          const monthDataA = gameDataA?.monthActivity;
-          const monthDataB = gameDataB?.monthActivity;
-          
-          // 计算月度未完成进度
-          const calculateMonthlyNeed = (data) => {
-            if (!data) return 999999; // 无数据的排最后
-            
-            const FISH_TARGET = 320;
-            const ARENA_TARGET = 240;
-            
-            // 获取当前进度
-            const myMonthInfo = data.myMonthInfo || {};
-            const myArenaInfo = data.myArenaInfo || {};
-            const fishNum = Number(myMonthInfo?.["2"]?.num || 0);
-            const arenaNum = Number(myArenaInfo?.num || 0);
-            
-            // 计算当前应该完成的进度（根据日期比例）
-            const now = new Date();
-            const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
-            const dayOfMonth = now.getDate();
-            const remainingDays = Math.max(0, daysInMonth - dayOfMonth);
-            const monthProgress = Math.min(1, Math.max(0, dayOfMonth / daysInMonth));
-            
-            // 应该完成的次数
-            const fishShouldBe = remainingDays === 0 ? FISH_TARGET : Math.min(FISH_TARGET, Math.ceil(monthProgress * FISH_TARGET));
-            const arenaShouldBe = remainingDays === 0 ? ARENA_TARGET : Math.min(ARENA_TARGET, Math.ceil(monthProgress * ARENA_TARGET));
-            
-            // 计算未完成次数
-            const fishNeed = Math.max(0, fishShouldBe - fishNum);
-            const arenaNeed = Math.max(0, arenaShouldBe - arenaNum);
-            
-            // 返回总未完成次数（钓鱼 + 竞技场）
-            return fishNeed + arenaNeed;
-          };
-          
-          valueA = calculateMonthlyNeed(monthDataA);
-          valueB = calculateMonthlyNeed(monthDataB);
+          // 进度已在排序前统一预计算到 monthlyNeedMap，这里直接取值即可
+          valueA = monthlyNeedMap.has(tokenA.id) ? monthlyNeedMap.get(tokenA.id) : 999999;
+          valueB = monthlyNeedMap.has(tokenB.id) ? monthlyNeedMap.get(tokenB.id) : 999999;
           break;
         default:
           valueA = tokenA.name?.toLowerCase() || "";
@@ -8513,7 +8604,6 @@ const currentSettings = reactive({
   purchaseCnt: 15,
   legacyGiftPassword: '', // 功法赠送验证密码
   helperPresets: [], // 智能发车预设护卫成员
-  carUpgradeStrategy: 'score', // 改装策略：'score' (积分优先) | 'rank' (排名优先)
 });
 
 // Task Template State
@@ -8549,7 +8639,6 @@ const currentTemplate = reactive({
   purchaseCnt: 15,
   blackMarketStandalonePurchase: false,
   legacyGiftPassword: '', // 新增：功法赠送验证密码
-  carUpgradeStrategy: 'score', // 改装策略：'score' (积分优先) | 'rank' (排名优先)
 });
 
 // Account Template References
@@ -9084,6 +9173,15 @@ const batchSettings = reactive({
   collectionExchangeItems: [],
   // 其他配置
   maxActive: 5,
+  // ★ 盐场刨地批量轮转（设置开关）：每批「并发数」个账号刨「每批时长」分钟 → 关闭本批 → 下一批；
+  //   全部勾选账号轮完一轮后自动从第一批重新开始，直到「结束时间」关闭所有账号
+  saltFieldRotateEnabled: false,   // 轮转开关（关闭=原有的一次跑完所有勾选账号）
+  saltFieldRotateMinutes: 3,       // 每批（每个账号）持续刨地时长（分钟）
+  saltFieldRotateEndTime: "21:00", // 到达该时间停止轮转并关闭所有账号
+  saltFieldRotateLoop: true,       // 全部账号轮完一轮后是否重新从第一批开始
+  saltFieldConcurrency: 0,         // 盐场刨地专用并发数：0=跟随全局 maxActive
+  saltFieldLaunchGapMs: 1500,      // 同批账号启动间隔(ms)，错开同 IP 同时连接
+  saltFieldBatchGapMs: 3000,       // 批次与批次之间的间隔(ms)
   carMinColor: 4,
   connectionTimeout: 30000,
   reconnectDelay: 5000,
@@ -9404,13 +9502,15 @@ const scheduledTasks = ref([]); // List of all scheduled tasks
 const showTaskModal = ref(false); // Control the visibility of the add/edit task modal
 const showTasksModal = ref(false); // Control the visibility of the tasks list modal
 const editingTask = ref(null); // Currently editing task
-const showCampChallengeModal = ref(false); // 营地挑战设置弹窗
-const campChallengeForm = ref({ ...DEFAULT_CAMP_CHALLENGE_SETTINGS }); // 营地挑战设置（手动执行）
+const showCampChallengeModal = ref(false); // 营地挑战预设弹窗（批量保存到选中账号）
+const campChallengeForm = ref({ ...DEFAULT_CAMP_CHALLENGE_SETTINGS }); // 营地挑战预设编辑表单
+const currentCampChallengePreset = ref(null); // 账号任务设置弹窗：当前账号的营地挑战预设
 const ensureTaskCampForm = () => {
-  if (!taskForm.campChallenge) {
-    taskForm.campChallenge = { ...loadCampChallengeSettings() };
-  } else {
-    // 编辑旧任务时，缺失的新字段自动补默认值，保证 UI 展示与运行时一致
+  // 仅在用户选择「本任务统一使用固定配置」时才会生成/补齐任务级配置：
+  //  - 已有任务级配置的旧任务：缺失的新字段自动补默认值，保证 UI 展示与运行时一致
+  //  - 尚无任务级配置（campChallenge 为空，即按各账号预设执行）：基于应用默认生成
+  //    （出战阵容=盐场蟠桃预设，不沿用旧全局保存值）
+  if (taskForm.campChallenge) {
     const missing = Object.keys(DEFAULT_CAMP_CHALLENGE_SETTINGS).some(
       (k) => !(k in taskForm.campChallenge),
     );
@@ -9420,9 +9520,31 @@ const ensureTaskCampForm = () => {
         ...taskForm.campChallenge,
       };
     }
+  } else {
+    taskForm.campChallenge = { ...DEFAULT_CAMP_CHALLENGE_SETTINGS };
   }
   return taskForm.campChallenge;
 };
+// 定时任务弹窗：营地挑战执行方式
+//  - preset：campChallenge 为空，各账号按任务设置中的营地挑战预设执行（未单独保存则按应用默认）
+//  - custom：campChallenge 有值，本任务统一使用该固定配置执行
+const taskCampMode = computed({
+  get() {
+    return taskForm.campChallenge &&
+      Object.keys(taskForm.campChallenge).length > 0
+      ? "custom"
+      : "preset";
+  },
+  set(mode) {
+    if (mode === "custom") {
+      // 从「按账号预设」切到「统一配置」：尚未配置时基于应用默认生成一份
+      ensureTaskCampForm();
+    } else {
+      // 切回按各账号预设执行，清空任务级配置
+      taskForm.campChallenge = null;
+    }
+  },
+});
 
 // Account Selector for Scheduled Tasks
 const showAccountSelectorModal = ref(false);
@@ -9681,7 +9803,7 @@ const taskForm = reactive({
   arenaFightCount: 3, // 竞技场战斗次数配置
   genieChallenge: { genieIds: [1, 2, 3, 4], formation: 1, dailyLimit: 10 }, // 灯神挑战任务级配置
   deepSeaChallenge: { formation: 1, weeklyLimit: 10 }, // 深海挑战任务级配置（阵容始终取账号设置"灯神预设阵容"，每周一刷新 10 次上限）
-  campChallenge: null, // 营地挑战任务级配置（null 时运行时取全局 camp-challenge-settings）
+  campChallenge: null, // 营地挑战任务级配置（null 时各账号按任务设置中的营地挑战预设执行，未单独保存则按应用默认，出战阵容=盐场蟠桃预设）
   smartDeparture: { // 智能发车任务级配置（覆盖全局设置）
     enabled: false, // 是否启用任务级配置
     goldThreshold: 800,
@@ -9784,7 +9906,7 @@ const taskGroupDefinitions = [
   { name: 'baoku', label: '宝库', tasks: ['batchbaoku13', 'batchbaoku45'] },
   { name: 'weirdTower', label: '怪异塔', tasks: ['climbWeirdTower', 'batchUseItems', 'batchMergeItems', 'batchClaimFreeEnergy', 'claim_weird_tower_all', 'claim_weird_tower_pass'] },
   { name: 'illustration', label: '图鉴', tasks: ['openHeroFourSaintsModal', 'batchHeroUpgrade', 'batchBookUpgrade', 'batchFishUpgrade', 'batchClaimStarRewards', 'batchCollectionActivate'] },
-  { name: 'club', label: '俱乐部', tasks: ['batchclubsign', 'batchLegionSignup', 'batchClubSignup', 'batchAirdropChallenge', 'batchAirdropClaim', 'batchSaltFieldDig', 'batchPayloadSignup', 'switchSaltFieldPeachFormation', 'batchCampChallenge'] },
+  { name: 'club', label: '俱乐部', tasks: ['batchclubsign', 'batchLegionSignup', 'batchClubSignup', 'batchAirdropChallenge', 'batchAirdropClaim', 'batchSaltFieldDig', 'batchSaltFieldLineup', 'batchPayloadSignup', 'switchSaltFieldPeachFormation', 'batchCampChallenge'] },
   { name: 'pet', label: '宠物', tasks: ['legion_buy_spotted_egg', 'use_spotted_egg', 'claim_pet_book', 'batch_pet_merge', 'egg_merge_cycle', 'batch_pet_upgrade'] },
   { name: 'nightmare', label: '十殿', tasks: ['batchNightmareChallengePresets', 'nightmare_draw_lottery', 'nightmare_claim_book_reward', 'star_drawturntable', 'batch_star_challenge'] },
   { name: 'resource', label: '资源', tasks: ['batchOpenBox', 'batchOpenBoxByPoints', 'batchOpenDiamondBox', 'batchOpenFragmentPacks', 'batchClaimBoxWeeklyRewards', 'batchClaimBoxPointReward', 'batchFish', 'batchRecruit', 'legion_storebuygoods', 'legionStoreBuySkinCoins', 'weekly_market_buy', 'weekly_market_free_gift', 'store_purchase', 'manual_buy', 'collection_exchange', 'legion_buy_red_jade', 'salt_crystal_shop_buy', 'salt_ingot_shop_buy', 'apex_buy', 'batchGenieSweep', 'batchClaimCdkReward', 'batchClaimApexRewards', 'batchSaltCupBet'] },
@@ -9846,23 +9968,100 @@ const executingTaskIds = ref([]);
 // Manual execute task
 const manualExecuteTask = async (task) => {
   if (executingTaskIds.value.includes(task.id)) return;
-  
+
+  // ✅ 手动执行优先：只要手动点了「执行一次」，就直接释放定时任务的占用状态后继续执行，
+  // 释放过程完全静默（不弹提示、不写页面日志，只留 console），避免「明明没在执行却反复提示
+  // 正在执行/已抢占」这类与实际不符的噪音；硬拒绝与抢占提示均已取消。
+  if (isScheduledTaskRunning.value) {
+    if (isScheduledTaskReallyRunning()) {
+      forceReleaseScheduledLock(
+        `手动执行「${task.name}」前自动释放定时任务占用`,
+        '已中断（手动执行优先）',
+        true,
+        true,
+      );
+      // 给旧任务实例一个观测到停止信号的窗口，尽量不同批账号并发操作
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    } else {
+      // ✅ 只是残留标记（当时并无任务在执行）：静默清理即可，不能走「抢占」—— 
+      // 否则会给早已结束的记录打上「已中断（手动执行优先）」，造成「误判、挤别人」的观感
+      clearScheduledLockResidue(`手动执行「${task.name}」前清理残留占用标记`);
+    }
+  }
+  // ✅ 已删除「日常批量执行中拒绝手动执行定时任务」的互斥硬拒绝：
+  // 此前 isRunning 为 true 时会弹「日常批量任务正在执行中，请等它执行完再手动执行定时任务」
+  // 并直接 return，导致任务卡在队列/残留状态时手动「执行一次」永远点不动。
+  // 现在手动「执行一次」一律直接启动，不再被日常批量状态拦截。
+
   // Reset stop flag if not running, to allow manual execution
-  if (!isRunning.value && shouldStop.value) {
+  if (shouldStop.value) {
     shouldStop.value = false;
   }
-  
+
+  // ✅ 与调度器/队列路径保持一致：占用互斥状态并递增代数，
+  // 避免调用方与 executeScheduledTask 的 finally 状态互相覆盖
   executingTaskIds.value.push(task.id);
+  _scheduledTaskGeneration++;
+  isScheduledTaskRunning.value = true;
+  currentScheduledTask = task;
+  _manualExecuteStartTime = Date.now();
+  _scheduledTaskLastActivityAt = Date.now();
   try {
     message.info(`开始执行任务: ${task.name}`);
-    await executeScheduledTask(task);
+    // 手动执行不写入 lastTaskExecution_<id>：该键是调度器「同一分钟已触发」的去重依据，
+    // 手动执行若写入会导致同一分钟的定时触发被静默跳过
+    await executeScheduledTask(task, { markTriggerTime: false });
     message.success(`任务 ${task.name} 执行完成`);
   } catch (e) {
     console.error(`执行任务 ${task.name} 失败:`, e);
     message.error(`任务 ${task.name} 执行失败`);
   } finally {
     executingTaskIds.value = executingTaskIds.value.filter(id => id !== task.id);
+    _manualExecuteStartTime = 0;
+    // 兜底：executeScheduledTask 若在状态设置前异常退出，确保互斥状态被释放
+    if (isScheduledTaskRunning.value && currentScheduledTask?.id === task.id) {
+      isScheduledTaskRunning.value = false;
+      currentScheduledTask = null;
+      scheduledTaskStartTime = null;
+      setTimeout(() => processPendingQueue('manualFinally'), 500);
+    }
   }
+};
+
+/**
+ * 定时任务字段兜底
+ * 旧版本数据、手动改过的 localStorage、导入的配置都可能缺字段；
+ * 缺字段会让模板（task.selectedTokens.length）与执行逻辑（task.selectedTasks.includes）
+ * 直接抛 TypeError，轻则卡片渲染报错、重则整个调度器 tick 中断。
+ * 统一在加载时补齐为可用结构，并丢弃完全无效的条目。
+ */
+const normalizeScheduledTask = (raw) => {
+  if (!raw || typeof raw !== "object") return null;
+
+  const task = { ...raw };
+  task.id =
+    typeof task.id === "string" && task.id
+      ? task.id
+      : `task_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  task.name =
+    typeof task.name === "string" && task.name.trim() ? task.name : "未命名任务";
+  task.taskType =
+    typeof task.taskType === "string" && task.taskType ? task.taskType : "normal";
+  task.runType = task.runType === "cron" ? "cron" : "daily";
+  task.runTime = typeof task.runTime === "string" ? task.runTime : "";
+  task.cronExpression =
+    typeof task.cronExpression === "string" ? task.cronExpression : "";
+  task.selectedTokens = Array.isArray(task.selectedTokens)
+    ? task.selectedTokens.filter((id) => typeof id === "string")
+    : [];
+  task.selectedTasks = Array.isArray(task.selectedTasks)
+    ? task.selectedTasks.filter((n) => typeof n === "string")
+    : [];
+  task.enabled = task.enabled !== false;
+  task.offlineTimeEnabled = task.offlineTimeEnabled === true;
+  const maxActive = Number(task.maxActive);
+  task.maxActive = Number.isFinite(maxActive) && maxActive > 0 ? maxActive : 0;
+  return task;
 };
 
 // Load scheduled tasks from localStorage
@@ -9873,8 +10072,10 @@ const loadScheduledTasks = () => {
     if (saved) {
       const parsed = JSON.parse(saved);
 
-      // Ensure we have an array
-      scheduledTasks.value = Array.isArray(parsed) ? parsed : [];
+      // Ensure we have an array（逐条补齐字段，避免缺字段数据进入渲染/执行链路）
+      scheduledTasks.value = Array.isArray(parsed)
+        ? parsed.map(normalizeScheduledTask).filter(Boolean)
+        : [];
     } else {
       scheduledTasks.value = [];
     }
@@ -10272,7 +10473,7 @@ const openTaskModal = () => {
   taskForm.genieChallenge = { genieIds: [1, 2, 3, 4], formation: 1, dailyLimit: 10 };
   // 深海挑战任务级配置
   taskForm.deepSeaChallenge = { formation: 1, weeklyLimit: 10 };
-  // 营地挑战任务级配置（新增任务默认空，运行时读取全局营地挑战设置）
+  // 营地挑战任务级配置（新增任务默认空，运行时各账号按任务设置中的营地挑战预设执行，未单独保存则按应用默认，出战阵容=盐场蟠桃预设）
   taskForm.campChallenge = null;
   
   // 碎片礼包配置（默认全选）
@@ -10493,6 +10694,11 @@ const editTask = (task) => {
     deepSeaChallenge: task.deepSeaChallenge
       ? { weeklyLimit: task.deepSeaChallenge.weeklyLimit || task.deepSeaChallenge.dailyLimit || 10 }
       : { weeklyLimit: 10 },
+    // 营地挑战任务级配置：旧任务可能无该字段，显式兜底为空（→按各账号任务设置里的营地挑战预设执行）；
+    // 有值时深拷贝，避免编辑弹窗内的修改直接改到已保存的任务数据
+    campChallenge: task.campChallenge
+      ? JSON.parse(JSON.stringify(task.campChallenge))
+      : null,
     pushStartTime: task.pushStartTime ? (() => {
       const [h, m] = task.pushStartTime.split(':').map(Number);
       const d = new Date();
@@ -10629,6 +10835,7 @@ const saveTask = () => {
       scheduledTasks.value.push(taskData);
     }
     saveScheduledTasks();
+    syncQueuedTaskInQueue(taskData);
     addTaskSaveLog(taskData, isNew, addLog);
     showTaskModal.value = false;
     message.success("推图定时任务已保存");
@@ -10815,10 +11022,14 @@ const saveTask = () => {
     deepSeaChallenge: {
       weeklyLimit: taskForm.deepSeaChallenge?.weeklyLimit || 10,
     },
-    // 营地挑战任务级配置
-    campChallenge: taskForm.campChallenge
-      ? JSON.parse(JSON.stringify(taskForm.campChallenge))
-      : null,
+    // 营地挑战任务级配置：仅当勾选了营地挑战、且执行方式为「本任务统一使用固定配置」时才保存任务级配置；
+    // 否则置空（运行时各账号按任务设置中的营地挑战预设执行，未单独保存则按应用默认，出战阵容=盐场蟠桃预设）
+    campChallenge:
+      taskForm.selectedTasks.includes("batchCampChallenge") &&
+      taskCampMode.value === "custom" &&
+      taskForm.campChallenge
+        ? JSON.parse(JSON.stringify(taskForm.campChallenge))
+        : null,
   };
 
   let isNew = !editingTask.value;
@@ -10837,6 +11048,7 @@ const saveTask = () => {
   }
 
   saveScheduledTasks();
+  syncQueuedTaskInQueue(taskData);
 
   // Add log entry for task save
   addTaskSaveLog(taskData, isNew, addLog);
@@ -11094,10 +11306,21 @@ const exportScheduledTasksConfig = async () => {
     }
 
     const validTokenIds = new Set((tokens.value || []).map((t) => t.id));
+    // 导出全部定时任务配置：不因任务未勾选账号（或无有效账号）而丢弃任务，
+    // 仅清理本地已不存在的失效账号引用，避免导出文件缺任务/为空导致配置无法迁移
     const filteredScheduledTasks = scheduledTasks.value.map((task) => ({
       ...task,
       selectedTokens: task.selectedTokens?.filter((tid) => validTokenIds.has(tid)) || [],
-    })).filter((task) => task.selectedTokens.length > 0);
+    }));
+
+    if (filteredScheduledTasks.length === 0) {
+      message.warning("暂无定时任务可导出");
+      return;
+    }
+
+    const noTokenTaskCount = filteredScheduledTasks.filter(
+      (task) => task.selectedTokens.length === 0,
+    ).length;
 
     const exportData = {
       version: "1.3",
@@ -11109,7 +11332,10 @@ const exportScheduledTasksConfig = async () => {
     const blob = new Blob([JSON.stringify(exportData, null, 2)], { type: "application/json" });
     const success = await downloadFile(blob, `scheduled-tasks-config_${new Date().toISOString().slice(0, 10)}.json`);
     if (success) {
-      message.success(`定时配置导出成功: ${filteredScheduledTasks.length} 个定时任务`);
+      message.success(
+        `定时配置导出成功: ${filteredScheduledTasks.length} 个定时任务` +
+          (noTokenTaskCount > 0 ? `（其中 ${noTokenTaskCount} 个未勾选账号，导入后需重新勾选）` : ""),
+      );
     } else {
       message.error("导出失败");
     }
@@ -11531,6 +11757,13 @@ const getFullBatchSettings = () => ({
   taskIntervalWait: batchSettings.taskIntervalWait,
   batchIntervalWait: batchSettings.batchIntervalWait,
   maxActive: batchSettings.maxActive,
+  saltFieldRotateEnabled: batchSettings.saltFieldRotateEnabled,
+  saltFieldRotateMinutes: batchSettings.saltFieldRotateMinutes,
+  saltFieldRotateEndTime: batchSettings.saltFieldRotateEndTime,
+  saltFieldRotateLoop: batchSettings.saltFieldRotateLoop,
+  saltFieldConcurrency: batchSettings.saltFieldConcurrency,
+  saltFieldLaunchGapMs: batchSettings.saltFieldLaunchGapMs,
+  saltFieldBatchGapMs: batchSettings.saltFieldBatchGapMs,
   connectionTimeout: batchSettings.connectionTimeout,
   reconnectDelay: batchSettings.reconnectDelay,
   maxLogEntries: batchSettings.maxLogEntries,
@@ -12298,86 +12531,14 @@ const importConfig = async ({ file }) => {
 };
 
 // ======================
-// Scheduled Tasks Countdown
+// 定时任务倒计时
 // ======================
 
-// 注: parseCronField, calculateNextExecutionTime, formatTimeDifference 已从 @/utils/batch 导入
+// 注：定时任务的「下次执行」倒计时已下沉到 <BatchTaskCountdown>（任务卡片）与
+// <BatchNextTaskCountdown>（页头「即将执行」）两个组件，由全局共享心跳
+// （useSharedTick）每秒刷新；页面不再持有每秒变化的状态，避免整页每秒重渲染
 
-// Task countdowns ref
-const taskCountdowns = ref({});
-const nextExecutionTimes = ref({});
 let _componentUnmounted = false; // 组件卸载标志，防止 interval 回调在销毁后继续访问响应式数据
-
-// Update countdowns for all tasks
-const updateCountdowns = () => {
-  if (_componentUnmounted) return; // 组件已卸载，直接退出
-  const now = Date.now();
-
-  scheduledTasks.value.forEach((task) => {
-    if (!task.enabled) {
-      // Clear countdown for disabled tasks
-      delete taskCountdowns.value[task.id];
-      return;
-    }
-
-    if (
-      !nextExecutionTimes.value[task.id] ||
-      nextExecutionTimes.value[task.id] <= now
-    ) {
-      // Calculate next execution time if not set or passed
-      nextExecutionTimes.value[task.id] = calculateNextExecutionTime(task);
-    }
-
-    if (nextExecutionTimes.value[task.id]) {
-      const timeDiff = nextExecutionTimes.value[task.id] - now;
-      taskCountdowns.value[task.id] = {
-        remainingTime: Math.max(0, timeDiff),
-        formatted: formatTimeDifference(Math.max(0, timeDiff)),
-        isNearExecution: timeDiff < 5 * 60 * 1000, // Less than 5 minutes
-      };
-    }
-  });
-};
-
-// 计算最短倒计时任务
-const shortestCountdownTask = computed(() => {
-  if (scheduledTasks.value.length === 0) return null;
-
-  let shortestTask = null;
-  let shortestTime = Infinity;
-
-  // 遍历所有任务，找到倒计时最短的任务
-  scheduledTasks.value.forEach((task) => {
-    if (!task.enabled) return;
-
-    const countdown = taskCountdowns.value[task.id];
-    if (countdown && countdown.remainingTime < shortestTime) {
-      shortestTime = countdown.remainingTime;
-      shortestTask = {
-        task,
-        countdown,
-      };
-    }
-  });
-
-  return shortestTask;
-});
-
-// Start countdown interval
-let countdownInterval = null;
-
-const startCountdown = () => {
-  // Clear any existing interval
-  if (countdownInterval) {
-    clearInterval(countdownInterval);
-  }
-
-  // Update countdowns immediately
-  updateCountdowns();
-
-  // Update countdowns every second
-  countdownInterval = setInterval(updateCountdowns, 1000);
-};
 
 // ======================
 // Scheduled Tasks Scheduler
@@ -12385,18 +12546,6 @@ const startCountdown = () => {
 
 // Initialize scheduled tasks from localStorage
 loadScheduledTasks();
-
-// Watch for changes to scheduledTasks for debugging
-watch(
-  scheduledTasks,
-  (newVal) => {
-    // Reset countdowns when tasks change
-    nextExecutionTimes.value = {};
-    taskCountdowns.value = {};
-    updateCountdowns();
-  },
-  { deep: true },
-);
 
 // 修复TimePicker的"Invalid time value"错误：确保runTime的初始值不是null
 watch(
@@ -12484,13 +12633,307 @@ const syncQueueDisplay = () => {
     runType: currentScheduledTask.runType,
   } : null;
 };
+// 编辑任务后同步待执行队列中的条目：队列里保存的是对象引用，
+// 不同步的话队列中等待的任务仍按编辑前的旧配置执行
+const syncQueuedTaskInQueue = (taskData) => {
+  const idx = pendingTaskQueue.findIndex((t) => t.id === taskData.id);
+  if (idx === -1) return;
+  pendingTaskQueue[idx] = taskData;
+  syncQueueDisplay();
+  addLog({
+    time: new Date().toLocaleTimeString(),
+    message: `🔄 定时任务 ${taskData.name} 配置已更新，待执行队列已同步`,
+    type: "info",
+  });
+};
+
 let _activeNightmareBattles = []; // ✅ 模块级引用：跟踪当前十殿战斗，用于超时传导停止
+
+// =====================
+// 定时任务互斥锁「卡死自愈」
+// 旧任务实例一旦异步链断裂（await 永不返回），其 finally 永远不会执行，
+// 互斥状态（isScheduledTaskRunning）就会一直挂着：手动「开始日常批量 / 执行一次」被永久拒绝、
+// 调度器排队任务永不执行。这里提供诊断信息、确定性卡死判定与强制解除入口。
+// =====================
+const showForceReleaseModal = ref(false);
+
+// 读取底层「正在执行任务」的账号集合
+// ⚠️ Pinia store 会自动解包 ref：tokenStore.runningTokens 本身就是 Set，没有 .value。
+// 早期代码写的 tokenStore.runningTokens?.value 恒为 undefined，导致
+// hasActiveChildTask 永远为 false（stale 检测被放大→误释放真实任务）、
+// 释放时的清理循环直接抛 TypeError 中断（队列不再消费、日志丢失）
+const getRunningTokenIds = () => {
+  const set = tokenStore.runningTokens;
+  if (!set || typeof set.forEach !== 'function') return [];
+  const ids = [];
+  set.forEach((id) => ids.push(id));
+  return ids;
+};
+
+// 互斥状态诊断（拒绝原因、强制解除确认框都需要展示）
+const scheduledLockDiagnostics = () => {
+  const name = currentScheduledTask?.name || '未知任务';
+  const startedAt = scheduledTaskStartTime || _manualExecuteStartTime || 0;
+  const elapsedMin = startedAt > 0 ? Math.floor((Date.now() - startedAt) / 60000) : null;
+  const lastActivity = Math.max(_scheduledTaskLastActivityAt || 0, _lastLogActivityAt || 0);
+  const idleMin = lastActivity > 0 ? Math.floor((Date.now() - lastActivity) / 60000) : null;
+  return { name, elapsedMin, idleMin, runningCount: getRunningTokenIds().length };
+};
+
+// 注意：用普通函数而非 computed —— 依赖的 currentScheduledTask / _scheduledTaskLastActivityAt
+// 都不是响应式数据，computed 首次求值后会被缓存，弹窗里会显示过期信息
+const scheduledLockSummary = () => {
+  const d = scheduledLockDiagnostics();
+  return `${d.name}（已执行${d.elapsedMin ?? '?'}分钟，最近活动${d.idleMin ?? '?'}分钟前，账号执行中${d.runningCount}个）`;
+};
+
+// 确定性卡死判定：连续 15 分钟既没有任何进度推进、也没有任何任务日志。
+// 正常执行中的任务（含各账号子任务、等待类任务）都会持续产生日志或推进进度，
+// 因此「长时间完全静默」可作为异步链已断裂的可靠判据；
+// 这里刻意不看 isRunning / runningTokens —— 卡死往往正是这两个状态被一起挂住造成的。
+const isScheduledLockCertainlyStale = () => {
+  if (!isScheduledTaskRunning.value) return false;
+  const lastActivity = Math.max(_scheduledTaskLastActivityAt || 0, _lastLogActivityAt || 0);
+  if (lastActivity <= 0) return false;
+  return Date.now() - lastActivity > SCHEDULED_LOCK_SILENT_MS;
+};
+
+// 「真实进度」空闲时长：只看任务自身的进度推进（tokenStatus / 任务记录进度变化），
+// 不看全局日志 —— 日志会被调度 tick、推图、连接等无关动作刷新，
+// 用它判断「任务是否真在跑」会永远判定为活跃（这正是「明明没在执行却老提示正在执行/已抢占」的原因之一）
+const scheduledProgressIdleMs = () => {
+  if (!_scheduledTaskLastActivityAt) return Number.POSITIVE_INFINITY;
+  return Date.now() - _scheduledTaskLastActivityAt;
+};
+
+// 残留状态判定：占用标记还在，但已经很久没有任何真实进度推进 → 只是残留标记，不是真的有任务在跑
+const isScheduledLockResidue = (thresholdMs = SCHEDULED_LOCK_STALL_MS) => {
+  if (!isScheduledTaskRunning.value) return false;
+  return scheduledProgressIdleMs() > thresholdMs;
+};
+
+// 账号是否「真的有动作」：最近窗口内有过 WebSocket 消息活动的账号数量。
+// 卡死/残留时账号连接不会再有消息往来，可据此把「残留的账号执行中标记」与「真的在打」区分开
+const countRecentlyActiveTokens = (windowMs = 2 * 60 * 1000) => {
+  const conns = tokenStore.wsConnections || {};
+  const now = Date.now();
+  let active = 0;
+  getRunningTokenIds().forEach((tokenId) => {
+    const raw = conns[tokenId]?.lastMessageAt;
+    const ts = raw ? new Date(raw).getTime() : 0;
+    if (ts && now - ts < windowMs) active++;
+  });
+  return active;
+};
+
+// 强制解除互斥状态：通知旧任务实例停止，清理其占用的状态与残留标记
+// recordLabel：把仍挂在「执行中」的记录收尾时使用的结束说明（抢占 / 卡死 / 人工解除场景不同）
+// quiet：true 表示只是清理残留状态（并非真的有任务在跑），日志降为普通提示，不刷警告
+// silent：true 表示连页面日志都不写（只留 console，便于排查）——手动开始日常批量/执行一次时
+//         的自动清理属于内部兜底，不需要打扰用户
+const forceReleaseScheduledLock = (
+  reason = '人工强制解除',
+  recordLabel = '超时（强制解除占用）',
+  quiet = false,
+  silent = false,
+) => {
+  const { name } = scheduledLockDiagnostics();
+  shouldStop.value = true; // 让旧任务实例尽快自行退出
+  _scheduledTaskGeneration++; // 代数 +1：旧任务 finally 迟到时不会覆盖后续任务状态
+  isScheduledTaskRunning.value = false;
+  currentScheduledTask = null;
+  scheduledTaskStartTime = null;
+  _manualExecuteStartTime = 0;
+  _scheduledTaskLastActivityAt = 0;
+  // 清掉可能残留的进度定时器：异步链断裂时它的 finally 永不执行，
+  // 会继续每秒刷新 _scheduledTaskLastActivityAt，让「长时间无进度」的残留判定永远不成立
+  if (_scheduledProgressTimer) {
+    clearInterval(_scheduledProgressTimer);
+    _scheduledProgressTimer = null;
+  }
+  try { window._pausePushRequested = false; } catch (e) { /* 兜底：释放推图暂停标记 */ }
+  // 复位残留的「账号执行中」标记（异步链断裂时它们永远不会被复位）
+  let releasedTokens = 0;
+  getRunningTokenIds().forEach((tokenId) => {
+    tokenStore.setTokenRunning(tokenId, false);
+    releasedTokens++;
+  });
+  // 孤儿记录收尾，避免「执行中」记录永远挂着、无法刷新页面
+  let orphanCount = 0;
+  taskExecutionRecords.value.forEach((record) => {
+    if (record.status === 'running') {
+      record.status = 'timeout';
+      record.elapsedStr = recordLabel;
+      record.endTime = Date.now();
+      orphanCount++;
+    }
+  });
+  const detail = `${name} — ${reason}`
+    + `${releasedTokens ? `，复位${releasedTokens}个账号的执行中标记` : ''}`
+    + `${orphanCount ? `，标记${orphanCount}条孤儿记录为超时` : ''}`;
+  if (silent) {
+    console.warn(`[${new Date().toISOString()}] 已静默清理定时任务占用状态：${detail}`);
+  } else {
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: `${quiet ? 'ℹ️ 已清理定时任务残留状态' : '⚠️ 已解除定时任务占用状态'}：${detail}`,
+      type: quiet ? 'info' : 'warning',
+    });
+  }
+  syncQueueDisplay();
+  setTimeout(() => processPendingQueue('forceRelease'), 500);
+};
+
+// 残留状态自愈：占用标记还在，但长时间没有任何真实进度推进、且没有账号有最近的消息活动
+// → 只是残留标记（并非真的有任务在跑），静默清理。
+// 由调度 tick（每 10 秒）与健康检查共同调用，避免残留一直积累到用户手动启动时才发现
+const autoCleanScheduledLockResidue = (source = '') => {
+  if (!isScheduledTaskRunning.value) return false;
+  // 自动清理比手动启动更保守（6 分钟），且要求账号确实没有任何消息活动，
+  // 避免误杀「长时间静默但仍在正常工作/等待」的真实任务
+  if (!isScheduledLockResidue(SCHEDULED_LOCK_RESIDUE_AUTO_MS)) return false;
+  if (countRecentlyActiveTokens() > 0) return false;
+  const diag = scheduledLockDiagnostics();
+  console.warn(
+    `[${new Date().toISOString()}] [${source}] 定时任务[${diag.name}]已${Math.round(scheduledProgressIdleMs() / 60000)}分钟无任何进度推进、且无账号有消息活动，判定为残留状态，自动清理`,
+  );
+  // ✅ 用 clearScheduledLockResidue 而非 forceReleaseScheduledLock：
+  // 残留清理不该给「账号其实已跑完、只是记录没收尾」的任务打上「已中断」，
+  // 也不该顺手复位别的功能（推图/日常批量）正在使用的账号执行中标记
+  clearScheduledLockResidue(
+    `超过${Math.round(SCHEDULED_LOCK_RESIDUE_AUTO_MS / 60000)}分钟无任何进度推进、账号也无消息活动，判定为状态残留`,
+  );
+  return true;
+};
+
+// 判定「占用标记背后是否真的还有任务在跑」。
+// 残留标记（任务其实早已结束/异步链断裂，只是状态没清）必须与真实执行区分开：
+// 否则手动「执行一次 / 开始日常批量」会去抢占一个并不存在的任务 ——
+// 既给早已结束的记录打上「已中断（手动执行优先）」，又会把别的功能（推图/日常批量）
+// 正在执行的账号「执行中」标记一起复位掉，表现为「误判：当时根本没有任务在执行，却挤掉了别人」。
+const isScheduledTaskReallyRunning = () => {
+  if (!isScheduledTaskRunning.value) return false;
+  // 「还活着」的执行中记录：账号并没有全部跑完的才算。
+  // 账号已全部完成（成功+失败=总数）却仍挂在执行中的记录属于没收尾的孤儿记录，
+  // 不能当作「有任务在执行」的证据，否则下一次手动执行会把它误标成「已中断」
+  const hasLiveRunningRecord = taskExecutionRecords.value.some((r) => {
+    if (r.status !== 'running') return false;
+    const total = r.totalAccounts || 0;
+    const done = (r.successCount || 0) + (r.failCount || 0);
+    return !(total > 0 && done >= total);
+  });
+  const hasContext = !!(currentScheduledTask || scheduledTaskStartTime || _manualExecuteStartTime);
+  // 连「执行中」的记录和任务上下文都没有 → 纯残留标记，不是真的有任务在跑
+  if (!hasLiveRunningRecord && !hasContext) return false;
+  // 账号层面确实有动作 → 确实在跑
+  if (getRunningTokenIds().length > 0) return true;
+  if (countRecentlyActiveTokens() > 0) return true;
+  // 1 分钟内有真实进度推进 → 可能刚启动或处于静默等待阶段，按「在跑」处理更安全
+  if (scheduledProgressIdleMs() < 60 * 1000) return true;
+  // 有执行中记录，但长时间既无账号动作也无进度推进 → 判定为残留，不按抢占处理
+  return false;
+};
+
+// 静默清理「残留的占用标记」（判定为并非真的有任务在跑时使用）。
+// 与 forceReleaseScheduledLock 的两个关键区别：
+//  1) 不把挂在「执行中」的记录一律标成「已中断」，而是按记录里各账号的真实完成情况收尾
+//     （账号其实都跑完了 → 成功/部分完成/失败；一个都没跑完才算中断），
+//     避免「明明没有任务在执行，却出现一条已中断记录」的误判。
+//  2) 不轻易复位账号的「执行中」标记 —— 既然判定为残留，那些标记往往属于别的功能
+//     （推图/日常批量）正在跑的任务，复位它们才是真正的「挤别人」；
+//     只有在「日常批量没在跑 + 没有未完成的执行中记录 + 没有账号在收发消息」时才复位残留标记。
+// 返回：是否清理了残留状态
+const clearScheduledLockResidue = (reason = '') => {
+  if (!isScheduledTaskRunning.value) return false;
+  const { name } = scheduledLockDiagnostics();
+  _scheduledTaskGeneration++; // 旧链若还活着，让它的 finally 不要再覆盖后续任务状态
+  isScheduledTaskRunning.value = false;
+  currentScheduledTask = null;
+  scheduledTaskStartTime = null;
+  _manualExecuteStartTime = 0;
+  _scheduledTaskLastActivityAt = 0;
+  if (_scheduledProgressTimer) {
+    clearInterval(_scheduledProgressTimer);
+    _scheduledProgressTimer = null;
+  }
+  try { window._pausePushRequested = false; } catch (e) { /* 兜底：释放推图暂停标记 */ }
+  let finishedCount = 0;
+  let interruptedCount = 0;
+  let liveRecordFound = false;
+  taskExecutionRecords.value.forEach((record) => {
+    if (record.status !== 'running') return;
+    const total = record.totalAccounts || 0;
+    const done = (record.successCount || 0) + (record.failCount || 0);
+    record.runningCount = 0;
+    if (!record.endTime) record.endTime = Date.now();
+    if (total > 0 && done >= total) {
+      // 账号实际都跑完了：按真实结果收尾，不能误标成「已中断」
+      record.status = record.failCount === 0
+        ? 'success'
+        : (record.successCount > 0 ? 'partial' : 'fail');
+      record.progressPercent = 100;
+      if (!record.elapsedStr) record.elapsedStr = '已完成';
+      finishedCount++;
+    } else {
+      record.status = 'timeout';
+      record.elapsedStr = '已中断（残留标记清理）';
+      if (total > 0) record.progressPercent = Math.round((done / total) * 100);
+      interruptedCount++;
+      liveRecordFound = true;
+    }
+  });
+  // 账号「执行中」标记只有在确认没有其他工作流在跑时才复位：
+  // 日常批量没在跑、没有账号在收发消息、也没有未完成的执行中记录。
+  // 否则那些标记属于别的功能（推图/日常批量）正在跑的任务，复位它们才是真正的「挤别人」
+  const canReleaseTokens = !isRunning.value && !liveRecordFound && countRecentlyActiveTokens() === 0;
+  let releasedTokens = 0;
+  if (canReleaseTokens) {
+    getRunningTokenIds().forEach((tokenId) => {
+      tokenStore.setTokenRunning(tokenId, false);
+      releasedTokens++;
+    });
+  }
+  const untouchedTokens = canReleaseTokens ? 0 : getRunningTokenIds().length;
+  console.warn(
+    `[${new Date().toISOString()}] 已静默清理定时任务残留占用标记（${reason || '无实际任务在执行'}）：${name}`
+      + `${finishedCount ? `，按实际完成情况收尾${finishedCount}条记录` : ''}`
+      + `${interruptedCount ? `，标记${interruptedCount}条未完成记录为已中断` : ''}`
+      + `${releasedTokens ? `，复位${releasedTokens}个残留的账号执行中标记` : ''}`
+      + `${untouchedTokens ? `，账号执行中标记${untouchedTokens}个未改动（仍在被其他功能使用）` : ''}`,
+  );
+  syncQueueDisplay();
+  setTimeout(() => processPendingQueue('clearResidue'), 500);
+  return true;
+};
+
+const doForceReleaseScheduledLock = () => {
+  showForceReleaseModal.value = false;
+  forceReleaseScheduledLock('人工强制解除');
+  message.success('已解除定时任务占用状态，可以重新开始日常批量了');
+};
 
 // =====================
 // 统一队列消费函数（互斥锁保护，防止多路径竞态启动并发任务）
 // =====================
 let _isProcessingQueue = false; // 队列消费互斥锁
 let _scheduledTaskGeneration = 0; // 任务代计数器：防止 stale 后旧任务 finally 覆盖新任务状态
+let _scheduledTaskLastActivityAt = 0; // 上一次「真实进度推进」时间：健康检查据此判断卡死，而非只看总耗时
+let _manualExecuteStartTime = 0; // 手动「执行一次」开始时间：手动路径不设置 scheduledTaskStartTime，单独兜底防卡死
+let _scheduledProgressTimer = null; // 定时任务子任务的进度刷新定时器（提升为模块级：残留清理时也要能清掉它）
+let _batchRunSeq = 0; // 日常批量批次序号：被抢占的旧批次结束时不得清理新批次的共享状态
+// 是否正处于「定时任务执行器调用子任务函数」的调用栈中：
+// 定时任务执行到「日常任务」子项时是直接调用 startBatch()，此时占用者就是它自己，
+// startBatch 必须据此识别「不是被别的定时任务占用」，否则会把自己的占用释放掉
+let _inScheduledSubtaskCall = false;
+let _lastLogActivityAt = Date.now(); // 上一次任务日志时间：任务执行必然持续产生日志，长时间无日志=异步链已断裂
+// 卡死判定阈值：连续这么久既没有进度推进、也没有任何任务日志，则判定异步链断裂
+const SCHEDULED_LOCK_SILENT_MS = 15 * 60 * 1000;
+// 残留判定阈值：占用标记还在、但连续这么久没有任何「真实进度推进」→ 视为残留标记（不是真的在跑）。
+// 取 3 分钟：任务刚启动即有进度基准；正常执行时进度（各账号完成/失败/执行中数量变化）会持续刷新，
+// 只有异步链断裂或标记残留才会长时间毫无推进
+const SCHEDULED_LOCK_STALL_MS = 3 * 60 * 1000;
+// 自动清理（后台自愈）用的更保守阈值：真实任务可能存在「长时间静默但仍在等待/建连」的阶段
+const SCHEDULED_LOCK_RESIDUE_AUTO_MS = 6 * 60 * 1000;
 
 /**
  * 统一队列消费函数 — 所有路径必须调用此函数
@@ -12501,6 +12944,9 @@ const processPendingQueue = (source = '') => {
   if (_isProcessingQueue) return;
   // 已有定时任务在运行，不消费
   if (isScheduledTaskRunning.value) return;
+  // ✅ 日常批量（手动「开始执行」）正在运行时不消费队列：
+  // 否则调度器每 10 秒的兜底消费会把排队的定时任务拉起来，与该日常批量并发操作同一批账号
+  if (isRunning.value) return;
   // 队列为空
   if (pendingTaskQueue.length === 0) return;
 
@@ -12541,6 +12987,19 @@ const processPendingQueue = (source = '') => {
 
     const nextTask = pendingTaskQueue.shift();
     syncQueueDisplay(); // 任务出队后同步展示
+
+    // ✅ 推图任务不走 executeScheduledTask（它没有账号子任务，由 pushStartAll 自行管理连接）：
+    // 此前推图任务也会被入队，出队后由通用执行链路当作普通任务消费 → 空跑、推图被静默丢失
+    if (nextTask.taskType === 'push_map') {
+      addLog({
+        time: new Date().toLocaleTimeString(),
+        message: `▶️ [${source}] 从队列触发推图定时任务: ${nextTask.name}`,
+        type: 'info',
+      });
+      window.$message?.success('定时触发：自动开始推图');
+      pushStartAll().catch(e => console.error('[PushMap定时开始] 错误:', e));
+      return; // 推图不占用定时任务互斥状态，剩余队列由调度器下个 tick 继续消费
+    }
 
     // 孤儿记录清理
     const orphanRecs = taskExecutionRecords.value.filter(
@@ -12587,10 +13046,13 @@ const loadTaskExecutionRecordsFromStorage = () => {
     const savedData = localStorage.getItem('taskExecutionRecords');
     if (savedData) {
       const parsed = JSON.parse(savedData);
-      // ✅ 不再限制日期，加载所有历史记录
+      // ✅ 不再限制日期，加载所有历史记录（最多保留最近 MAX_EXECUTION_RECORDS 条，与写入上限一致）
       if (Array.isArray(parsed.records)) {
-        console.log(`[定时任务] 加载任务执行情况，共 ${parsed.records.length} 条记录`);
-        return parsed.records;
+        const records = parsed.records.length > MAX_EXECUTION_RECORDS
+          ? parsed.records.slice(-MAX_EXECUTION_RECORDS)
+          : parsed.records;
+        console.log(`[定时任务] 加载任务执行情况，共 ${records.length} 条记录`);
+        return records;
       }
     }
     return [];
@@ -12600,8 +13062,26 @@ const loadTaskExecutionRecordsFromStorage = () => {
   }
 };
 
+// 记录保存节流：每个子任务结束/失败都会调用，短时间内多次全量 JSON 序列化会阻塞主线程
+let _recordsSaveTimer = null;
+let _recordsSavePending = false;
+// 记录条数上限：localStorage 全量读写，条数无限增长会持续放大开销并有 5MB 溢出风险
+const MAX_EXECUTION_RECORDS = 500;
+
 // 保存任务完成情况到 localStorage（保存所有已完成记录，去重）
-const saveTaskExecutionRecordsToStorage = () => {
+const saveTaskExecutionRecordsToStorage = (immediate = false) => {
+  // ✅ 节流：2 秒内的多次调用合并为一次真正写入（immediate=true 立即写）
+  if (!immediate) {
+    _recordsSavePending = true;
+    if (_recordsSaveTimer) return;
+    _recordsSaveTimer = setTimeout(() => {
+      _recordsSaveTimer = null;
+      if (!_recordsSavePending) return;
+      _recordsSavePending = false;
+      saveTaskExecutionRecordsToStorage(true);
+    }, 2000);
+    return;
+  }
   try {
     const now = new Date();
     const todayStr = now.toISOString().split('T')[0]; // YYYY-MM-DD
@@ -12636,8 +13116,12 @@ const saveTaskExecutionRecordsToStorage = () => {
       });
       
       if (newRecords.length > 0) {
-        // ✅ 合并新旧记录（只添加新记录）
-        const allRecords = [...existingRecords, ...newRecords];
+        // ✅ 合并新旧记录（只添加新记录），并只保留最近 MAX_EXECUTION_RECORDS 条（裁剪最旧的）
+        const mergedRecords = [...existingRecords, ...newRecords];
+        const allRecords = mergedRecords.length > MAX_EXECUTION_RECORDS
+          ? mergedRecords.slice(-MAX_EXECUTION_RECORDS)
+          : mergedRecords;
+        const trimmedCount = mergedRecords.length - allRecords.length;
         
         const dataToSave = {
           date: todayStr,
@@ -12647,7 +13131,7 @@ const saveTaskExecutionRecordsToStorage = () => {
         };
         
         localStorage.setItem('taskExecutionRecords', JSON.stringify(dataToSave));
-        console.log(`[定时任务] 已保存 ${newRecords.length} 条新记录，累计 ${allRecords.length} 条`);
+        console.log(`[定时任务] 已保存 ${newRecords.length} 条新记录，累计 ${allRecords.length} 条${trimmedCount > 0 ? `（已裁剪最旧 ${trimmedCount} 条）` : ''}`);
       } else {
         console.log(`[定时任务] 无新记录需要保存（所有记录已存在于 localStorage）`);
       }
@@ -12677,16 +13161,25 @@ const clearTaskExecutionRecords = () => {
   console.log('[定时任务] 任务完成记录已清空');
 };
 
-// ---------- 营地挑战设置 ----------
-const openCampChallengeModal = () => {
-  campChallengeForm.value = { ...loadCampChallengeSettings() };
+// ---------- 营地挑战预设（批量保存到选中账号，每账号独立） ----------
+const openCampChallengePresetModal = () => {
+  if (selectedTokens.value.length === 0) {
+    message.warning('请先选择账号');
+    return;
+  }
+  // 以第一个选中账号的预设为编辑起点（未单独保存时按应用默认，出战阵容=盐场蟠桃预设）
+  campChallengeForm.value = { ...loadCampChallengeSettings(selectedTokens.value[0]) };
   showCampChallengeModal.value = true;
 };
-const saveAndRunCampChallenge = () => {
-  const saved = saveCampChallengeSettings(campChallengeForm.value);
-  campChallengeForm.value = { ...saved };
+const saveCampChallengePreset = () => {
+  const count = selectedTokens.value.length;
+  if (count === 0) return;
+  selectedTokens.value.forEach((tokenId) => {
+    saveCampChallengeSettings(campChallengeForm.value, tokenId);
+  });
+  campChallengeForm.value = { ...loadCampChallengeSettings(selectedTokens.value[0]) };
   showCampChallengeModal.value = false;
-  executeManualTaskWithRecord('batchCampChallenge', '营地挑战', batchCampChallenge);
+  message.success(`已保存 ${count} 个账号的营地挑战预设`);
 };
 
 /**
@@ -12759,6 +13252,7 @@ const executeManualTaskWithRecord = async (taskName, taskLabel, taskFunction) =>
   }) - 1;
   
   // 监听 tokenStatus 变化，实时更新成功/失败计数
+  let lastProgressSignature = '';
   const updateProgressFromTokenStatus = () => {
     let successCount = 0;
     let failCount = 0;
@@ -12782,6 +13276,11 @@ const executeManualTaskWithRecord = async (taskName, taskLabel, taskFunction) =>
       }
     });
     
+    // 数值没有变化时跳过响应式写入，避免每次轮询都触发整页重渲染
+    const signature = `${successCount}|${failCount}|${runningCount}|${failedAccounts.map(a => `${a.name}:${a.error}`).join(',')}`;
+    if (signature === lastProgressSignature) return;
+    lastProgressSignature = signature;
+
     // 更新任务记录
     if (taskExecutionRecords.value[taskRecordIndex]) {
       taskExecutionRecords.value[taskRecordIndex].successCount = successCount;
@@ -12796,8 +13295,8 @@ const executeManualTaskWithRecord = async (taskName, taskLabel, taskFunction) =>
     }
   };
   
-  // 设置定时器，每500ms更新一次进度
-  const progressTimer = setInterval(updateProgressFromTokenStatus, 500);
+  // 设置定时器，每 1 秒更新一次进度（函数内部只在数值变化时写入，减少无意义的渲染）
+  const progressTimer = setInterval(updateProgressFromTokenStatus, 1000);
   
   try {
     // 执行任务函数
@@ -12920,6 +13419,20 @@ const scheduleMidnightClear = () => {
 
 // 页面加载时恢复数据并调度自动清空
 onMounted(() => {
+  // ✅ 记录当前客户端实际运行的构建版本：浏览器标签页/安装包若停留在旧构建，
+  // 会继续跑旧逻辑（如已被取消的「定时任务执行中拒绝日常批量启动」），
+  // 有这行日志就能一眼确认「代码里已删掉却还在提示」是不是旧版本在跑
+  try {
+    const buildVer = (typeof __APK_VERSION_NAME__ !== 'undefined' && __APK_VERSION_NAME__)
+      ? __APK_VERSION_NAME__
+      : 'dev';
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: `=== 批量日常页面已加载（运行版本 v${buildVer}）===`,
+      type: 'info',
+    });
+  } catch (e) { /* 版本号缺失时忽略 */ }
+
   // 从 localStorage 加载当天的任务完成情况
   const loadedRecords = loadTaskExecutionRecordsFromStorage();
   if (loadedRecords.length > 0) {
@@ -12978,9 +13491,10 @@ const isSafeToRefreshPage = () => {
     return { safe: false, reason };
   }
   // 2. 底层仍有账号任务在跑（防止 stale 检测误释放 isScheduledTaskRunning 后刷新中断真实任务）
-  const runningSet = tokenStore.runningTokens?.value;
-  if (runningSet && typeof runningSet.size === 'number' && runningSet.size > 0) {
-    return { safe: false, reason: `仍有${runningSet.size}个账号任务活跃` };
+  // ✅ 修复：Pinia store 会自动解包 ref，tokenStore.runningTokens 本身即 Set（用 .value 恒为 undefined，该保护原先完全失效）
+  const runningIds = getRunningTokenIds();
+  if (runningIds.length > 0) {
+    return { safe: false, reason: `仍有${runningIds.length}个账号任务活跃` };
   }
   // 2.5 批量推图正在执行（推图走 window._pt 独立状态，不经过 isRunning/runningTokens，必须单独检查；
   // 否则定时刷新会误判为安全而 reload 页面，推图连接全部丢失且无法恢复）
@@ -13015,6 +13529,9 @@ const isSafeToRefreshPage = () => {
 };
 
 const healthCheck = () => {
+  // ✅ 组件已卸载：不再做清理/队列消费（避免卸载后仍改响应式状态、误消费队列）
+  if (_componentUnmounted) return;
+
   // If interval is not running, restart it
   if (!intervalId.value) {
     console.error(
@@ -13056,7 +13573,7 @@ const healthCheck = () => {
         try { window._pausePushRequested = false; } catch (e) { /* 兜底：释放推图暂停标记 */ }
         isRunning.value = false;
         currentRunningTokenId.value = null;
-        tokenStore.runningTokens?.value.forEach(tokenId => {
+        getRunningTokenIds().forEach(tokenId => {
           tokenStore.closeWebSocketConnection(tokenId);
           tokenStore.setTokenRunning(tokenId, false);
         });
@@ -13097,7 +13614,7 @@ const healthCheck = () => {
       currentScheduledTask = null;
       scheduledTaskStartTime = null;
       try { window._pausePushRequested = false; } catch (e) { /* 兜底：释放推图暂停标记 */ }
-      tokenStore.runningTokens?.value.forEach(tokenId => {
+      getRunningTokenIds().forEach(tokenId => {
         tokenStore.setTokenRunning(tokenId, false);
       });
       updateLastTaskExecution();
@@ -13119,8 +13636,9 @@ const healthCheck = () => {
     const taskName = currentScheduledTask?.name || '未知任务';
   
     // 公共：判断 runningTokens 是否还有活跃子任务
-    const runningTokenSet = tokenStore.runningTokens?.value;
-    const hasActiveChildTask = runningTokenSet && typeof runningTokenSet.size === 'number' ? runningTokenSet.size > 0 : false;
+    // ✅ 修复：Pinia store 会自动解包 ref（无 .value），此前恒为 false，
+    // 导致 stale 判定忽略「账号仍在执行」，可能误释放真实运行中的任务
+    const hasActiveChildTask = getRunningTokenIds().length > 0;
   
     // 公共：判断 tokenStatus 是否全部为终态（completed/failed）
     // 仅当选中的账号数>0 且全部有状态时才认为"全部完成"（避免空数组误判）
@@ -13131,14 +13649,18 @@ const healthCheck = () => {
       return s === 'completed' || s === 'failed';
     });
   
-    // ✅ 层 1：60 秒超激进（所有账号均已完成/失败 → 说明异步链断裂，任务主体已停摆）
+    // ✅ 真实进度活动：不能只看「总耗时 + 状态快照」——selectedTokens 里可能残留上一轮的
+    // completed/failed 终态，只看快照会在任务刚起步（子任务尚未启动、状态还未被改写）时
+    // 把正常任务误判为卡死并强制释放。因此额外要求「最近 N 秒内没有任何真实进度推进」。
+    const noProgressMs = Date.now() - _scheduledTaskLastActivityAt;
+    // ✅ 层 1：60 秒超激进（所有账号均已完成/失败 且 60 秒无进度 → 异步链断裂，任务主体已停摆）
     // 给任务 60 秒的连接建立/初始 setup 宽容期
     let triggerLayer = 0;
-    if (!hasActiveChildTask && elapsed > 60 * 1000 && allTerminal) {
+    if (!hasActiveChildTask && elapsed > 60 * 1000 && allTerminal && noProgressMs > 60 * 1000) {
       triggerLayer = 1;
     }
-    // ✅ 层 2：3 分钟常规（无活跃子账号但 tokenStatus 未全部完成，可能部分账号 waiting_retry）
-    else if (!hasActiveChildTask && elapsed > 3 * 60 * 1000) {
+    // ✅ 层 2：3 分钟常规（无活跃子账号且 3 分钟无任何进度推进，可能异步链已断裂）
+    else if (!hasActiveChildTask && elapsed > 3 * 60 * 1000 && noProgressMs > 3 * 60 * 1000) {
       triggerLayer = 2;
     }
       
@@ -13174,6 +13696,56 @@ const healthCheck = () => {
       });
       // ✅ stale 释放后消费队列，避免排队任务等待下一个调度器 tick
       setTimeout(() => processPendingQueue(`stale${triggerLayer}`), 500);
+    }
+  }
+
+  // ✅ 残留状态自愈（进度判据）：占用标记还在，但已超过阈值没有任何「真实进度推进」，
+  // 且没有任何账号在最近 2 分钟内有 WebSocket 消息活动 → 标记残留（并非真的有任务在跑），自动静默清理。
+  // 刻意不看全局日志时间：日志会被调度 tick / 推图 / 连接等无关动作刷新，永远判定不出「静默」，这正是
+  // 「明明没在执行，手动开始时却反复提示『任务正在执行，已抢占』」的根因。
+  autoCleanScheduledLockResidue('healthCheck');
+
+  // ✅ 卡死自愈（全局静默判据）：连续 15 分钟既无进度推进、也无任何任务日志 → 异步链已断裂。
+  // 刻意不看 isRunning / runningTokens —— 卡死往往正是这两个状态被一起挂住（旧任务 finally 永不执行），
+  // 因此原先依赖它们做前置条件的兜底全部失效，互斥状态会一直挂着：
+  // 手动「开始日常批量 / 执行一次」被永久拒绝、调度器排队任务永不执行。
+  if (isScheduledTaskRunning.value && isScheduledLockCertainlyStale()) {
+    const diag = scheduledLockDiagnostics();
+    console.warn(
+      `[${new Date().toISOString()}] 定时任务[${diag.name}]已${diag.idleMin}分钟无进度推进与日志，判定异步链断裂，强制释放互斥状态`,
+    );
+    forceReleaseScheduledLock(`连续${diag.idleMin}分钟无进度推进与任务日志，判定为异步链断裂`);
+  }
+
+  // ✅ 手动「执行一次」的兜底释放：手动路径不设置 scheduledTaskStartTime（不做激进判定，
+  // 避免误杀正常慢任务），但若 1 小时无活跃子任务且 10 分钟无任何进度推进，说明异步链已断裂；
+  // 不释放的话互斥状态会一直挂着，导致调度器永久排队、后续定时任务永不执行
+  if (!isRunning.value && isScheduledTaskRunning.value && !scheduledTaskStartTime && _manualExecuteStartTime) {
+    const manualElapsed = Date.now() - _manualExecuteStartTime;
+    // ✅ 修复：Pinia store 会自动解包 ref（无 .value），此前恒为 false：识别不出「账号仍在执行」
+    const hasActiveChildTask = getRunningTokenIds().length > 0;
+    const stalled = (Date.now() - _scheduledTaskLastActivityAt) > 10 * 60 * 1000;
+    const certainlyStale = isScheduledLockCertainlyStale();
+
+    if (!hasActiveChildTask && (certainlyStale || (manualElapsed > 60 * 60 * 1000 && stalled))) {
+      const taskName = currentScheduledTask?.name || '未知任务';
+      const idleMinutes = _scheduledTaskLastActivityAt > 0
+        ? Math.round((Date.now() - _scheduledTaskLastActivityAt) / 60000)
+        : Math.round(manualElapsed / 60000);
+      console.warn(
+        `[${new Date().toISOString()}] 手动执行任务[${taskName}]无账号在执行且已${idleMinutes}分钟无进度推进，判定异步链断裂，强制释放`,
+      );
+      shouldStop.value = true;
+      isScheduledTaskRunning.value = false;
+      currentScheduledTask = null;
+      _manualExecuteStartTime = 0;
+      try { window._pausePushRequested = false; } catch (e) { /* 兜底：释放推图暂停标记 */ }
+      addLog({
+        time: new Date().toLocaleTimeString(),
+        message: `⚠️ 手动执行任务[${taskName}]无账号在执行且已${idleMinutes}分钟无进度推进（判定为异步链断裂），已强制释放执行状态`,
+        type: "warning",
+      });
+      setTimeout(() => processPendingQueue('manualStale'), 500);
     }
   }
 
@@ -13234,9 +13806,17 @@ const startScheduler = () => {
   // Check every 10 seconds instead of 60 seconds for more timely task execution
   intervalId.value = setInterval(() => {
     try {
+      // ✅ 组件已卸载（切走页面 / HMR）：除了清 interval 之外再兜一层，
+      // 避免已排队的回调继续操作响应式数据（_componentUnmounted 此前只赋值未使用）
+      if (_componentUnmounted) return;
+
       // ✅ Cron 定时刷新：必须在调度器 tick 中检查（分钟粒度需 10 秒精度才能命中），
       // 且要放在下方 tasksToRun 空判断的 early return 之前
       checkCronRefresh();
+
+      // ✅ 残留占用状态自愈（10 秒粒度）：标记还在但长时间无任何进度推进、账号也无消息活动 →
+      // 静默清理，避免残留积累到用户手动点「开始日常批量」时才被清理并弹出「正在执行/已抢占」提示
+      autoCleanScheduledLockResidue('tick');
 
       const now = new Date();
       const currentTime = now.toLocaleTimeString("zh-CN", {
@@ -13244,6 +13824,12 @@ const startScheduler = () => {
         hour: "2-digit",
         minute: "2-digit",
         second: "2-digit",
+      });
+      // ✅ HH:mm 每个 tick 只计算一次（此前每个任务各算一次，任务多时全是 locale 格式化开销）
+      const nowHHMM = now.toLocaleTimeString("zh-CN", {
+        hour12: false,
+        hour: "2-digit",
+        minute: "2-digit",
       });
 
       // ✅ 注意：不在此处 early return
@@ -13258,20 +13844,12 @@ const startScheduler = () => {
 
       tasksToRun.forEach((task) => {
         let shouldRun = false;
-        let reason = "";
 
         // 注意：不上线时段检查移到executeScheduledTask函数中执行，避免每10秒循环检查
 
         if (task.runType === "daily") {
           // Check if current time matches the scheduled time
-          const taskTime = task.runTime;
-          const nowTime = now.toLocaleTimeString("zh-CN", {
-            hour12: false,
-            hour: "2-digit",
-            minute: "2-digit",
-          });
-          shouldRun = nowTime === taskTime;
-          reason = `currentTime=${nowTime}, taskTime=${taskTime}, match=${shouldRun}`;
+          shouldRun = nowHHMM === task.runTime;
         } else if (task.runType === "cron") {
           // Improved cron expression parsing using shared utility
           try {
@@ -13315,8 +13893,23 @@ const startScheduler = () => {
               return;
             }
         
-            // ✅ 定时任务仅与其他定时任务互斥，不参与日常任务的互斥排队
-            // 定时任务绝对优先：日常任务正在执行时，定时任务直接执行，日常任务自动暂停
+            // ✅ 日常批量（手动「开始执行」）正在运行时，定时任务排队等待而不是并发执行：
+            // 此前注释宣称“日常任务自动暂停”，但日常批量链路并没有暂停机制，
+            // 直接执行会让两条链路同时操作同一批账号的 WebSocket（命令交错、状态互相覆盖）
+            if (isRunning.value) {
+              if (!pendingTaskQueue.some(t => t.id === task.id)) {
+                pendingTaskQueue.push(task);
+                syncQueueDisplay(); // 同步响应式展示
+                addLog({
+                  time: currentTime,
+                  message: `⏸️ 日常批量任务执行中，定时任务 ${task.name} 加入待执行队列（队列：${pendingTaskQueue.length}）`,
+                  type: "info",
+                });
+              }
+              return;
+            }
+
+            // ✅ 定时任务之间互斥：同一时刻只跑一个定时任务，其余任务排队
             if (isScheduledTaskRunning.value && currentScheduledTask) {
               // 同一个定时任务正在执行，跳过
               if (currentScheduledTask.id === task.id) {
@@ -13334,9 +13927,12 @@ const startScheduler = () => {
               }
               return;
             }
-                    
-            // ✅ 启动前安全检查：防止 stale 清理后旧实例仍在运行时启动新实例
+
+            // ✅ 推图任务：不占用定时任务的“正在运行”互斥状态，单独触发
             if (task.taskType === 'push_map') {
+              // ✅ 复用定时任务的「同一分钟已触发」去重键：
+              // 此前推图开始不写该键，10 秒 tick 会在同一分钟内重复触发 6 次（错峰启动尚未完成的账号会被重复启动）
+              try { localStorage.setItem(`lastTaskExecution_${task.id}`, Date.now().toString()); } catch (e) { /* ignore */ }
               addLog({
                 time: new Date().toLocaleTimeString(),
                 message: `⏰ 推图定时触发：开始推图（${task.name}）`,
@@ -13344,7 +13940,7 @@ const startScheduler = () => {
               });
               window.$message?.success(`定时触发：自动开始推图`);
               pushStartAll().catch(e => console.error('[PushMap定时开始] 错误:', e));
-              return; // 快速返回，不销耗调度器的“正在运行”状态
+              return; // 快速返回，不消耗调度器的“正在运行”状态
             }
             // ======================================================
 
@@ -13382,6 +13978,7 @@ const startScheduler = () => {
             isScheduledTaskRunning.value = true;
             currentScheduledTask = task;
             scheduledTaskStartTime = Date.now(); // ✅ 记录任务开始时间
+            _scheduledTaskLastActivityAt = Date.now(); // ✅ 健康检查的进度活动基准
             lastTaskExecution = Date.now();  // ✅ 在任务执行前立即更新
             
             // Execute the task (异步执行,不阻塞scheduler循环)
@@ -13400,10 +13997,9 @@ const startScheduler = () => {
       });
       
       // ===== 推图任务停止时间检测 =====
-      const nowTimeHHMM = now.toLocaleTimeString("zh-CN", { hour12: false, hour: "2-digit", minute: "2-digit" });
       tasksToRun.forEach((task) => {
         if (task.taskType !== 'push_map' || !task.pushStopTime || !task.enabled) return;
-        if (nowTimeHHMM !== task.pushStopTime) return;
+        if (nowHHMM !== task.pushStopTime) return;
         // 防重复：1分钟内已执行过
         const stopKey = `lastPushStopExecution_${task.id}`;
         const lastStop = localStorage.getItem(stopKey);
@@ -13458,6 +14054,52 @@ const startScheduler = () => {
 // 响应式列数计算
 const windowWidth = ref(typeof window !== 'undefined' ? window.innerWidth : 1920);
 
+// 卡片网格容器引用与实际可用宽度
+// 批量页右侧日志面板会占掉一部分横向空间，按「容器实际宽度」而不是「窗口宽度」判断列数，
+// 才能避免窗口够宽但卡片区被挤压导致自动列数偏多
+const tokenGridRef = ref(null);
+const tokenGridWidth = ref(0);
+
+// 卡片最小可用宽度（低于该宽度卡片内状态标签会严重换行挤压）
+const CARD_MIN_WIDTH = 300;
+// 与 n-grid 的 x-gap 保持一致
+const CARD_GRID_GAP = 12;
+
+// 测量卡片网格容器宽度
+const measureTokenGridWidth = () => {
+  const raw = tokenGridRef.value;
+  const el = raw?.$el || raw;
+  if (!el) return;
+  const width = el.clientWidth || el.getBoundingClientRect?.().width || 0;
+  if (width > 0 && Math.abs(width - tokenGridWidth.value) > 1) {
+    tokenGridWidth.value = width;
+  }
+};
+
+// 监听卡片网格容器尺寸变化（折叠/展开、窗口缩放、侧栏变化均能实时响应）
+let tokenGridResizeObserver = null;
+const observeTokenGrid = () => {
+  if (typeof ResizeObserver === 'undefined') {
+    measureTokenGridWidth();
+    return;
+  }
+  if (!tokenGridResizeObserver) {
+    tokenGridResizeObserver = new ResizeObserver(() => measureTokenGridWidth());
+  }
+  tokenGridResizeObserver.disconnect();
+  const raw = tokenGridRef.value;
+  const el = raw?.$el || raw;
+  if (el) {
+    tokenGridResizeObserver.observe(el);
+  }
+  measureTokenGridWidth();
+};
+
+// 容器重挂载（如列表折叠后重新展开）时重新测量
+watch(tokenGridRef, () => {
+  nextTick(() => observeTokenGrid());
+});
+
 // 计算响应式列数
 const responsiveColumns = computed(() => {
   // 如果用户关闭了自动模式,使用手动设置的列数
@@ -13465,18 +14107,11 @@ const responsiveColumns = computed(() => {
     return batchSettings.tokenListColumns;
   }
   
-  // 自动根据窗口宽度计算
-  const width = windowWidth.value;
+  // 自动列数：按卡片网格容器实际可用宽度计算可容纳列数（容器未测量到时回退窗口宽度）
+  const width = tokenGridWidth.value > 0 ? tokenGridWidth.value : windowWidth.value;
   
-  if (width >= 1400) {
-    return 4;  // 大屏幕(PC最大化): 4列
-  } else if (width >= 1100) {
-    return 3;  // 中等屏幕: 3列
-  } else if (width >= 768) {
-    return 2;  // 平板/小屏幕: 2列
-  } else {
-    return 1;  // 手机端: 1列
-  }
+  const cols = Math.floor((width + CARD_GRID_GAP) / (CARD_MIN_WIDTH + CARD_GRID_GAP));
+  return Math.max(1, Math.min(4, cols));
 });
 
 // 同步响应式列数到batchSettings
@@ -13491,12 +14126,15 @@ const handleManualColumnChange = () => {
   autoSaveBatchSettings();
 };
 
-// 切换「自动」勾选：勾选后禁用手动输入并立即按窗口宽度自适应，取消勾选后可手动修改
+// 切换「自动」勾选：勾选后禁用手动输入并立即按卡片容器实际宽度自适应，取消勾选后可手动修改
 const handleAutoColumnsToggle = (checked) => {
   batchSettings.autoColumns = checked;
   if (checked) {
-    // 立即同步为自动计算的列数
-    batchSettings.tokenListColumns = responsiveColumns.value;
+    // 立即重测容器宽度并同步为自动计算的列数
+    nextTick(() => {
+      measureTokenGridWidth();
+      batchSettings.tokenListColumns = responsiveColumns.value;
+    });
   }
   autoSaveBatchSettings();
 };
@@ -13509,6 +14147,8 @@ const handleResize = () => {
   resizeTimer = setTimeout(() => {
     const newWidth = window.innerWidth;
     windowWidth.value = newWidth;
+    // 同步重测卡片容器宽度，确保列数按真实可用宽度计算
+    measureTokenGridWidth();
     // 列数模式由「自动」勾选框控制，窗口大小变化不再强制切换
   }, 100);
 };
@@ -13523,6 +14163,9 @@ const setupResponsiveColumns = () => {
   
   // 监听窗口大小变化
   window.addEventListener('resize', handleResize);
+
+  // 监听卡片网格容器尺寸变化（容器宽度变化时自动重算列数）
+  observeTokenGrid();
   
   // 使用 ResizeObserver 监听 body 大小变化(更精确)
   if (typeof ResizeObserver !== 'undefined') {
@@ -13534,10 +14177,18 @@ const setupResponsiveColumns = () => {
     cleanupResponsiveColumns = () => {
       window.removeEventListener('resize', handleResize);
       resizeObserver.disconnect();
+      if (tokenGridResizeObserver) {
+        tokenGridResizeObserver.disconnect();
+        tokenGridResizeObserver = null;
+      }
     };
   } else {
     cleanupResponsiveColumns = () => {
       window.removeEventListener('resize', handleResize);
+      if (tokenGridResizeObserver) {
+        tokenGridResizeObserver.disconnect();
+        tokenGridResizeObserver = null;
+      }
     };
   }
 };
@@ -13591,8 +14242,6 @@ onMounted(() => {
   // 加载后清理已失效的任务引用（所有函数已在 script setup 中定义）
   cleanupInvalidTaskReferences();
 
-  // Start countdown timer
-  startCountdown();
   loadTaskTemplates();
   // 启动自动刷新Token
   tokenStore.startAutoRefresh();
@@ -13637,10 +14286,6 @@ watch(() => route.query.openNightmare, (val) => {
 onBeforeUnmount(() => {
   _componentUnmounted = true; // 标记组件已卸载，阻止 interval 回调继续执行
   window.removeEventListener('resize', handleApexCheerResize);
-  if (countdownInterval) {
-    clearInterval(countdownInterval);
-    countdownInterval = null;
-  }
 
   // Cleanup task scheduler intervals
   if (intervalId.value) {
@@ -13656,6 +14301,13 @@ onBeforeUnmount(() => {
   if (healthCheckInterval) {
     clearInterval(healthCheckInterval);
     healthCheckInterval = null;
+  }
+
+  // ✅ 清理执行记录写入节流定时器（避免卸载后仍触发一次写入）
+  if (_recordsSaveTimer) {
+    clearTimeout(_recordsSaveTimer);
+    _recordsSaveTimer = null;
+    _recordsSavePending = false;
   }
 
   // 清理响应式时间更新定时器
@@ -13902,7 +14554,10 @@ const isTaskTimeStillValid = (task, toleranceMinutes = 2) => {
 };
 
 // Execute a scheduled task with dependency verification
-const executeScheduledTask = async (task) => {
+// options.markTriggerTime=false：手动「执行一次」不写 lastTaskExecution_<id>，
+// 该键是调度器「同一分钟内已触发」的去重依据，手动执行写入会让同分钟的定时触发被静默跳过
+const executeScheduledTask = async (task, options = {}) => {
+  const _markTriggerTime = options.markTriggerTime !== false;
   // ✅ 在函数开始处就定义 availableTokens，确保 catch 块可以访问
   let availableTokens = [];
   // ✅ originalMaxActive 提升到函数级作用域，确保 finally 块能访问
@@ -13910,21 +14565,30 @@ const executeScheduledTask = async (task) => {
   // ✅ 捕获当前任务代数，finally 块中用于判断自己是否仍是当前任务
   // 场景：stale 检测强制释放后新任务已启动，旧任务的 finally 不应覆盖新任务状态
   const _myGeneration = _scheduledTaskGeneration;
+  // ✅ 快照用户当前选中的账号：执行期间会用任务内配置覆盖 selectedTokens，
+  // 结束后必须还原，否则会悄悄改掉主界面的账号选择（之后的手动操作对象就错了）
+  const _prevSelectedTokens = Array.isArray(selectedTokens.value) ? [...selectedTokens.value] : [];
   
   // ✅ 在函数开始处就设置状态(调用者已设置,这里做防御性检查)
   if (!isScheduledTaskRunning.value) {
     isScheduledTaskRunning.value = true;
     currentScheduledTask = task;
   }
+  _scheduledTaskLastActivityAt = Date.now(); // ✅ 健康检查的进度活动基准
 
   // ✅ 防重复执行：无论从调度器还是队列/兜底路径进入，统一写入触发时间戳
   // 修复队列执行路径未写入 lastTaskExecution_ 导致同一分钟内重复执行的问题
-  try {
-    localStorage.setItem(`lastTaskExecution_${task.id}`, new Date().toString());
-  } catch (e) { /* ignore */ }
+  if (_markTriggerTime) {
+    try {
+      localStorage.setItem(`lastTaskExecution_${task.id}`, new Date().toString());
+    } catch (e) { /* ignore */ }
+  }
   
   // ✅ 重置停止标志，防止用户手动停止后影响定时任务执行
-  shouldStop.value = false;
+  // 仅在没有任何其他执行上下文（如日常批量）在跑时重置，避免抹掉用户刚点的「停止」
+  if (!isRunning.value) {
+    shouldStop.value = false;
+  }
   
   // ✅ 记录总执行开始时间
   const totalStartTime = Date.now();
@@ -14622,10 +15286,16 @@ const executeScheduledTask = async (task) => {
         scheduledTime: null,
       }) - 1;
 
-      // ✅ 添加实时进度更新定时器（每 500ms 更新一次）
+      // ✅ 添加实时进度更新定时器（1 秒一次；数值没变化时跳过写入，减少整页重渲染）
       // 十殿挑战任务使用独立的进度统计逻辑，不使用定时器
       const isNightmareTask = taskName === 'batchNightmareChallengePresets';
-      const scheduledProgressTimer = isNightmareTask ? null : setInterval(() => {
+      let _scheduledProgressSignature = '';
+      // 先清掉可能残留的上一个定时器，避免多个定时器叠加（异步链断裂时旧的 finally 不会执行）
+      if (_scheduledProgressTimer) {
+        clearInterval(_scheduledProgressTimer);
+        _scheduledProgressTimer = null;
+      }
+      _scheduledProgressTimer = isNightmareTask ? null : setInterval(() => {
         let successCount = 0;
         let failCount = 0;
         let runningCount = 0;
@@ -14648,6 +15318,13 @@ const executeScheduledTask = async (task) => {
           }
         });
         
+        // ✅ 数值没有变化时跳过响应式写入（此前定时任务路径每秒写 4 次响应式数据 → 整页每秒重渲染）
+        const signature = `${successCount}|${failCount}|${runningCount}|${failedAccounts.map(a => `${a.name}:${a.error}`).join(',')}`;
+        if (signature === _scheduledProgressSignature) return;
+        _scheduledProgressSignature = signature;
+        // ✅ 有真实进度推进 → 刷新健康检查的「活动时间」，用于区分“正常长任务”与“异步链断裂卡死”
+        _scheduledTaskLastActivityAt = Date.now();
+
         // 更新任务记录
         if (taskExecutionRecords.value[taskRecordIndex]) {
           taskExecutionRecords.value[taskRecordIndex].successCount = successCount;
@@ -14660,7 +15337,7 @@ const executeScheduledTask = async (task) => {
           const total = taskExecutionRecords.value[taskRecordIndex].totalAccounts;
           taskExecutionRecords.value[taskRecordIndex].progressPercent = total > 0 ? Math.round((completed / total) * 100) : 0;
         }
-      }, 500);
+      }, 1000);
 
       // Call the task function dynamically
       // 处理函数名映射（下划线格式 -> 驼峰格式）
@@ -14734,6 +15411,10 @@ const executeScheduledTask = async (task) => {
         
         try {
           const executeTaskFunction = async () => {
+            // ✅ 标记「正处于定时任务子任务调用栈中」：子任务函数（如 startBatch）据此识别出
+            // 「当前定时任务的占用者就是调用方自己」，不会把自己的占用当成别人的来抢占释放
+            _inScheduledSubtaskCall = true;
+            try {
             if (
               [
                 "batchOpenBox",
@@ -15167,7 +15848,7 @@ const executeScheduledTask = async (task) => {
               const taskMaxConcurrent = (task.maxActive > 0) ? task.maxActive : (batchSettings.maxActive || 5);
               await taskFunction(taskMaxConcurrent);
             } else if (taskName === 'batchCampChallenge') {
-              // 营地挑战：优先使用定时任务里配置的策略（未配置时运行时读取全局"营地挑战"设置）
+              // 营地挑战：优先使用定时任务里配置的策略；未配置时各账号按任务设置中的营地挑战预设执行（未单独保存则按应用默认，出战阵容=盐场蟠桃预设）
               const cc =
                 task.campChallenge && Object.keys(task.campChallenge).length > 0
                   ? task.campChallenge
@@ -15176,12 +15857,15 @@ const executeScheduledTask = async (task) => {
                 time: new Date().toLocaleTimeString(),
                 message: cc
                   ? '🏕️ 营地挑战：使用定时任务内配置执行'
-                  : '🏕️ 营地挑战：使用全局营地挑战设置执行',
+                  : '🏕️ 营地挑战：各账号按任务设置中的营地挑战预设执行',
                 type: 'info',
               });
               await taskFunction(cc);
             } else {
               await taskFunction();
+            }
+            } finally {
+              _inScheduledSubtaskCall = false;
             }
             }; // end executeTaskFunction
             let _raceTimeoutId;
@@ -15242,7 +15926,7 @@ const executeScheduledTask = async (task) => {
                 console.warn(`[定时任务] 检测到超时，但所有 ${currentSuccessCount} 个账号均已成功完成，可能为误报，保留已完成的记录`);
                 
                 // ✅ 清除实时进度更新定时器
-                if (scheduledProgressTimer) clearInterval(scheduledProgressTimer);
+                if (_scheduledProgressTimer) { clearInterval(_scheduledProgressTimer); _scheduledProgressTimer = null; }
                 
                 // ✅ 关键修复：虽然是误报，但仍需正常结束任务
                 // 防止因为超时误报导致任务状态不正确
@@ -15317,7 +16001,7 @@ const executeScheduledTask = async (task) => {
             // 1. 清理超时定时器（防止内存泄漏）
             if (typeof _raceTimeoutId !== 'undefined' && _raceTimeoutId) clearTimeout(_raceTimeoutId);
             // 2. 清理实时进度定时器
-            if (scheduledProgressTimer) clearInterval(scheduledProgressTimer);
+            if (_scheduledProgressTimer) { clearInterval(_scheduledProgressTimer); _scheduledProgressTimer = null; }
             // 3. 刷新心跳时间戳，防止 healthCheck 误判定时任务卡死
             scheduledTaskStartTime = Date.now();
             lastTaskExecution = Date.now();
@@ -15436,7 +16120,7 @@ const executeScheduledTask = async (task) => {
             type: "error",
           });
           // ✅ 清除实时进度更新定时器
-          if (scheduledProgressTimer) clearInterval(scheduledProgressTimer);
+          if (_scheduledProgressTimer) { clearInterval(_scheduledProgressTimer); _scheduledProgressTimer = null; }
           // ✅ 更新子任务执行记录为失败
           if (taskExecutionRecords.value[taskRecordIndex]) {
             taskExecutionRecords.value[taskRecordIndex].status = 'fail';
@@ -15556,6 +16240,9 @@ saveTaskExecutionRecordsToStorage();
         isRunning.value = false;
         currentRunningTokenId.value = null;
       }
+      // ✅ 还原执行前的账号选择（执行期间用任务内账号覆盖了 selectedTokens，
+      // 不还原会悄悄改掉主界面的选择，用户后续手动操作的对象就错了）
+      selectedTokens.value = _prevSelectedTokens;
     }
 
     // ✅ 任务完成后，通过统一入口消费队列（延迟 500ms 确保状态完全释放）
@@ -16062,6 +16749,8 @@ const openSettings = (token) => {
   if (!currentSettings.helperPresets) {
     currentSettings.helperPresets = [];
   }
+  // 加载该账号的营地挑战预设（未单独保存时按应用默认，出战阵容=盐场蟠桃预设）
+  currentCampChallengePreset.value = { ...loadCampChallengeSettings(token.id) };
   currentSettings.purchaseDiscounts = initPurchaseDiscounts(currentSettings.purchaseDiscounts);
   settingsHelperMembers.value = []; // 重置护卫成员列表
   showSettingsModal.value = true;
@@ -16101,6 +16790,10 @@ const saveSettings = () => {
       `daily-settings:${currentSettingsTokenId.value}`,
       JSON.stringify(currentSettings),
     );
+    // 同时保存该账号的营地挑战预设
+    if (currentCampChallengePreset.value) {
+      saveCampChallengeSettings(currentCampChallengePreset.value, currentSettingsTokenId.value);
+    }
     message.success(`已保存 ${currentSettingsTokenName.value} 的设置`);
     showSettingsModal.value = false;
   }
@@ -16197,6 +16890,7 @@ const applyTemplate = () => {
 
   // 应用模板到选中的账号
   let successCount = 0;
+  const campPreset = template.settings?.campChallenge;
   selectedTokensForApply.value.forEach((tokenId) => {
     // 保存账号设置时同时保存模板ID
     const accountSettings = {
@@ -16207,6 +16901,10 @@ const applyTemplate = () => {
       `daily-settings:${tokenId}`,
       JSON.stringify(accountSettings),
     );
+    // 一并写入该账号的营地挑战预设（每账号独立保存）
+    if (campPreset) {
+      saveCampChallengeSettings(campPreset, tokenId);
+    }
     successCount++;
   });
 
@@ -16227,6 +16925,10 @@ const openEditTemplateModal = (template) => {
   currentTemplateName.value = template.name;
   Object.assign(currentTemplate, template.settings);
   currentTemplate.purchaseDiscounts = initPurchaseDiscounts(currentTemplate.purchaseDiscounts);
+  // 载入模板携带的营地挑战预设（旧模板无该字段时按应用默认生成，避免沿用上一次编辑的残留值）
+  currentTemplate.campChallenge = template.settings?.campChallenge
+    ? JSON.parse(JSON.stringify(template.settings.campChallenge))
+    : JSON.parse(JSON.stringify(DEFAULT_CAMP_CHALLENGE_SETTINGS));
   showTaskTemplateModal.value = true;
 };
 
@@ -16280,6 +16982,10 @@ const updateTaskTemplate = () => {
             templateId: templateId, // 保留模板ID
           };
           localStorage.setItem(key, JSON.stringify(updatedAccountSettings));
+          // 同步营地挑战预设（每账号独立保存）
+          if (newSettings.campChallenge) {
+            saveCampChallengeSettings(newSettings.campChallenge, key.replace('daily-settings:', ''));
+          }
           updatedAccounts++;
         }
       } catch (error) {
@@ -16340,6 +17046,7 @@ const resetTemplateForm = () => {
   purchaseDiscounts: {},
   purchaseCnt: 15,
     blackMarketStandalonePurchase: false, // 黑市单独购买，默认不启用
+    campChallenge: null, // 营地挑战预设（创建模板时由 openNewTemplateModal 填入应用默认）
   });
 };
 
@@ -16579,6 +17286,8 @@ const importAccountReferences = async ({ file }) => {
 const openNewTemplateModal = () => {
   // 重置表单，准备创建新模板
   resetTemplateForm();
+  // 新模板默认携带应用默认的营地挑战预设（出战阵容=盐场蟠桃预设），保存/应用模板时随模板同步给账号
+  currentTemplate.campChallenge = JSON.parse(JSON.stringify(DEFAULT_CAMP_CHALLENGE_SETTINGS));
   showTaskTemplateModal.value = true;
 };
 
@@ -17993,6 +18702,9 @@ const getGroupTokenList = (groupId) => {
 // 注: pickArenaTargetId, FISH_TARGET, ARENA_TARGET, getTodayStartSec, isTodayAvailable, calculateMonthProgress 已从 @/utils/batch 导入
 
 const addLog = (log) => {
+  // ✅ 记录全局日志活动时间：任务执行必然持续产生日志，
+  // 长时间「进度无推进 + 无任何日志」即可判定定时任务异步链已断裂（用于互斥状态卡死自愈）
+  _lastLogActivityAt = Date.now();
   // 添加日志数据到数组
   logs.value.push(log);
 
@@ -18552,7 +19264,7 @@ const tasksCar = wrapTaskFunctions(createTasksCar(createTaskDeps()));
 const { batchSmartSendCar, batchClaimCars, batchCarResearchUpgrade } = tasksCar;
 
 const tasksSaltField = wrapTaskFunctions(createTasksSaltField(createTaskDeps()));
-const { batchSaltFieldDig } = tasksSaltField;
+const { batchSaltFieldDig, batchSaltFieldLineup } = tasksSaltField;
 
 const tasksClub = wrapTaskFunctions(createTasksClub(createTaskDeps()));
 const { batchCampChallenge } = tasksClub;
@@ -19144,6 +19856,7 @@ const taskFunctionMap = {
   batchTopUpArena,
   // tasksSaltField 函数
   batchSaltFieldDig,
+  batchSaltFieldLineup,
 };
 
 // ====== 采购清单配置 ======
@@ -20326,8 +21039,35 @@ const startSimplifiedDaily = async () => {
 const startBatch = async () => {
   if (selectedTokens.value.length === 0) return;
 
+  // ✅ 本次调用是否来自定时任务执行器本身：定时任务执行到「日常任务」子项时是直接调用本函数，
+  // 此时占用者就是「自己」，绝不能走下面的抢占释放——否则会把自己的进度记录标成
+  // 「已中断（手动批量优先）」、清掉占用状态，并使 _isFromScheduledTask 变成 false
+  // 从而再多 push 一条「日常任务」记录（表现：点一次「执行一次」出现 2 条完成情况、先中断一条）
+  const _isFromScheduledTask = _inScheduledSubtaskCall;
+
+  // ✅ 手动操作优先：只要手动点了「开始日常批量」（且不是定时任务自己调用进来的），就直接释放
+  // 定时任务的占用状态后继续启动，释放过程完全静默（不弹提示、不写页面日志，只留 console），
+  // 不再出现「定时任务「日常任务补（账号执行中53个，0秒无进度）」正在执行，已让它让出执行权」
+  // 这类与实际不符的噪音提示。
+  if (isScheduledTaskRunning.value && !_isFromScheduledTask) {
+    if (isScheduledTaskReallyRunning()) {
+      forceReleaseScheduledLock(
+        '开始日常批量前自动释放定时任务占用',
+        '已中断（手动批量优先）',
+        true,
+        true,
+      );
+      // 给旧任务实例一个观测到停止信号的窗口，尽量不同批账号并发操作
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    } else {
+      // ✅ 只是残留标记：静默清理，不按「抢占」处理（不会给已结束的记录打「已中断」）
+      clearScheduledLockResidue('开始日常批量前清理残留占用标记');
+    }
+  }
+
   // ✅ 记录日常任务开始时间
   const batchStartTime = Date.now();
+  const _myBatchRunSeq = ++_batchRunSeq; // 本次批次的唯一序号（抢占场景下用于识别旧批次）
 
   isRunning.value = true;
   shouldStop.value = false;
@@ -20345,7 +21085,8 @@ const startBatch = async () => {
 
   // ✅ 新增：为手动日常任务创建任务完成情况记录
   // 定时任务调用时跳过：executeScheduledTask 已在外层创建了记录，避免重复
-  const _isFromScheduledTask = isScheduledTaskRunning.value;
+  // ⚠️ _isFromScheduledTask 必须在函数开头取（见上），不能在这里重新读 isScheduledTaskRunning：
+  // 抢占释放后它已被清成 false，会让定时任务路径又记一条重复记录
   const availableTokens = [...selectedTokens.value];
 
   // ✅ 单账号智能加速
@@ -20381,7 +21122,8 @@ const startBatch = async () => {
     isManual: true,
   }) - 1;
 
-  // 定时更新进度
+  // 定时更新进度（1 秒一次；数值没变化时跳过写入，减少整页重渲染）
+  let _lastBatchProgressSignature = '';
   const _batchProgressTimer = setInterval(() => {
     let successCount = 0, failCount = 0, runningCount = 0;
     const failedAccounts = [];
@@ -20400,6 +21142,11 @@ const startBatch = async () => {
     });
     const record = taskExecutionRecords.value[_batchTaskRecordIndex];
     if (record) {
+      // 数值没有变化时跳过响应式写入，避免每次轮询都触发整页重渲染
+      const signature = `${successCount}|${failCount}|${runningCount}|${failedAccounts.map(a => `${a.name}:${a.error}`).join(',')}`;
+      if (signature === _lastBatchProgressSignature) return;
+      _lastBatchProgressSignature = signature;
+
       record.successCount = successCount;
       record.failCount = failCount;
       record.runningCount = runningCount;
@@ -20407,7 +21154,7 @@ const startBatch = async () => {
       const completed = successCount + failCount;
       record.progressPercent = record.totalAccounts > 0 ? Math.round((completed / record.totalAccounts) * 100) : 0;
     }
-  }, 500);
+  }, 1000);
 
   // 400340重试队列：收集第一批执行中遇到400340错误的账号
   const retry400340Tokens = [];
@@ -20954,7 +21701,8 @@ const startBatch = async () => {
       else if (successCount > 0) record.status = 'partial';
       else record.status = 'fail';
     }
-    saveTaskExecutionRecordsToStorage();
+    // 立即写入，避免紧接着的自动刷新导致记录丢失
+    saveTaskExecutionRecordsToStorage(true);
   }
 
   // ✅ 显示日常任务总用时
@@ -20967,6 +21715,18 @@ const startBatch = async () => {
     message: `=== 日常任务执行完成，总用时: ${batchElapsedStr} ===`,
     type: "success",
   });
+
+  // ✅ 抢占保护：本次批次若已被新的手动「开始日常批量」接管，
+  // 只结束自己的记录，绝不清理共享状态（否则会把新批次的 isRunning 清掉，
+  // 造成界面显示未运行、可重复启动、刷新保护失效）
+  if (_myBatchRunSeq !== _batchRunSeq) {
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: `ℹ️ 本批次（${batchElapsedStr}）已被新的日常批量接管，跳过结束状态清理`,
+      type: "info",
+    });
+    return;
+  }
 
   isRunning.value = false;
   currentRunningTokenId.value = null;
@@ -22914,13 +23674,14 @@ html[data-theme="dark"] .st-section-toggle {
 @media (max-width: 992px) {
   .batch-daily-tasks {
     height: auto;
-    overflow: visible;
+    overflow-y: auto;
+    overflow-x: hidden;
   }
 
   .main-layout {
     flex-direction: column;
     height: auto;
-    overflow: visible;
+    overflow-x: hidden;
   }
 
   .left-column {
@@ -24586,6 +25347,26 @@ html[data-theme="dark"] .st-section-toggle {
   .account-selector-stats {
     text-align: left !important;
     font-size: 12px !important;
+  }
+}
+
+/* ====== 营地挑战预设弹窗：手机端自适应 ====== */
+.camp-challenge-modal {
+  display: flex;
+  flex-direction: column;
+  max-height: 92vh;
+}
+.camp-challenge-modal .n-card__content {
+  overflow-y: auto;
+}
+@media (max-width: 600px) {
+  /* 极窄屏：内容与底部按钮区避免被顶出屏幕 */
+  .camp-challenge-modal .n-card__footer > div {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .camp-challenge-modal .n-card__footer .n-button {
+    flex: 1 1 auto;
   }
 }
 </style>

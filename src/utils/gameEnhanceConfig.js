@@ -12,6 +12,20 @@ export const SCRIPTS_KEY = '__game_scripts__';
 export const PANEL_ENHANCER_FILE = 'enhance-scripts/panel_enhancer.js';
 export const PANEL_ENHANCER_DEPS = ['heroLevelUp', 'opponentWash', 'petMerge', 'gameEnhancePanel'];
 
+// ── 本地资源（asar DDS 贴图优先加载）──
+export const LOCAL_RES_FILE = 'enhance-scripts/local_res_dds.js';
+export const LOCAL_RES_CONFIG_KEY = '__local_res_config__';
+
+/** 本地资源是否真正生效（开关开启 + DDS 模式 + 已选择资源包；否则贴图统一走 CDN 缓存，无需注入脚本） */
+export function isLocalResEnabled() {
+  try {
+    const cfg = JSON.parse(localStorage.getItem(LOCAL_RES_CONFIG_KEY) || '{}');
+    return !!cfg.enabled && cfg.mode === 'dds' && !!cfg.file;
+  } catch (e) {
+    return false;
+  }
+}
+
 // ── 默认启用（十殿加速默认关闭，需要时手动开启）──
 export const DEFAULT_ENABLED = new Set(['skipPopup', 'skipAd', 'perfOpt', 'battleFlyYi', 'autoReconnect']);
 
@@ -112,6 +126,13 @@ export async function buildAndCacheEnhanceCodes(enhancementState, userScripts = 
     if (code) codes.push({ name: '面板增强器', code });
   }
 
+  // 本地资源优先加载（asar DDS 贴图）——独立窗口自注入时，脚本会回退读登录页
+  // 预热到 IndexedDB 的贴图缓存（见 local_res_dds.js）
+  if (isLocalResEnabled()) {
+    const code = await loadScriptFile(LOCAL_RES_FILE);
+    if (code) codes.push({ name: '本地资源', code });
+  }
+
   for (const enh of ENHANCEMENTS) {
     if (!enhancementState[enh.key]) continue;
     if (enh.file) {
@@ -146,7 +167,9 @@ export async function ensureEnhanceCodesCached() {
       if (Array.isArray(parsed) && parsed.length > 0) {
         // 旧缓存中若含已合并的「断线重连」代码，则重建为合并后的缓存
         const hasLegacy = parsed.some(c => c && c.name === '断线重连');
-        if (!hasLegacy) return; // 已有缓存且无过期条目
+        // 本地资源开关与缓存中的「本地资源」条目需一致，否则重建
+        const hasLocalRes = parsed.some(c => c && c.name === '本地资源');
+        if (!hasLegacy && hasLocalRes === isLocalResEnabled()) return; // 已有缓存且无过期条目
       }
     }
   } catch(e) {}

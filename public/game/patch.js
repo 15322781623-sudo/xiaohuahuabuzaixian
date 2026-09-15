@@ -1,4 +1,4 @@
-﻿// patch.js - 肝王之王 v11.12
+// patch.js - 肝王之王 v11.12
 // ★ v11.12: 完整 Tampermonkey GM API 兼容层
 //   GM_xmlhttpRequest (fetch实现 + 过滤Accept-Encoding + responseHeaders字符串)
 //   GM_getValue/GM_setValue/GM_deleteValue/GM_listValues (localStorage)
@@ -1285,6 +1285,52 @@
         setTimeout(function() { forceCanvasResize('orientationChange+300'); }, 300);
         setTimeout(function() { forceCanvasResize('orientationChange+800'); }, 800);
     });
+
+    // 阶段7: 生命周期看门狗 — hide 后自动补 show
+    //   游戏主状态机收到 hide 会停在后台态（失败日志只有「进入后台」、从无「进入前台」），
+    //   bundle/贴图加载随即挂起 →「资源加载不出来、要刷新好几次」。
+    //   hide 并不只来自 wx.onHide（游戏不监听任何原生事件，wx mock 的 onHide 也是空实现），
+    //   因此直接在信号层兜底：无论谁派发 GameHide，都在短暂延迟后补发 GameShow 让加载流程恢复。
+    (function () {
+        var _lifeDone = false;
+        var _lifeTried = 0;
+        function _tryInstallLifeWatch() {
+            if (_lifeDone) return;
+            var GS = null;
+            var _names = ['GlobalSignal', 'GlobalSignals', 'SignalManager', 'GlobalSignalManager'];
+            for (var i = 0; i < _names.length; i++) {
+                try {
+                    var m = window.__require && window.__require(_names[i]);
+                    if (m && m.GameHide && m.GameShow) { GS = m; break; }
+                } catch (e) {}
+            }
+            if (!GS) { try { GS = window.GlobalSignal; } catch (e) {} }
+            if (!GS || !GS.GameHide || !GS.GameShow) {
+                _lifeTried++;
+                // 拿不到时必须留痕：否则无法区分「补丁没生效」和「游戏本来就没派发 hide」
+                if (_lifeTried === 20 || _lifeTried % 40 === 0) {
+                    console.warn('[Patch ' + PATCH_VERSION + '] 生命周期看门狗仍未拿到 GlobalSignal（已尝试 ' + _lifeTried + ' 次）');
+                }
+                return;
+            }
+            try {
+                GS.GameHide.add(function () {
+                    setTimeout(function () {
+                        try { GS.GameShow.dispatch(0); } catch (e) {}
+                    }, 800);
+                }, null);
+                _lifeDone = true;
+                console.log('[Patch ' + PATCH_VERSION + '] 生命周期看门狗已注入: GameHide 后将自动补发 GameShow');
+            } catch (e) {}
+        }
+        var _lifeTimer = setInterval(function () {
+            _tryInstallLifeWatch();
+            if (_lifeDone) clearInterval(_lifeTimer);
+        }, 1500);
+        // 上限放宽到 10 分钟：慢机器上 __require 可能很久才就绪，
+        // 过早退出会让看门狗形同虚设（表现为「补丁打了但没效果」）
+        setTimeout(function () { clearInterval(_lifeTimer); }, 600000);
+    })();
 
     // ══════════════════════════════════════════
     //  ★ v1.0: 脚本执行队列（引擎初始化前由boot.js批量执行）

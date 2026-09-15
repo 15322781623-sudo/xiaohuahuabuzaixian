@@ -258,7 +258,7 @@
             @drop="handleDrop(index, $event)"
           >
             <template #title>
-              <a-space align="center" class="token-name">
+              <div class="account-title-row">
                 <n-checkbox
                   :checked="selectedTokenIds.has(token.id)"
                   @click.stop
@@ -271,7 +271,7 @@
                   size="small"
                   :src="token.avatar"
                 ></n-avatar>
-                {{ token.name }}
+                <span class="account-name" :title="token.name">{{ token.name }}</span>
                 <a-tag
                   v-if="token.server"
                   :color="getServerTagColor(token.id)"
@@ -295,7 +295,7 @@
                 <!-- <a-tag color="green">
                   {{ getConnectionStatusText(token.id) }}
                 </a-tag> -->
-              </a-space>
+              </div>
             </template>
             <template #extra>
               <n-dropdown
@@ -2262,6 +2262,36 @@ onMounted(async () => {
 
   &.connected {
     border-left: 4px solid var(--success-color);
+  }
+}
+
+.account-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  min-width: 0;
+
+  .account-name {
+    flex: 0 1 auto;
+    min-width: 0;
+    font-size: var(--font-size-md);
+    font-weight: var(--font-weight-semibold);
+    color: var(--text-primary);
+    line-height: 1.35;
+    word-break: break-word;
+  }
+}
+
+.token-card {
+  :deep(.arco-card-header) {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+
+  :deep(.arco-card-header-title) {
+    flex: 1 1 auto;
+    min-width: 0;
   }
 }
 

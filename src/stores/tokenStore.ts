@@ -335,6 +335,11 @@ export const useTokenStore = defineStore("tokens", () => {
     // 同时删除IndexedDB中的数据
     await deleteArrayBuffer(tokenId);
 
+    // 清理该账号的游戏窗口登录备份（game.html 刷新重登恢复用）
+    try {
+      localStorage.removeItem(`__game_login_backup_${tokenId}__`);
+    } catch { /* ignore */ }
+
     return true;
   };
 

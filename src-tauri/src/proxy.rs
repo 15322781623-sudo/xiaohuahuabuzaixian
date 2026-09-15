@@ -17,13 +17,19 @@ pub const PROXY_PORT: u16 = 19863;
 // ══════════════════════════════════════════
 //  wx_mini_1 请求头常量
 // ══════════════════════════════════════════
-const WX_UA: &str = concat!(
+/// 微信 PC 小程序 UA。
+///
+/// ★ 必须与以下位置保持完全一致（同一台"设备"身份，版本不一致反而更容易被风控命中）：
+///   - src-tauri/tauri.conf.json → app.windows[0].userAgent
+///   - android/.../WxHeaders.java → WX_UA
+///   - src/utils/wxUserAgent.ts   → WX_MINI_1_UA
+pub const WX_UA: &str = concat!(
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) ",
-    "Chrome/139.0.0.0 Safari/537.36 ",
-    "MicroMessenger/7.0.22.2380(0x67022150) NetType/WIFI ",
+    "Chrome/132.0.0.0 Safari/537.36 ",
+    "MicroMessenger/7.0.20.1781(0x6700143B) NetType/WIFI ",
     "MiniProgramEnv/Windows ",
-    "WindowsWechat/WMPF WindowsWechat(0x6800002B) ",
-    "UnifiedPCWindowsWechat(0xf2541937) XWEB/21093",
+    "WindowsWechat/WMPF WindowsWechat(0x63090a13) ",
+    "UnifiedPCWindowsWechat(0xf2541937) XWEB/19823",
 );
 const WX_ORIGIN: &str = "https://servicewechat.com";
 const WX_REFERER: &str = "https://servicewechat.com/wx0840558555a454ed/331/page-frame.html";
@@ -31,13 +37,17 @@ const WX_REFERER: &str = "https://servicewechat.com/wx0840558555a454ed/331/page-
 // ══════════════════════════════════════════
 //  启动代理服务器（后台线程）
 // ══════════════════════════════════════════
-pub fn start_proxy_server() {
+/// 启动代理服务器（后台线程）
+///
+/// 返回是否绑定成功。调用方据此决定是否注入 XHR/fetch/WS Hook ——
+/// 端口被占用时若仍注入，请求会被发到一个未知进程，且 WS 会直接断连。
+pub fn start_proxy_server() -> bool {
     let addr = format!("127.0.0.1:{}", PROXY_PORT);
     let listener = match TcpListener::bind(&addr) {
         Ok(l) => l,
         Err(e) => {
             log::error!("[wx_proxy] 绑定 {} 失败: {}", addr, e);
-            return;
+            return false;
         }
     };
     log::info!("[wx_proxy] 代理已启动 → http://{}", addr);
@@ -53,6 +63,7 @@ pub fn start_proxy_server() {
             }
         }
     });
+    true
 }
 
 // ══════════════════════════════════════════
@@ -183,18 +194,32 @@ Connection: close\r\n\r\n"
     match req.send_bytes(body) {
         Ok(resp) => {
             let status = resp.status();
-            let resp_text = resp.into_string().unwrap_or_default();
+            // ★ 二进制安全：绝不能用 into_string()。
+            //   游戏接口返回 BON/protobuf 二进制，CDN 贴图是 png/webp 二进制，
+            //   into_string() 会做 lossy UTF-8 转换，非法字节被替换且长度变化
+            //   → 贴图损坏，且前端会把坏数据写进 IndexedDB 永久毒化缓存。
+            let content_type = resp
+                .header("content-type")
+                .unwrap_or("application/octet-stream")
+                .to_string();
+
+            let mut buf: Vec<u8> = Vec::new();
+            if resp.into_reader().read_to_end(&mut buf).is_err() {
+                buf.clear();
+            }
+
             let answer = format!(
                 "HTTP/1.1 {} OK\r\n\
 Access-Control-Allow-Origin: *\r\n\
 Content-Length: {}\r\n\
-Content-Type: application/octet-stream\r\n\
-Connection: close\r\n\r\n{}",
+Content-Type: {}\r\n\
+Connection: close\r\n\r\n",
                 status,
-                resp_text.len(),
-                resp_text
+                buf.len(),
+                content_type
             );
             let _ = stream.write_all(answer.as_bytes());
+            let _ = stream.write_all(&buf);
         }
         Err(e) => {
             log::error!("[wx_proxy] HTTP 失败: {} → {}", target_url, e);
@@ -240,20 +265,20 @@ fn proxy_ws(stream: impl Read + Write + Send + 'static, head_text: &str) {
     let mut req_builder = http::Request::builder()
         .uri(target_url.as_str())
         .header("User-Agent", WX_UA)
-        .header("Origin", WX_ORIGIN)
         .header("xweb_xhr", "1");
 
-    if let Some(host) = extract_host(&target_url) {
-        if host.contains("service-battle.hortorgames.com") {
-            let origin = if target_url.starts_with("wss://") {
-                format!("https://{}", host)
-            } else {
-                format!("http://{}", host)
-            };
-            req_builder = req_builder
-                .header("Origin", origin.as_str())
-                .header("Referer", format!("{}/", origin).as_str());
-        }
+    // Origin / Referer 按域名分发（原先只有 service-battle 会带 Referer，其余域名缺 Referer）
+    let (origin_opt, referer_opt) = ws_origin_referer(&target_url);
+    if let Some(o) = &origin_opt {
+        req_builder = req_builder.header("Origin", o.as_str());
+    }
+    if let Some(r) = &referer_opt {
+        req_builder = req_builder.header("Referer", r.as_str());
+    }
+
+    // 透传子协议：游戏若用 new WebSocket(url, protocols)，缺失会导致后端握手失败
+    if let Some(proto) = extract_ws_protocol(head_text) {
+        req_builder = req_builder.header("Sec-WebSocket-Protocol", proto.as_str());
     }
 
     let client_req = match req_builder.body(()) {
@@ -423,6 +448,41 @@ fn extract_ws_target(head: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// 从前端握手头中提取 Sec-WebSocket-Protocol，透传给游戏服务器
+fn extract_ws_protocol(head: &str) -> Option<String> {
+    for line in head.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            break; // 头结束
+        }
+        if let Some((k, v)) = trimmed.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("sec-websocket-protocol") {
+                let v = v.trim();
+                if !v.is_empty() {
+                    return Some(v.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// WS 握手的 Origin / Referer 分发（与 HTTP 侧 set_origin_referer 保持一致）
+fn ws_origin_referer(url: &str) -> (Option<String>, Option<String>) {
+    if let Some(host) = extract_host(url) {
+        if host.contains("service-battle.hortorgames.com") {
+            let prefix = if url.starts_with("wss://") {
+                "https://"
+            } else {
+                "http://"
+            };
+            let origin = format!("{}{}", prefix, host);
+            return (Some(origin.clone()), Some(format!("{}/", origin)));
+        }
+    }
+    (Some(WX_ORIGIN.to_string()), Some(WX_REFERER.to_string()))
 }
 
 fn percent_decode(s: &str) -> Option<String> {

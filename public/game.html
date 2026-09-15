@@ -14,6 +14,39 @@
   <link rel="icon" href="game/favicon.8de18.ico" />
 </head>
 <body>
+  <!-- ===== -0.75. unload → pagehide 兼容层 ===== -->
+  <!-- Chrome 117+ 起 unload 事件受 Permissions Policy 限制，游戏侧/宿主注入脚本若注册
+       unload 监听会报 [Violation] Permissions policy violation: unload is not allowed。
+       此处统一降级为 pagehide（语义等价，且更利于 bfcache）。 -->
+  <script>
+  (function () {
+    try {
+      var proto = window.EventTarget && EventTarget.prototype;
+      if (!proto) return;
+      var nativeAdd = proto.addEventListener;
+      if (!nativeAdd || nativeAdd.__unloadShim) return;
+      var patchedAdd = function (type, listener, options) {
+        if (type === 'unload') type = 'pagehide';
+        return nativeAdd.call(this, type, listener, options);
+      };
+      patchedAdd.__unloadShim = true;
+      proto.addEventListener = patchedAdd;
+
+      // 覆盖 window.onunload = fn 这类属性赋值写法
+      var winProto = window.Window && Window.prototype;
+      if (!winProto) return;
+      var desc = Object.getOwnPropertyDescriptor(winProto, 'onunload');
+      if (!desc || !desc.configurable) return;
+      Object.defineProperty(winProto, 'onunload', {
+        configurable: true,
+        enumerable: desc.enumerable,
+        get: function () { return this.onpagehide || null; },
+        set: function (fn) { this.onpagehide = fn; }
+      });
+    } catch (e) {}
+  })();
+  </script>
+
   <!-- ===== -0.5. 静默已知无害日志（游戏CDN脚本噪音） ===== -->
   <script>
   (function() {
@@ -79,11 +112,14 @@
     var TAG = '[GameLogin]';
     var loginData = null;
     var LOGIN_KEY = '__game_login_data__';
+    // ★ 持久备份: 登录数据被消费后仍保留副本，供窗口刷新/重登(location.reload)时恢复
+    //   独立窗口刷新会重新执行本脚本，而一次性登录数据已被删除，会导致卡在加载页
+    var BACKUP_PREFIX = '__game_login_backup_';
+    var tokenId = '';
+    try { tokenId = new URLSearchParams(window.location.search).get('token') || ''; } catch(e) {}
 
     // ★ 0. 优先从 URL 参数读取 tokenId (批量登录模式)
     try {
-      var urlParams = new URLSearchParams(window.location.search);
-      var tokenId = urlParams.get('token');
       if (tokenId) {
         var tokenKey = '__game_login_' + tokenId + '__';
         var raw0 = localStorage.getItem(tokenKey);
@@ -145,9 +181,28 @@
       } catch(e) {}
     }
 
+    // ★ 回退4: 从持久备份恢复 (窗口刷新/重登场景，一次性登录数据已被消费)
+    if (!loginData && tokenId) {
+      try {
+        var rawBak = localStorage.getItem(BACKUP_PREFIX + tokenId);
+        if (rawBak) {
+          loginData = JSON.parse(rawBak);
+          console.log(TAG, '✅ 从持久备份恢复登录数据成功 (窗口刷新/重登)');
+        }
+      } catch(e) { console.warn(TAG, '备份读取失败:', e.message); }
+    }
+
     if (!loginData) {
       document.body.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100vh;color:#fff;font-size:18px;background:#333;">登录数据不存在，请从助手页面跳转进入游戏</div>';
       return;
+    }
+
+    // ★ 写入持久备份: 供该窗口后续刷新/重登时恢复登录态
+    if (tokenId) {
+      try {
+        localStorage.setItem(BACKUP_PREFIX + tokenId, JSON.stringify(loginData));
+        console.log(TAG, '💾 登录数据已备份 (tokenId=' + tokenId + ')');
+      } catch(e) { console.warn(TAG, '备份写入失败:', e.message); }
     }
 
     // ★ 设置全局登录数据 (供 1.js hook 读取)
@@ -336,26 +391,52 @@
     // ★ 自注入: 独立窗口打开时自动从 localStorage 读取增强代码并执行
     if (window.parent === window) {
       (function() {
+        // 回传执行结果: localStorage 供助手页面读取 + 窗口标题肉眼可见(独立窗口无开发者工具)
+        var writeReport = function(payload) {
+          try {
+            var m = /[?&]token=([^&]+)/.exec(location.search);
+            payload.ts = Date.now();
+            payload.token = m ? decodeURIComponent(m[1]) : '';
+            localStorage.setItem('__game_enhance_report__', JSON.stringify(payload));
+          } catch(e2) { /* ignore */ }
+        };
         try {
           var cached = localStorage.getItem('__game_enhance_codes__');
-          if (!cached) return;
+          if (!cached) {
+            console.warn('[自注入] 未找到增强代码缓存');
+            writeReport({ items: [], reason: '未找到增强代码缓存(localStorage 不可见)' });
+            return;
+          }
           var codes = JSON.parse(cached);
-          if (!Array.isArray(codes) || codes.length === 0) return;
+          if (!Array.isArray(codes) || codes.length === 0) {
+            writeReport({ items: [], reason: '增强代码缓存为空' });
+            return;
+          }
           console.log('[自注入] 发现 ' + codes.length + ' 项增强代码，等待游戏初始化...');
           setTimeout(function() {
+            var items = [];
             codes.forEach(function(item) {
               try {
                 var fn = new Function(item.code);
                 fn.call(window);
+                items.push({ name: item.name, ok: true });
                 console.log('[自注入] 已执行:', item.name);
               } catch(err) {
+                items.push({ name: item.name, ok: false, err: err.message });
                 console.error('[自注入] 执行失败:', item.name, err.message);
               }
             });
             console.log('[自注入] 完成，共注入 ' + codes.length + ' 项功能');
+            writeReport({ items: items });
+            try {
+              var okCount = 0;
+              for (var i = 0; i < items.length; i++) if (items[i].ok) okCount++;
+              document.title = '[增强 ' + okCount + '/' + items.length + '] ' + document.title;
+            } catch(e3) { /* ignore */ }
           }, 1500);
         } catch(e) {
           console.warn('[自注入] 读取失败:', e.message);
+          writeReport({ items: [], reason: '读取失败: ' + e.message });
         }
       })();
     }
@@ -516,6 +597,22 @@
     var isWeChatMini = isPanTaoOrWeChatMini();
     console.log('[SDK Mock]', '微信小程序环境:', isWeChatMini, '(平台: platformExt=' + (window.__saveInfoData && window.__saveInfoData.platformExt) + ', platform=' + (window.__saveInfoData && window.__saveInfoData.platform) + ')');
     
+    // ★ 微信小游戏生命周期：只补发 show，绝不主动触发 hide
+    //   游戏主状态机一旦收到 hide 就停在后台态（日志里只有「进入后台」、从无「进入前台」），
+    //   bundle/贴图加载随即挂起 → 表现为「资源加载不出来、要刷新好几次」。
+    //   挂机窗口在后台也必须继续跑，所以这里只做恢复、不制造后台态：
+    //   onHide 仅登记回调且永不触发，窗口重新可见/获焦时才补发 show。
+    var _wxShowCbs = [];
+    function _wxFireShow() {
+      for (var i = 0; i < _wxShowCbs.length; i++) {
+        try { _wxShowCbs[i]({ scene: '1001', query: {}, shareTicket: '' }); } catch (e) {}
+      }
+    }
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden) _wxFireShow();
+    });
+    window.addEventListener('focus', function () { _wxFireShow(); });
+
     window.wx = window.wx || {
       getSystemInfo: function() { 
         if (isWeChatMini) {
@@ -541,7 +638,13 @@
         }
       },
       getStorageInfo: function() { return { keys: [] }; },
-      onShow: function(cb) { if (cb) setTimeout(function() { cb({ scene: '1001', query: {} }); }, 50); },
+      onShow: function(cb) {
+        if (!cb) return;
+        _wxShowCbs.push(cb);
+        // 注册时窗口可见 → 立即补发一次（兼容依赖启动回调的模块）
+        if (!document.hidden) setTimeout(function() { cb({ scene: '1001', query: {} }); }, 50);
+      },
+      // 挂机窗口在后台也要继续加载资源，故永不触发 hide（仅登记以兼容调用方）
       onHide: function() {},
       login: function(opts) { if (opts && opts.success) setTimeout(function() { opts.success({ code: 'wx_mock_' + Date.now() }); }, 100); },
       request: function(opts) { if (opts && opts.success) setTimeout(function() { opts.success({ data: '{}' }); }, 50); },
@@ -605,6 +708,18 @@
     window.alert = function(msg) { console.log('[Game] alert:', String(msg||'').substring(0,100)); };
     window.confirm = function() { return true; };
     window.prompt = function(msg, def) { return def !== undefined ? String(def) : ''; };
+    // ★ 无论 window.wx 由谁先定义（其它注入脚本/打包版本），都接管其生命周期回调：
+    //   只要 onShow 还是「注册后一次性假回调」，hide 之后就永远等不到 show
+    try {
+      if (window.wx) {
+        window.wx.onShow = function (cb) {
+          if (!cb) return;
+          _wxShowCbs.push(cb);
+          if (!document.hidden) setTimeout(function () { cb({ scene: '1001', query: {} }); }, 50);
+        };
+        window.wx.onHide = function () {}; // 永不触发后台态
+      }
+    } catch (e) {}
     console.log('[GameLogin] SDK Mock 初始化完成');
   })();
   </script>

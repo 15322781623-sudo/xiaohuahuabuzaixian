@@ -1,4 +1,4 @@
-use tauri::Manager;
+use tauri::{Manager, WebviewWindowBuilder};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::process::Child;
@@ -10,6 +10,189 @@ static YYB_CHILD: Mutex<Option<Child>> = Mutex::new(None);
 
 // 全局状态: 是否正在阻止休眠
 static PREVENTING_SLEEP: AtomicBool = AtomicBool::new(false);
+
+// 本地代理是否就绪（端口绑定成功）。未就绪时不注入 XHR/fetch/WS Hook，
+// 否则请求会被改写到一个未知进程，游戏将完全连不上。
+static PROXY_READY: AtomicBool = AtomicBool::new(false);
+
+// 游戏窗口 UA：必须与 tauri.conf.json → app.windows[0].userAgent 同值，
+// 且与 proxy.rs 的 WX_UA 同值（同一台"设备"身份）。
+const GAME_WINDOW_UA: &str = proxy::WX_UA;
+
+/// XHR / fetch / WebSocket → 本地代理 的注入脚本模板（`{port}` 在运行时替换）
+///
+/// 为什么必须走代理：User-Agent / Origin / Referer 属于浏览器 forbidden header，
+/// JS 侧 setRequestHeader 会被静默忽略，只能在本地代理侧补齐后转发。
+const WX_PROXY_SCRIPT_TEMPLATE: &str = r#"(function () {
+  'use strict';
+  if (window.__WX_PROXY_INJECTED__) return;
+  window.__WX_PROXY_INJECTED__ = true;
+
+  var PROXY_HTTP = 'http://127.0.0.1:{port}/proxy';
+  var PROXY_WS = 'ws://127.0.0.1:{port}/ws';
+
+  // 静态资源不代理：
+  // 1) CDN 贴图由游戏侧自己缓存（main.2a00e.js 的 cdnImgCache，存 IndexedDB），
+  //    走代理会绕过浏览器 HTTP 缓存，且大流量挤占单条 ureq 连接；
+  // 2) 代理统一带上的伪造 Referer 可能触发 CDN 防盗链；
+  // 3) 贴图是二进制，代理转发若不做二进制安全处理会直接损坏贴图。
+  // 资源请求不需要 Origin/Referer —— UA 已由窗口全局设置覆盖。
+  var STATIC_RE = /\.(?:png|jpe?g|webp|gif|bmp|ico|svg|mp3|ogg|wav|mp4|woff2?|ttf|otf|atlas|plist|jsc|pvr|pkm|zip|bin)(?:[?#]|$)/i;
+
+  function isGameDomain(url) {
+    if (!url) return false;
+    var s = String(url);
+    if (s.indexOf('hortorgames.com') === -1 && s.indexOf('servicewechat.com') === -1) return false;
+    if (STATIC_RE.test(s)) return false;
+    return true;
+  }
+
+  // ── Hook XMLHttpRequest ──
+  var OrigXHR = window.XMLHttpRequest;
+  function PatchedXHR() {
+    var xhr = new OrigXHR();
+    var origOpen = xhr.open;
+    xhr.open = function (method, url, async, user, password) {
+      this.__wx_url = url;
+      this.__wx_method = method;
+      this.__wx_is_game = isGameDomain(url);
+      return origOpen.call(this, method, this.__wx_is_game ? PROXY_HTTP : url, async, user, password);
+    };
+    var origSetHeader = xhr.setRequestHeader;
+    xhr.setRequestHeader = function (name, value) {
+      var lower = String(name).toLowerCase();
+      // 这些头交给 Rust 代理补齐，浏览器侧一律不设
+      if (lower === 'origin' || lower === 'referer' || lower === 'user-agent' ||
+          lower === 'xweb_xhr' || lower === 'x-requested-with') return;
+      return origSetHeader.apply(this, arguments);
+    };
+    var origSend = xhr.send;
+    xhr.send = function (body) {
+      if (this.__wx_is_game) {
+        try {
+          origSetHeader.call(this, 'X-Target-Url', this.__wx_url);
+          origSetHeader.call(this, 'X-Target-Method', String(this.__wx_method || 'GET').toUpperCase());
+        } catch (e) {}
+      }
+      return origSend.apply(this, arguments);
+    };
+    return xhr;
+  }
+  PatchedXHR.prototype = OrigXHR.prototype;
+  ['UNSENT','OPENED','HEADERS_RECEIVED','LOADING','DONE'].forEach(function (k) {
+    try { PatchedXHR[k] = OrigXHR[k]; } catch (e) {}
+  });
+  window.XMLHttpRequest = PatchedXHR;
+
+  // ── Hook fetch ──
+  var origFetch = window.fetch;
+  window.fetch = function (input, init) {
+    var url = typeof input === 'string' ? input : (input && input.url);
+    if (isGameDomain(url)) {
+      init = init || {};
+      var method = init.method || (input && input.method) || 'GET';
+      var h;
+      try {
+        h = new Headers(init.headers || (input && input.headers) || undefined);
+      } catch (e) {
+        h = new Headers();
+      }
+      h.set('X-Target-Url', String(url));
+      h.set('X-Target-Method', String(method).toUpperCase());
+      h.delete('Origin');
+      h.delete('Referer');
+      h.delete('User-Agent');
+      init.headers = h;
+      init.method = method;
+      input = PROXY_HTTP;
+    }
+    return origFetch.call(window, input, init);
+  };
+
+  // ── Hook WebSocket（握手 Origin/UA 由 Rust 代理补齐）──
+  var OrigWS = window.WebSocket;
+  function PatchedWS(url, protocols) {
+    if (isGameDomain(url)) {
+      var target = PROXY_WS + '?target=' + encodeURIComponent(String(url));
+      return protocols === undefined ? new OrigWS(target) : new OrigWS(target, protocols);
+    }
+    return protocols === undefined ? new OrigWS(url) : new OrigWS(url, protocols);
+  }
+  PatchedWS.prototype = OrigWS.prototype;
+  ['CONNECTING','OPEN','CLOSING','CLOSED'].forEach(function (k) {
+    try { PatchedWS[k] = OrigWS[k]; } catch (e) {}
+  });
+  window.WebSocket = PatchedWS;
+
+  console.log('[wx_proxy] XHR/fetch/WS 已重定向到本地代理 :{port}');
+})();"#;
+
+/// 生成已替换端口的注入脚本
+fn proxy_inject_script() -> String {
+  WX_PROXY_SCRIPT_TEMPLATE.replace("{port}", &proxy::PROXY_PORT.to_string())
+}
+
+/// 打开游戏窗口（Rust 侧创建）
+///
+/// 为什么不让前端直接 new WebviewWindow()：
+/// 1. tauri.conf.json 的 userAgent 只作用于初始 main 窗口，新建窗口需显式指定；
+/// 2. initialization_script 只能在 Rust 侧构建窗口时设置，页面脚本执行前生效，
+///    可在游戏第一条请求发出前完成 Hook（前端 eval 注入则为时已晚）。
+#[tauri::command]
+fn open_game_window(
+  app: tauri::AppHandle,
+  label: String,
+  url: String,
+  title: String,
+  width: f64,
+  height: f64,
+) -> Result<(), String> {
+  // 已存在则聚焦，避免重复开窗口
+  if let Some(existing) = app.get_webview_window(&label) {
+    let _ = existing.set_focus();
+    return Ok(());
+  }
+
+  let parsed: tauri::Url = url
+    .parse()
+    .map_err(|_| format!("非法的窗口 URL: {}", url))?;
+
+  // ★ 指向应用自身时（tauri://localhost/... 或 http(s)://tauri.localhost/...）
+  //   改用 WebviewUrl::App。External 在部分平台（Linux webkit2gtk）会为外部窗口
+  //   单独创建 WebContext，导致 localStorage / IndexedDB 与 main 窗口不共享，
+  //   CDN 贴图缓存（xyzw-cdn-img）与统计回传（__cdn_img_report__）随之失效。
+  let is_app_origin = parsed.scheme() == "tauri"
+    || parsed.host_str().map_or(false, |h| h == "tauri.localhost");
+
+  let win_url = if is_app_origin {
+    let mut path = parsed.path().trim_start_matches('/').to_string();
+    if let Some(q) = parsed.query() {
+      path.push('?');
+      path.push_str(q);
+    }
+    tauri::WebviewUrl::App(std::path::PathBuf::from(path))
+  } else {
+    tauri::WebviewUrl::External(parsed)
+  };
+
+  let mut builder = WebviewWindowBuilder::new(&app, &label, win_url)
+    .title(title)
+    .inner_size(width, height)
+    .resizable(true)
+    .center()
+    .user_agent(GAME_WINDOW_UA);
+
+  if PROXY_READY.load(Ordering::SeqCst) {
+    builder = builder.initialization_script(&proxy_inject_script());
+  } else {
+    log::warn!("[wx_proxy] 代理未就绪，游戏窗口不注入请求头 Hook");
+  }
+
+  builder
+    .build()
+    .map_err(|e| format!("创建游戏窗口失败: {}", e))?;
+  Ok(())
+}
 
 /// 阻止系统休眠
 #[tauri::command]
@@ -280,99 +463,18 @@ pub fn run() {
         log::info!("应用宝服务自启动已关闭，跳过自动启动");
       }
 
-      // ★ wx_mini_1 方案 B: 启动 Rust 本地代理，补齐 Origin/Referer/UA
-      proxy::start_proxy_server();
+      // ★ wx_mini_1: 启动 Rust 本地代理，补齐 Origin/Referer/UA
+      //   代理未就绪（端口被占用）时不注入 Hook，避免请求被改写进未知进程
+      let proxy_ready = proxy::start_proxy_server();
+      PROXY_READY.store(proxy_ready, Ordering::SeqCst);
 
-      // ★ 注入 JS Hook：XHR/fetch/WebSocket 重定向到本地代理
-      if let Some(window) = app.get_webview_window("main") {
-        let script = format!(r#"
-(function() {{
-    'use strict';
-    if (window.__WX_PROXY_INJECTED__) return;
-    window.__WX_PROXY_INJECTED__ = true;
-
-    var PROXY_HTTP = 'http://127.0.0.1:{port}/proxy';
-    var PROXY_WS   = 'ws://127.0.0.1:{port}/ws';
-
-    function isGameDomain(url) {{
-        if (!url) return false;
-        var s = String(url);
-        return s.indexOf('hortorgames.com') !== -1 ||
-               s.indexOf('servicewechat.com') !== -1;
-    }}
-
-    // ── Hook XMLHttpRequest ──
-    var OrigXHR = window.XMLHttpRequest;
-    window.XMLHttpRequest = function() {{
-        var xhr = new OrigXHR();
-        var origOpen = xhr.open;
-        xhr.open = function(method, url, async, user, password) {{
-            this.__wx_url = url;
-            this.__wx_method = method;
-            this.__wx_is_game = isGameDomain(url);
-            if (this.__wx_is_game) url = PROXY_HTTP;
-            return origOpen.call(this, method, url, async, user, password);
-        }};
-        var origSetHeader = xhr.setRequestHeader;
-        xhr.setRequestHeader = function(name, value) {{
-            var lower = String(name).toLowerCase();
-            if (lower === 'origin' || lower === 'referer' || lower === 'user-agent' ||
-                lower === 'xweb_xhr' || lower === 'x-requested-with') return;
-            return origSetHeader.apply(this, arguments);
-        }};
-        var origSend = xhr.send;
-        xhr.send = function(body) {{
-            if (this.__wx_is_game) {{
-                try {{
-                    origSetHeader.call(this, 'X-Target-Url', this.__wx_url);
-                    origSetHeader.call(this, 'X-Target-Method', this.__wx_method);
-                }} catch(e) {{}}
-            }}
-            return origSend.apply(this, arguments);
-        }};
-        return xhr;
-    }};
-    window.XMLHttpRequest.prototype = OrigXHR.prototype;
-
-    // ── Hook fetch ──
-    var origFetch = window.fetch;
-    window.fetch = function(input, init) {{
-        var url = typeof input === 'string' ? input : (input && input.url);
-        if (isGameDomain(url)) {{
-            init = init || {{}};
-            init.headers = init.headers || {{}};
-            if (init.headers instanceof Headers) {{
-                init.headers.set('X-Target-Url', url);
-                init.headers.set('X-Target-Method', (init.method || 'GET').toUpperCase());
-                init.headers.delete('Origin');
-                init.headers.delete('Referer');
-                init.headers.delete('User-Agent');
-            }} else {{
-                init.headers['X-Target-Url'] = url;
-                init.headers['X-Target-Method'] = (init.method || 'GET').toUpperCase();
-                delete init.headers['Origin'];
-                delete init.headers['Referer'];
-                delete init.headers['User-Agent'];
-            }}
-            input = PROXY_HTTP;
-        }}
-        return origFetch.call(this, input, init);
-    }};
-
-    // ── Hook WebSocket（已禁用，WS 直连游戏服务器）──
-    // var OrigWS = window.WebSocket;
-    // window.WebSocket = function(url, protocols) {{
-    //     if (isGameDomain(url)) {{
-    //         url = PROXY_WS + '?target=' + encodeURIComponent(url);
-    //     }}
-    //     return protocols ? new OrigWS(url, protocols) : new OrigWS(url);
-    // }};
-    // window.WebSocket.prototype = OrigWS.prototype;
-
-    console.log('[wx_proxy] XHR/fetch 已重定向到本地代理 :{port}（WS 直连）');
-}})();
-"#, port = proxy::PROXY_PORT);
-        let _ = window.eval(&script);
+      if proxy_ready {
+        if let Some(window) = app.get_webview_window("main") {
+          let script = proxy_inject_script();
+          let _ = window.eval(&script);
+        }
+      } else {
+        log::error!("[wx_proxy] 代理未启动，跳过注入（游戏请求将直连，请求头不伪装）");
       }
 
       Ok(())
@@ -384,7 +486,8 @@ pub fn run() {
       stop_yyb_service_cmd,
       yyb_service_status,
       set_yyb_autostart,
-      get_yyb_autostart
+      get_yyb_autostart,
+      open_game_window
     ])
     .build(tauri::generate_context!())
     .expect("error while building tauri application");

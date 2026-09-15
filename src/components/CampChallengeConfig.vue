@@ -1,5 +1,6 @@
 <script setup>
 import { computed } from 'vue';
+import { InformationCircleOutline } from '@vicons/ionicons5';
 import { LINEUP_RULES } from '@/utils/HeroList.js';
 
 const props = defineProps({
@@ -13,9 +14,14 @@ const form = computed({
 });
 const set = (key, val) => emit('update:modelValue', { ...props.modelValue, [key]: val });
 
+// 挑战奖励优先走「分阶段保底」固定流程：先硬打高分真人（畏首畏尾不参与），
+// 累计真人失败达上限（无通行证10次→4、有通行证15次→9）后改挑最弱守军最多3次，最后空投补足。
+// 因此畏首畏尾/强度阈值/行为管理/屡战屡败在 rewardFirst 下不再生效，UI 置灰提示。
+const isRewardFirst = computed(() => form.strategy === 'rewardFirst');
+
 const strategyOptions = [
   { label: '清空区域优先', value: 'clearArea' },
-  { label: '挑战奖励优先', value: 'rewardFirst' },
+  { label: '挑战奖励优先（硬打·分阶段保底）', value: 'rewardFirst' },
   { label: '仅空投（挑战虚拟对手）', value: 'airdropOnly' },
 ];
 const targetFilterOptions = [
@@ -33,6 +39,29 @@ const behaviorOptions = [
   { label: '无失败余地时转空投', value: 'airdrop' },
   { label: '无失败余地时暂停', value: 'pause' },
   { label: '挑战次数直接用完', value: 'useAll' },
+];
+// 行为管理说明：随「策略 + 畏首畏尾 + 当前行为」联动展示
+const behaviorHint = computed(() => {
+  const { strategy, behavior, cowardEnabled } = form.value;
+  if (strategy === 'rewardFirst') return '挑战奖励优先固定：最后剩余次数空投补足';
+  if (strategy === 'airdropOnly') return '仅空投（挑战虚拟对手）不涉及真人挑战，本项不生效';
+  const cowardOn = cowardEnabled !== false;
+  if (behavior === 'airdrop') {
+    return cowardOn
+      ? '营内真人守军全过强时不再提前空投，按「挑战奖励优先」式保底：轮流硬打→挑最弱≤3次→最后空投补足；常规「无失败余地」判断仍生效'
+      : '出现无失败余地（剩余次数+已击败数≤上限）或营内无可挑战真人时，转空投补击败数后领奖';
+  }
+  if (behavior === 'pause') {
+    return '出现无失败余地或营内无可挑战真人时暂停，不消耗剩余次数，直接领奖收场';
+  }
+  return '不设失败保护：剩余挑战次数全部用于真人挑战，不打空投（可能亏损败）';
+});
+// 「清空区域优先」时可指定优先清空的区域（上/中/下），否则按剩余最少自动
+const regionFirstOptions = [
+  { label: '自动（按剩余最少）', value: 'auto' },
+  { label: '优先清空上区', value: 'top' },
+  { label: '优先清空中区', value: 'middle' },
+  { label: '优先清空下区', value: 'bottom' },
 ];
 </script>
 
@@ -55,8 +84,25 @@ const behaviorOptions = [
           :disabled="form.strategy !== 'rewardFirst'"
           @update:value="set('targetFilter', $event)"
         />
+        <span v-if="isRewardFirst" class="camp-hint">
+          仅作为优先挑战范围：范围内无人可打时自动放开限制，继续按奖励积分硬打剩余真人，不会提前空投
+        </span>
       </n-form-item>
     </div>
+
+    <n-form-item v-if="form.strategy === 'clearArea'" label="优先清空区域">
+      <div class="camp-region-row">
+        <n-select
+          :value="form.regionFirst ?? 'auto'"
+          :options="regionFirstOptions"
+          size="small"
+          @update:value="set('regionFirst', $event)"
+        />
+        <span class="camp-hint">
+          选中后先集中打完所选区域（上/中/下）守卫；该区清空后再自动清空剩余区域
+        </span>
+      </div>
+    </n-form-item>
 
     <n-form-item label="排除对手">
       <n-checkbox-group
@@ -79,10 +125,17 @@ const behaviorOptions = [
         <n-switch
           :value="form.cowardEnabled !== false"
           size="small"
+          :disabled="isRewardFirst"
           @update:value="set('cowardEnabled', $event)"
         />
         <span class="camp-hint">
-          {{ form.cowardEnabled !== false ? '遇到强力对手会跳过后再选' : '不因对手过强而退缩' }}
+          {{
+            isRewardFirst
+              ? '挑战奖励优先已内置硬打流程（先强攻高分真人，累计失败到上限转最弱守军≤3次，再空投补足），此项不参与'
+              : form.cowardEnabled !== false
+                ? '遇到强力对手会跳过后再选；若全营真人守军都过强：行为=空投时会转为「挑战奖励优先」式保底（先轮流硬打剩余真人，最后保留次数空投补足，不提前空投），行为=暂停/用完则先试打最弱守军再按行为收尾'
+                : '不因对手过强而退缩'
+          }}
         </span>
       </div>
     </n-form-item>
@@ -97,6 +150,7 @@ const behaviorOptions = [
           :step="0.1"
           size="small"
           style="width: 110px"
+          :disabled="isRewardFirst"
           @update:value="set('powerRatio', $event)"
         />
         <span class="camp-ratio-label">倍时退缩</span>
@@ -110,6 +164,7 @@ const behaviorOptions = [
           :step="0.1"
           size="small"
           style="width: 110px"
+          :disabled="isRewardFirst"
           @update:value="set('quenchRatio', $event)"
         />
         <span class="camp-ratio-label">倍时退缩</span>
@@ -125,11 +180,29 @@ const behaviorOptions = [
           @update:value="set('formation', $event)"
         />
       </n-form-item>
-      <n-form-item label="行为管理">
+      <n-form-item>
+        <template #label>
+          行为管理
+          <n-tooltip trigger="hover">
+            <template #trigger>
+              <n-icon
+                size="15"
+                :depth="3"
+                style="cursor: help; vertical-align: -2px; margin-left: 4px"
+              >
+                <InformationCircleOutline />
+              </n-icon>
+            </template>
+            <div style="max-width: 280px; line-height: 1.5">
+              {{ behaviorHint }}
+            </div>
+          </n-tooltip>
+        </template>
         <n-select
           :value="form.behavior"
           :options="behaviorOptions"
           size="small"
+          :disabled="isRewardFirst"
           @update:value="set('behavior', $event)"
         />
       </n-form-item>
@@ -144,9 +217,16 @@ const behaviorOptions = [
           :step="1"
           size="small"
           style="width: 110px"
+          :disabled="isRewardFirst"
           @update:value="set('maxConsecutiveFail', $event)"
         />
-        <span class="camp-hint">同一对手允许连续挑战失败次数（1~10）</span>
+        <span class="camp-hint">
+          {{
+            isRewardFirst
+              ? '挑战奖励优先不按单守军连败换人，改为「真人累计失败」计数（10次上限→4、15次→9）后整体转保底'
+              : '同一对手允许连续挑战失败次数（1~10）'
+          }}
+        </span>
       </div>
     </n-form-item>
   </div>
@@ -176,10 +256,23 @@ const behaviorOptions = [
   gap: 2px 14px;
 }
 .camp-coward-wrap,
+.camp-region-row,
 .camp-ratio-row {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+.camp-region-row {
+  width: 100%;
+  flex-wrap: wrap;
+}
+.camp-region-row :deep(.n-select) {
+  width: 220px;
+  max-width: 100%;
+}
+.camp-region-row .camp-hint {
+  flex: 1 1 220px;
+  min-width: 0;
 }
 .camp-hint {
   font-size: 12px;
@@ -192,5 +285,61 @@ const behaviorOptions = [
 .camp-ratio-label {
   font-size: 13px;
   white-space: nowrap;
+}
+
+/* ==================== 手机端自适应 ==================== */
+@media (max-width: 768px) {
+  /* 双列排布改为单列，避免窄屏下被挤压 */
+  .camp-cols {
+    flex-direction: column;
+    gap: 0;
+  }
+  /* 开关与其说明文字允许换行，说明独占一行，避免横向溢出 */
+  .camp-coward-wrap {
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+}
+
+@media (max-width: 600px) {
+  /* 左侧标签宽度收缩，给控件留更多空间 */
+  .camp-challenge-config :deep(.n-form-item-label) {
+    min-width: 64px;
+  }
+  .camp-challenge-config :deep(.n-form-item) {
+    margin-bottom: 10px;
+  }
+  /* 输入框宽度收缩，防窄屏溢出 */
+  .camp-challenge-config :deep(.n-input-number) {
+    width: 100px !important;
+  }
+  /* 倍率行：长文本 + 输入框放不下时换行排布 */
+  .camp-ratio-row {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+  .camp-ratio-label {
+    font-size: 12px;
+    line-height: 1.4;
+    white-space: normal;
+  }
+  /* 优先清空区域：下拉与说明占满整行可换行 */
+  .camp-region-row :deep(.n-select) {
+    width: 100%;
+    max-width: 240px;
+  }
+  .camp-region-row .camp-hint {
+    flex-basis: 100%;
+    margin-left: 0;
+  }
+  /* 畏首畏尾说明另起一行完整展示 */
+  .camp-coward-wrap .camp-hint {
+    flex-basis: 100%;
+    margin-left: 0;
+  }
+  .camp-hint {
+    font-size: 11px;
+    line-height: 1.5;
+  }
 }
 </style>

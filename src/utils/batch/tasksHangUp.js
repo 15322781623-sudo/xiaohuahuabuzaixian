@@ -4,6 +4,10 @@
  */
 
 import { getModuleDelayCompat } from "@/utils/batch/delayManager";
+import {
+  isCampChallengeClaimedSkip,
+  markCampChallengeNotMet,
+} from "@/utils/batch/campClaimState";
 
 /**
  * 创建挂机、答题、签到类任务执行器
@@ -1268,7 +1272,11 @@ export function createTasksHangUp(deps) {
 
   /**
    * 批量营地奖励领取（club_taskclaim）
-   * 依次领取营地任务奖励：1=挑战3次奖励、2=区域1全通关奖励、3=区域2通关奖励、4=区域3通关奖励
+   * 依次领取营地任务奖励 confId：1=挑战次数奖励（挑战3次）；
+   * 5-7=区域1通关(普通/困难/炼狱)、8-10=区域2通关(普通/困难/炼狱)、
+   * 11-13=区域3通关(普通/困难/炼狱)；2~4 无对应任务，不请求
+   * 服务端 taskProgress 以 4~13 为键、领取 confId 以 1/5~13 为参数，两者仅挑战奖励错位（taskProgress4→confId1）；
+   * taskClaimedMap 按 taskProgress 键记录已领，需映射为 confId 后再与档位表对齐
    * 已领取或未达条件时记录提示并继续下一个
    */
   const batchAirdropClaim = async () => {
@@ -1283,24 +1291,98 @@ export function createTasksHangUp(deps) {
       });
 
       const CLAIM_CONF = [
-        { id: 1, name: "挑战3次奖励" },
-        { id: 2, name: "区域1全通关奖励" },
-        { id: 3, name: "区域2通关奖励" },
-        { id: 4, name: "区域3通关奖励" },
+        { id: 1, name: "挑战次数奖励" },
+        ...Array.from({ length: 9 }, (_, idx) => {
+          const id = idx + 5;
+          const NAME = {
+            5: "区域1通关奖励（普通难度）",
+            6: "区域1通关奖励（困难难度）",
+            7: "区域1通关奖励（炼狱难度）",
+            8: "区域2通关奖励（普通难度）",
+            9: "区域2通关奖励（困难难度）",
+            10: "区域2通关奖励（炼狱难度）",
+            11: "区域3通关奖励（普通难度）",
+            12: "区域3通关奖励（困难难度）",
+            13: "区域3通关奖励（炼狱难度）",
+          };
+          return { id, name: NAME[id] };
+        }),
       ];
+
+      // 营地声望升级 + 等级奖励领取（抓包确认：club_upgradelevel / club_claimlevelreward）
+      // siege.level = 当前声望等级；siege.levelReward = { 等级: 领取时间戳 }，已领过的等级跳过。
+      // 先补领当前等级奖励，再循环升级（升级需消耗营地货币），每升一级立即领取该级奖励，
+      // 材料不足/已达上限时服务端报错即停止；过程中任何失败仅提示，不阻塞整体领奖。
+      const claimSiegeLevelRewards = async (tokenId, token, siege) => {
+        let level = Number(siege?.level || 0);
+        const levelClaimed = new Set(
+          Object.keys(siege?.levelReward || {}).map((k) => Number(k)),
+        );
+        const logMsg = (msg, type = "info") =>
+          addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} ${msg}`, type });
+        const waitStep = () => safeDelay(_getModuleDelay("hangup"));
+        const claimCurrentLevel = async () => {
+          if (level < 1 || levelClaimed.has(level)) return;
+          try {
+            await callWithRetry(tokenId, "club_claimlevelreward", {}, {
+              timeout: batchSettings.defaultCommandTimeout || 10000,
+            });
+            await waitStep();
+            levelClaimed.add(level);
+            logMsg(`营地声望 Lv${level} 等级奖励领取成功`, "success");
+          } catch (e) {
+            logMsg(`营地声望 Lv${level} 等级奖励领取：${e.message || "未知错误"}`);
+          }
+        };
+        // 1) 先补领当前等级奖励（材料不足升不了级时也能领到已达标档）
+        await claimCurrentLevel();
+        // 2) 循环升级并逐级领取
+        let upgradedCnt = 0;
+        for (let i = 0; i < 50; i++) {
+          if (shouldStop.value) break;
+          try {
+            const res = await callWithRetry(tokenId, "club_upgradelevel", {}, {
+              timeout: batchSettings.defaultCommandTimeout || 10000,
+            });
+            const resBody = res?.body || res;
+            const newLevel = Number(resBody?.siege?.level);
+            if (!newLevel || newLevel <= level) break; // 等级未提升视为不可再升
+            const prevLevel = level;
+            level = newLevel;
+            upgradedCnt++;
+            logMsg(`营地声望升级成功：Lv${prevLevel} → Lv${level}`, "success");
+            await waitStep();
+            await claimCurrentLevel();
+          } catch (e) {
+            logMsg(`营地声望升级停止：${e.message || "未知错误"}`);
+            break;
+          }
+        }
+        if (upgradedCnt > 0) {
+          logMsg(`营地声望共升级 ${upgradedCnt} 级并领取对应等级奖励`);
+        }
+      };
 
       const claimForToken = async (tokenId, token) => {
         addLog({ time: new Date().toLocaleTimeString(), message: `=== 营地奖励领取：${token.name} ===`, type: "info" });
         try {
           // 1. 获取营地信息（读取已领取的任务，taskClaimedMap 中存在的跳过）
+          // 注意：taskClaimedMap 以服务端 "taskProgress" 参数为键（4~13），与领取 confId（1、5~13）不同——
+          // 挑战任务 taskProgress=4 对应 confId=1，故需把 taskProgress 键映射为 confId 后再与档位表对齐比较
           let claimedSet = new Set();
+          let siege = {};
           try {
             const clubInfo = await callWithRetry(tokenId, "club_getinfo", {}, {
               noRetryErrors: ["400000", "200020", "3100080", "3100030", "400340"],
             });
-            const siege = clubInfo?.siege || clubInfo?.body?.siege || {};
+            siege = clubInfo?.siege || clubInfo?.body?.siege || {};
             const claimedMap = siege?.taskClaimedMap || {};
-            claimedSet = new Set(Object.keys(claimedMap).map((k) => Number(k)));
+            claimedSet = new Set(
+              Object.keys(claimedMap).map((k) => {
+                const p = Number(k);
+                return p === 4 ? 1 : p; // taskProgress 4(挑战3次) → confId 1
+              }),
+            );
           } catch {
             // 读取失败不阻塞，直接逐个尝试领取
           }
@@ -1328,7 +1410,14 @@ export function createTasksHangUp(deps) {
               const errMsg = e.message || "";
               // 13000160=奖励未达标；200020=未达标奖励无法领取（服务端统一业务码）；其余为已领取/未开放等业务提示（不中断整体流程），未识别错误抛出
               if (errMsg.includes('13000160') || errMsg.includes('200020')) {
-                addLog({ time: new Date().toLocaleTimeString(), message: `ℹ️ ${token.name} ${conf.name}：未达标奖励无法领取`, type: "info" });
+                // 挑战次数奖励(confId 1)门槛通常高于当日可完成次数：未达标即本地记录为
+                // 按已领取跳过，今日后续执行不再重复请求/提示；挑战进度推进后自动清除记录
+                if (conf.id === 1) {
+                  markCampChallengeNotMet(tokenId);
+                  addLog({ time: new Date().toLocaleTimeString(), message: `ℹ️ ${token.name} 挑战次数奖励：未达标奖励无法领取，按已领取处理，今日不再重复尝试`, type: "info" });
+                } else {
+                  addLog({ time: new Date().toLocaleTimeString(), message: `ℹ️ ${token.name} ${conf.name}：未达标奖励无法领取`, type: "info" });
+                }
               } else if (/2600040|2600080|2600060|2300280/.test(errMsg)) {
                 addLog({ time: new Date().toLocaleTimeString(), message: `ℹ️ ${token.name} ${conf.name}：${errMsg}`, type: "info" });
               } else {
@@ -1339,6 +1428,37 @@ export function createTasksHangUp(deps) {
 
           if (claimCnt > 0) {
             addLog({ time: new Date().toLocaleTimeString(), message: `🎉 ${token.name} 本轮共领取 ${claimCnt} 项营地奖励`, type: "success" });
+          }
+
+          // 3. 营地声望升级 + 等级奖励领取
+          await claimSiegeLevelRewards(tokenId, token, siege);
+
+          // 4. 营地抽奖（抓包确认：club_draw 请求 body 为空，单次调用即抽一次）
+          // 循环抽到服务端报错（每日次数用尽/活动未开放等）即停止；报错仅记录，不阻塞本账号收尾与后续账号。
+          // 成功多少次抽多少次，另加安全上限兜底防死循环（正常次数用尽时服务端报错会提前停止，上限几乎不会触发）
+          const DRAW_MAX_TIMES = 50;
+          let drawSuccessCnt = 0;
+          let drawStopReason = "";
+          for (let i = 0; i < DRAW_MAX_TIMES; i++) {
+            if (shouldStop.value) break;
+            try {
+              const drawRes = await tokenStore.sendMessageWithPromise(tokenId, "club_draw", {}, batchSettings.defaultCommandTimeout || 10000);
+              if (drawRes?.error) {
+                drawStopReason = String(drawRes.error);
+                break;
+              }
+              drawSuccessCnt++;
+              addLog({ time: new Date().toLocaleTimeString(), message: `✅ ${token.name} 营地抽奖第 ${drawSuccessCnt} 次成功`, type: "success" });
+            } catch (e) {
+              drawStopReason = e.message || "未知错误";
+              break;
+            }
+            await safeDelay(_getModuleDelay('hangup'));
+          }
+          if (drawStopReason) {
+            addLog({ time: new Date().toLocaleTimeString(), message: `ℹ️ ${token.name} 营地抽奖停止：${drawStopReason}（累计成功 ${drawSuccessCnt} 次）`, type: "info" });
+          } else if (drawSuccessCnt > 0) {
+            addLog({ time: new Date().toLocaleTimeString(), message: `🎉 ${token.name} 营地抽奖完成，共成功 ${drawSuccessCnt} 次`, type: "success" });
           }
         } catch (e) {
           const errMsg = e.message || "";

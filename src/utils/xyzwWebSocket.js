@@ -17,6 +17,7 @@ const errorCodeMap = {
   12000116: "已领取",
   3300060: "扫荡条件不满足",
   1300050: "请修改您的采购次数",
+  13000030: "当前营地未报名，无法挑战，请先执行营地报名",
   200020: "出了点小问题，请尝试重启游戏解决～",
   200160: "模块未开启",
   7500140: "请先输入密码",
@@ -340,11 +341,14 @@ export function registerDefaultCommands(reg) {
     .register("legion_signup") // 盐场报名
     .register("club_signup") // 营地报名
     .register("club_attackmonster", { useItem: false }) // 营地空投挑战（攻击营地怪物）
-    .register("club_taskclaim") // 营地奖励领取（confId: 1挑战3次/2区域1全通关/3区域2通关/4区域3通关）
+    .register("club_taskclaim") // 营地奖励领取（confId：1=挑战次数/5-7区域1通关普通/困难/炼狱/8-10区域2通关普通/困难/炼狱/11-13区域3通关普通/困难/炼狱；2~4无此任务不请求）
+    .register("club_upgradelevel") // 营地声望升级（siege.level，升级消耗营地货币 41003）
+    .register("club_claimlevelreward") // 营地声望等级奖励领取（siege.levelReward 记录已领等级）
     .register("club_getinfo") // 营地信息（空投挑战状态）
     .register("club_getgrouprank") // 营地小组排名（Club_GetGroupRankResp：rankList+selfRank）
     .register("club_gettargetteam", { targetId: 0 }) // 营地挑战：查看某防守者阵容
     .register("club_attack", { useItem: false }) // 营地挑战：挑战真人对手（nodeId/targetId/challengeCnt/failCnt/teamSetParams）
+    .register("club_draw") // 营地抽奖（body 空，请求一次抽一次；每日次数用尽/活动未开放时服务端报错，循环抽到报错即停）
     .register("legion_buypayloaditem") // 蟠桃提交铃铛
     .register("legion_payloadsignup") // 蟠桃报名
 

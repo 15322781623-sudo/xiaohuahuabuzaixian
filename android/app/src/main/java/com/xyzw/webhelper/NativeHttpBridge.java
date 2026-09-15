@@ -139,13 +139,8 @@ public class NativeHttpBridge {
     //  wx_mini_1 strategy: WeChat PC Mini Program header disguise
     //  Aligned with packet capture of real WeChat mini program traffic
     // ============================================================
-    private static final String wxUA =
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) " +
-        "Chrome/132.0.0.0 Safari/537.36 " +
-        "MicroMessenger/7.0.20.1781(0x6700143B) NetType/WIFI " +
-        "MiniProgramEnv/Windows " +
-        "WindowsWechat/WMPF WindowsWechat(0x63090a13) " +
-        "UnifiedPCWindowsWechat(0xf2541937) XWEB/19823";
+    // 单一来源，与 Rust 代理 / tauri.conf.json 保持同值
+    private static final String wxUA = WxHeaders.WX_UA;
 
     private void applyWxHeaders(HttpURLConnection conn, String url) {
         conn.setRequestProperty("Accept", "*/*");
@@ -189,6 +184,110 @@ public class NativeHttpBridge {
         } else {
             conn.setRequestProperty("User-Agent", wxUA);
         }
+    }
+
+    // ============================================================
+    //  供 WxWebViewClient 内部调用（Java → Java，不走 JS 桥，返回原始字节）
+    // ============================================================
+
+    public static class RawResponse {
+        public int statusCode = 0;
+        public String reasonPhrase = "";
+        public String mimeType = "application/octet-stream";
+        public String encoding = "utf-8";
+        public java.util.Map<String, String> headers = new java.util.HashMap<>();
+        public byte[] body = new byte[0];
+    }
+
+    /**
+     * 同步执行请求并返回原始响应，供 {@code shouldInterceptRequest} 使用。
+     *
+     * <p>限制：Android WebView 的 shouldInterceptRequest 拿不到请求体，
+     * 因此本方法只用于 GET —— POST 无法还原 body，必须放行直连，
+     * 否则会静默丢掉请求体导致游戏接口失败。</p>
+     */
+    public RawResponse executeRaw(String method, String url,
+                                  java.util.Map<String, String> requestHeaders) {
+        RawResponse out = new RawResponse();
+        HttpURLConnection conn = null;
+        try {
+            String realUrl = resolveUrl(url);
+            android.util.Log.d("NativeHttpBridge", "[intercept] " + method + " " + url + " -> " + realUrl);
+
+            conn = (HttpURLConnection) new URL(realUrl).openConnection();
+            conn.setRequestMethod(method.toUpperCase());
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(15000);
+            conn.setDoInput(true);
+            // 由系统处理解压，避免与 Content-Length 不一致
+            conn.setRequestProperty("Accept-Encoding", "identity");
+
+            applyWxHeaders(conn, realUrl);
+
+            // 只转发安全头：Host / Connection / Content-Length / UA / Origin / Referer
+            // 一律由 wx 策略决定，不接受前端传入值
+            if (requestHeaders != null) {
+                for (java.util.Map.Entry<String, String> e : requestHeaders.entrySet()) {
+                    String k = e.getKey();
+                    if (k == null || e.getValue() == null) continue;
+                    String lk = k.toLowerCase();
+                    if (lk.equals("host") || lk.equals("connection") || lk.equals("content-length")
+                            || lk.equals("user-agent") || lk.equals("origin") || lk.equals("referer")
+                            || lk.equals("accept-encoding")) continue;
+                    conn.setRequestProperty(k, e.getValue());
+                }
+            }
+
+            out.statusCode = conn.getResponseCode();
+            out.reasonPhrase = conn.getResponseMessage() != null ? conn.getResponseMessage() : "";
+
+            InputStream input;
+            try {
+                input = (out.statusCode >= 200 && out.statusCode < 400)
+                        ? conn.getInputStream() : conn.getErrorStream();
+            } catch (Exception ex) {
+                input = conn.getErrorStream();
+            }
+            if (input == null) input = new java.io.ByteArrayInputStream(new byte[0]);
+            out.body = readAll(input);
+            input.close();
+
+            String contentType = conn.getHeaderField("Content-Type");
+            if (contentType != null && !contentType.isEmpty()) {
+                out.mimeType = contentType.split(";")[0].trim();
+                int idx = contentType.toLowerCase().indexOf("charset=");
+                if (idx >= 0) {
+                    out.encoding = contentType.substring(idx + "charset=".length()).trim();
+                }
+            }
+
+            java.util.Map<String, java.util.List<String>> fields = conn.getHeaderFields();
+            if (fields != null) {
+                for (java.util.Map.Entry<String, java.util.List<String>> e : fields.entrySet()) {
+                    String k = e.getKey();
+                    if (k == null || e.getValue() == null || e.getValue().isEmpty()) continue;
+                    String lk = k.toLowerCase();
+                    // 编码与长度交给 WebView 处理，避免重复解压 / 长度不符
+                    if (lk.equals("content-encoding") || lk.equals("transfer-encoding")
+                            || lk.equals("content-length")) continue;
+                    out.headers.put(k, e.getValue().get(0));
+                }
+            }
+        } catch (Exception e) {
+            android.util.Log.e("NativeHttpBridge", "[intercept] 失败 " + url, e);
+            out.statusCode = 0;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+        return out;
+    }
+
+    private static byte[] readAll(InputStream in) throws Exception {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int n;
+        while ((n = in.read(buf)) != -1) bos.write(buf, 0, n);
+        return bos.toByteArray();
     }
 
     private String errorResult(Exception e) {

@@ -67,6 +67,7 @@ export const availableTasks = [
   { label: "营地空投挑战", value: "batchAirdropChallenge" },
   { label: "营地奖励领取", value: "batchAirdropClaim" },
   { label: "盐场刨地", value: "batchSaltFieldDig" },
+  { label: "盐场布阵", value: "batchSaltFieldLineup" },
   { label: "蟠桃报名", value: "batchPayloadSignup" },
   { label: "盐场蟠桃阵容", value: "switchSaltFieldPeachFormation" },
   { label: "营地挑战", value: "batchCampChallenge" },
@@ -280,7 +281,6 @@ export const defaultSettings = {
   purchaseCnt: 15,
   blackMarketStandalonePurchase: false,
   legacyGiftPassword: '',
-  carUpgradeStrategy: 'score', // 改装策略：'score' (积分优先) | 'rank' (排名优先)
 };
 
 // 默认批量设置
@@ -357,7 +357,6 @@ export const defaultTemplate = {
   purchaseCnt: 15,
   blackMarketStandalonePurchase: false,
   legacyGiftPassword: '',
-  carUpgradeStrategy: 'score', // 改装策略：'score' (积分优先) | 'rank' (排名优先)
 };
 
 // 默认任务表单

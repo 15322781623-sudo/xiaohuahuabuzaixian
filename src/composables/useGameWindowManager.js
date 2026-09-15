@@ -119,15 +119,25 @@ export function useGameWindowManager() {
     return count;
   });
 
-  /** 注册一个已打开的游戏窗口 */
-  function registerWindow(tokenId, name, win) {
+  /**
+   * 注册一个已打开的游戏窗口
+   * @param {object} [options] - 可选配置
+   * @param {Function} [options.onRefresh] - 刷新重登前的准备回调（重建一次性登录数据）
+   */
+  function registerWindow(tokenId, name, win, options = {}) {
     if (!tokenId || !win) return;
     // 如果同一账号已有窗口，先关闭旧的
     const existing = gameWindows.get(tokenId);
     if (existing && isWinAlive(existing.win)) {
       try { existing.win.close(); } catch { /* ignore */ }
     }
-    gameWindows.set(tokenId, { win, name, group: null, openedAt: Date.now() });
+    gameWindows.set(tokenId, {
+      win,
+      name,
+      group: null,
+      openedAt: Date.now(),
+      onRefresh: typeof options.onRefresh === 'function' ? options.onRefresh : null,
+    });
     // 确保新窗口置顶
     try { win.focus(); } catch { /* ignore */ }
   }
@@ -147,11 +157,22 @@ export function useGameWindowManager() {
     }
   }
 
-  /** 刷新单个窗口 */
-  function refreshSingle(tokenId) {
+  /**
+   * 刷新单个窗口（重登）
+   * 刷新前会执行注册时的 onRefresh 钩子重建登录数据，
+   * 否则游戏页 reload 后读不到已被消费的一次性登录凭证，会卡在加载页
+   */
+  async function refreshSingle(tokenId) {
     const info = gameWindows.get(tokenId);
     if (!info) return;
     try { info.win.focus(); } catch { /* ignore */ }
+    if (info.onRefresh) {
+      try {
+        await info.onRefresh();
+      } catch (e) {
+        console.warn('[游戏窗口] 刷新前重建登录数据失败:', e);
+      }
+    }
     postToWindow(info.win, {
       type: 'INJECT_SCRIPT',
       name: '刷新重登',
@@ -160,10 +181,10 @@ export function useGameWindowManager() {
   }
 
   /** 刷新所有窗口 */
-  function refreshAll() {
+  async function refreshAll() {
     cleanupDeadWindows();
-    for (const [tokenId] of gameWindows) {
-      refreshSingle(tokenId);
+    for (const [tokenId] of [...gameWindows]) {
+      await refreshSingle(tokenId);
     }
   }
 

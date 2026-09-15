@@ -50,16 +50,27 @@
 
     <!-- 筛选 -->
     <div class="gf-toolbar">
-      <n-tabs v-model:value="filterMode" type="segment" size="small" style="flex-shrink: 0">
-        <n-tab name="all">全部</n-tab>
-        <n-tab name="met">已达标</n-tab>
-        <n-tab name="unmet">未达标</n-tab>
-      </n-tabs>
+      <div class="gf-seg" role="tablist">
+        <button
+          v-for="opt in filterOptions"
+          :key="opt.value"
+          type="button"
+          role="tab"
+          :aria-selected="filterMode === opt.value"
+          class="gf-seg-btn"
+          :class="[`is-${opt.value}`, { 'is-active': filterMode === opt.value }]"
+          @click="filterMode = opt.value"
+        >
+          <span class="gf-seg-label">{{ opt.label }}</span>
+          <span class="gf-seg-count">{{ opt.count }}</span>
+        </button>
+      </div>
       <n-input
         v-model:value="keyword"
         size="small"
         placeholder="搜索账号名..."
         clearable
+        class="gf-search-input"
         style="width: 180px; margin-left: auto"
       />
     </div>
@@ -68,22 +79,81 @@
     <div v-if="displayRows.length === 0 && !isScanning" class="gf-empty">
       暂无统计数据，点击「🔍 扫描统计」获取各账号金鱼达标情况
     </div>
-    <n-data-table
-      v-else
-      :columns="columns"
-      :data="displayRows"
-      :bordered="true"
-      :single-line="false"
-      size="small"
-      :max-height="420"
-      :scroll-x="980"
-    />
+    <template v-else>
+      <!-- 移动端：卡片式列表，全指标平铺展示 -->
+      <div v-if="isMobile" class="gf-card-list">
+        <div v-for="row in displayRows" :key="row.id" class="gf-card">
+          <div class="gf-card-head">
+            <span class="gf-card-name">{{ row.name }}</span>
+            <span
+              v-if="row.isNoData || !row.status"
+              class="gf-card-badge gf-card-badge-nodata"
+            >无数据</span>
+            <span
+              v-else
+              :class="['gf-card-badge', row.status.allMet ? 'gf-card-badge-met' : 'gf-card-badge-unmet']"
+            >{{ row.status.allMet ? '已达标' : '未达标' }}</span>
+          </div>
+          <template v-if="row.status && !row.isNoData">
+            <div class="gf-card-grid">
+              <div class="gf-card-item">
+                <span class="gf-card-label">金砖</span>
+                <span class="gf-card-value" :style="cellStyle(row.status.goldMet)">
+                  {{ formatWan(row.status.gold) }}/{{ formatWan(row.status.goldTarget) }}
+                </span>
+              </div>
+              <div class="gf-card-item">
+                <span class="gf-card-label">招募令</span>
+                <span class="gf-card-value" :style="cellStyle(row.status.recruitMet)">
+                  {{ row.status.recruitTickets }}/{{ row.status.recruitTarget }}
+                </span>
+              </div>
+              <div class="gf-card-item">
+                <span class="gf-card-label">宝箱积分</span>
+                <span class="gf-card-value" :style="cellStyle(row.status.boxesMet)">
+                  {{ row.status.boxScore }}/{{ row.status.boxesTarget }}
+                  <span class="gf-card-sub">青{{ row.status.bronzeCount }}·金{{ row.status.goldChestCount }}·铂{{ row.status.platinumCount }}</span>
+                </span>
+              </div>
+              <div class="gf-card-item">
+                <span class="gf-card-label">金鱼竿</span>
+                <span class="gf-card-value" :style="cellStyle(row.status.rodsMet)">
+                  {{ row.status.goldRods }}/{{ row.status.rodsTarget }}{{ row.status.rodsTarget < 750 ? '↓' : '' }}
+                  <span v-if="row.status.rodsTarget < 750" class="gf-card-sub">(减免)</span>
+                </span>
+              </div>
+            </div>
+            <div class="gf-card-shortage">
+              <span class="gf-card-label">缺项</span>
+              <span class="gf-card-shortage-val">
+                {{ row.shortage.length ? row.shortage.join('、') : '—' }}
+              </span>
+            </div>
+          </template>
+          <div v-else class="gf-card-nodata">暂无该账号数据</div>
+        </div>
+        <div v-if="displayRows.length === 0" class="gf-empty">无匹配记录</div>
+      </div>
+
+      <!-- 宽屏：表格 -->
+      <n-data-table
+        v-else
+        :columns="columns"
+        :data="displayRows"
+        :bordered="true"
+        :single-line="false"
+        size="small"
+        :max-height="420"
+        :scroll-x="1040"
+      />
+    </template>
   </div>
 </template>
 
 <script setup>
 import { computed, h, ref, watch } from 'vue';
 import { useMessage } from 'naive-ui';
+import { useMediaQuery } from '@vueuse/core';
 import { useTokenStore, gameTokens } from '@/stores/tokenStore';
 import {
   calcGoldFishStatus,
@@ -95,6 +165,8 @@ import {
 const tokenStore = useTokenStore();
 const message = useMessage();
 const RULE_TEXT = GOLD_FISH_RULE_TEXT;
+// 窄屏（手机端）时切换为卡片式列表，避免表格横向滑动导致「显示不全」
+const isMobile = useMediaQuery('(max-width: 768px)');
 
 // ====== localStorage 持久化 ======
 const LS_KEY = 'goldfish_stats_results';
@@ -121,10 +193,31 @@ const waitForConnected = async (tokenId, timeout = 10000) => {
   }
   return false;
 };
+// 记录本次扫描中由本卡片新建的连接，扫描结束后统一断开，避免一直占用连接槽
+const scanCreatedIds = new Set();
 const ensureConnection = async (token) => {
+  // 原本就已连接的账号（如 Dashboard 正在使用）不记录，扫描结束也不会被断开
   if (isConnected(token.id)) return true;
+  // 先登记：即使连接超时，扫描结束后也会断开，避免残留连接一直占用连接槽
+  scanCreatedIds.add(token.id);
   await tokenStore.createWebSocketConnection(token.id, token.token, token.wsUrl);
   return waitForConnected(token.id, 10000);
+};
+// 连接中 / 已连接 / 断开中，都视为连接尚未释放
+const isConnectionBusy = (tokenId) =>
+  ['connected', 'connecting', 'disconnecting'].includes(tokenStore.getWebSocketStatus(tokenId));
+// 断开本次扫描新建的连接，并等待断开完成（避免随后的 selectToken 读到 disconnecting 而跳过重连）
+const disconnectScanConnections = async () => {
+  const ids = [...scanCreatedIds];
+  scanCreatedIds.clear();
+  if (!ids.length) return;
+  for (const id of ids) {
+    try { tokenStore.closeWebSocketConnection(id); } catch (e) { /* 忽略断开失败 */ }
+  }
+  const start = Date.now();
+  while (Date.now() - start < 3000 && ids.some((id) => isConnectionBusy(id))) {
+    await delay(100);
+  }
 };
 const tokenName = (token) => token.name || token.server || token.id.slice(0, 8);
 
@@ -152,8 +245,14 @@ const buildRows = (list) => {
 };
 const allRows = computed(() => buildRows(statsList.value));
 const metRows = computed(() => allRows.value.filter((r) => r.status?.allMet));
-const unmetRows = computed(() => allRows.value.filter((r) => r.status && !r.status.allMet));
+const unmetRows = computed(() => allRows.value.filter((r) => r.status && !r.status.allMet && !r.isNoData));
 const noDataRows = computed(() => allRows.value.filter((r) => r.isNoData));
+// 分段筛选控件选项（数量徽标与筛选结果保持一致）
+const filterOptions = computed(() => [
+  { value: 'all', label: '全部', count: allRows.value.length },
+  { value: 'met', label: '已达标', count: metRows.value.length },
+  { value: 'unmet', label: '未达标', count: unmetRows.value.length },
+]);
 const displayRows = computed(() => {
   let list = allRows.value;
   if (filterMode.value === 'met') list = list.filter((r) => r.status?.allMet);
@@ -188,7 +287,7 @@ const columns = [
       : renderCell('-', false),
   },
   {
-    title: '宝箱积分', key: 'boxScore', width: 130,
+    title: '宝箱积分', key: 'boxScore', width: 150,
     render: (row) => {
       if (!row.status) return renderCell('-', false);
       const detail = `青${row.status.bronzeCount}·金${row.status.goldChestCount}·铂${row.status.platinumCount}`;
@@ -196,7 +295,7 @@ const columns = [
     },
   },
   {
-    title: '金鱼竿', key: 'goldRods', width: 120,
+    title: '金鱼竿', key: 'goldRods', width: 140,
     render: (row) => {
       if (!row.status) return renderCell('-', false);
       const reduced = row.status.rodsTarget < 750;
@@ -289,17 +388,21 @@ const runScan = async () => {
       scanProgress.value.current = idx + 1;
     }
   };
-  const workers = Array.from({ length: Math.min(SCAN_CONCURRENCY, tokens.length) }, () => worker());
-  await Promise.all(workers);
+  try {
+    const workers = Array.from({ length: Math.min(SCAN_CONCURRENCY, tokens.length) }, () => worker());
+    await Promise.all(workers);
 
-  statsList.value = results.filter(Boolean);
-  saveLS(LS_KEY, statsList.value);
-  const metCount = statsList.value.filter((s) => s.status?.allMet).length;
-  const noDataCount = statsList.value.filter((s) => !s.status).length;
-  message.success(`扫描完成：${metCount}/${tokens.length} 达标${noDataCount ? `，${noDataCount} 无数据` : ''}`);
-
-  if (savedTokenId) tokenStore.selectToken(savedTokenId);
-  isScanning.value = false;
+    statsList.value = results.filter(Boolean);
+    saveLS(LS_KEY, statsList.value);
+    const metCount = statsList.value.filter((s) => s.status?.allMet).length;
+    const noDataCount = statsList.value.filter((s) => !s.status).length;
+    message.success(`扫描完成：${metCount}/${tokens.length} 达标${noDataCount ? `，${noDataCount} 无数据` : ''}`);
+  } finally {
+    // ✅ 扫描结束后断开本次扫描新建的连接（原本已连接的账号保持不动），释放连接槽
+    await disconnectScanConnections();
+    if (savedTokenId) tokenStore.selectToken(savedTokenId);
+    isScanning.value = false;
+  }
 };
 
 // ====== 初始化 ======
@@ -375,8 +478,77 @@ watch(() => gameTokens.value?.length, () => {
 .gf-toolbar {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   margin-bottom: 10px;
+}
+
+/* ---- 分段筛选控件（自定义实现，避免依赖 naive-ui tabs 主题被全局样式覆盖） ---- */
+.gf-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: rgba(128, 128, 128, 0.12);
+  border: 1px solid var(--border-light);
+  flex: 0 0 auto;
+}
+.gf-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 4px 12px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
+
+  &:hover {
+    color: var(--text-primary);
+  }
+
+  .gf-seg-count {
+    min-width: 18px;
+    padding: 0 5px;
+    border-radius: 9px;
+    background: rgba(128, 128, 128, 0.18);
+    font-size: 11px;
+    line-height: 16px;
+    text-align: center;
+  }
+
+  /* 选中态：浮起的白底 + 主色文字 */
+  &.is-active {
+    background: var(--card-bg, #fff);
+    color: var(--primary-color);
+    font-weight: 600;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
+
+    .gf-seg-count {
+      background: rgba(102, 126, 234, 0.15);
+    }
+  }
+  &.is-met.is-active {
+    color: #059669;
+
+    .gf-seg-count {
+      background: rgba(5, 150, 105, 0.15);
+    }
+  }
+  &.is-unmet.is-active {
+    color: #dc2626;
+
+    .gf-seg-count {
+      background: rgba(220, 38, 38, 0.15);
+    }
+  }
 }
 .gf-empty {
   text-align: center;
@@ -384,4 +556,143 @@ watch(() => gameTokens.value?.length, () => {
   color: #999;
   font-size: 13px;
 }
+
+/* ---- 移动端卡片列表 ---- */
+.gf-card-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.gf-card {
+  background: rgba(0, 0, 0, 0.03);
+  border: 1px solid var(--border-light);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+.gf-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+  .gf-card-name {
+    font-weight: 600;
+    color: var(--text-primary);
+    font-size: 13px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .gf-card-badge {
+    flex-shrink: 0;
+    padding: 1px 8px;
+    border-radius: 10px;
+    font-weight: 600;
+    font-size: 11px;
+    &-met { background: #e6f7ee; color: #059669; }
+    &-unmet { background: #fde8e8; color: #dc2626; }
+    &-nodata { background: rgba(0, 0, 0, 0.06); color: #999; }
+  }
+}
+.gf-card-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px 12px;
+}
+.gf-card-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.gf-card-label {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+.gf-card-value {
+  font-size: 13px;
+  font-weight: 600;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px;
+}
+.gf-card-sub {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+.gf-card-shortage {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border-light);
+  .gf-card-shortage-val {
+    font-size: 12px;
+    color: #fa8c16;
+    font-weight: 600;
+  }
+}
+.gf-card-nodata {
+  font-size: 12px;
+  color: #999;
+  padding: 4px 0;
+}
+
+/* ---- Mobile responsive ---- */
+@media (max-width: 768px) {
+  .goldfish-stats-card { padding: 10px 12px; }
+
+  /* 头部：换行排列，按钮占满整行 */
+  .gf-header {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .gf-header-left {
+    flex-wrap: wrap;
+    width: 100%;
+  }
+  .gf-header-right {
+    width: 100%;
+    .n-button { flex: 1; }
+  }
+
+  /* 汇总：改为两列网格，更易读 */
+  .gf-summary {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 6px;
+  }
+
+  /* 规则提示：允许折行 */
+  .gf-rule-tip {
+    line-height: 1.5;
+    word-break: break-all;
+  }
+
+  /* 筛选栏：纵向堆叠，分段控件与搜索框各占一行 */
+  .gf-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  /* 窄屏：分段控件等宽平分整行，点击区域更大 */
+  .gf-seg {
+    display: flex;
+    width: 100%;
+  }
+  .gf-seg-btn {
+    flex: 1;
+    padding: 6px 4px;
+  }
+  .gf-search-input {
+    width: 100% !important;
+    margin-left: 0 !important;
+  }
+}
+
+@media (max-width: 400px) {
+  .gf-summary { grid-template-columns: 1fr; }
+}
 </style>
+

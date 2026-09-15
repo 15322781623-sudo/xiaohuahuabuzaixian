@@ -1,6 +1,6 @@
 [package]
 name = "肝王之王"
-version = "2.51.7"
+version = "2.52.8"
 description = "A Tauri App"
 authors = ["you"]
 license = ""
@@ -25,7 +25,8 @@ tauri = { version = "2.11.0", features = [] }
 tauri-plugin-log = "2"
 tauri-plugin-http = "2"
 ureq = { version = "2.12", features = ["native-tls"] }
-tungstenite = "0.24"
+# native-tls: 游戏 WS 走 wss://，缺少 TLS feature 时 tungstenite::connect 会直接失败
+tungstenite = { version = "0.24", features = ["native-tls"] }
 http = "1"
 
 [target.'cfg(windows)'.dependencies]

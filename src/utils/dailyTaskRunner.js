@@ -34,7 +34,7 @@ const HANG_UP_COUNT = 4;
 const DAILY_TASK_COUNT = 10;
 const DREAM_WORLD_DAYS = [0, 3]; // 周日、周三
 
-// 精简补齐任务项定义（与活跃度>=90精简模式一致，供“日常精简补齐”功能勾选执行）
+// 精简补齐任务项定义（与活跃度>=90精简模式一致，供"日常精简补齐"功能勾选执行）
 export const SIMPLIFIED_TASK_ITEMS = [
   { key: 'deepSeaLamp', label: '深海灯神扫荡' },
   { key: 'freeFish', label: '免费钓鱼' },
@@ -159,8 +159,12 @@ const isIgnorableError = (error) => {
   return ERROR_MESSAGES.has(getErrorCode(error));
 };
 
-/** 今天日期 YYYY-MM-DD（用于付费招募等本地扣费操作标记） */
-const todayStr = () => new Date().toISOString().slice(0, 10);
+/** 今天日期 YYYY-MM-DD（本地时区；付费招募等本地扣费标记需与本地日对齐，避免跨日窗口误判） */
+const todayStr = () => {
+  const d = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+};
 
 /**
  * 是否为连接错误
@@ -653,21 +657,27 @@ export class DailyTaskRunner {
       tasks.push(() => this.sendCommandSafe('friend_batch', {}, { description: '赠送好友金币' }));
     }
 
-    // 招募
+    // 免费招募（每日任务"招募"未完成时执行；已完成说明今日已招募过，无需重复）
     if (!isDone(4)) {
       tasks.push(() => this.sendCommandSafe('hero_recruit', 
         { recruitType: RECRUIT_TYPES.FREE, recruitNumber: 1 }, 
         { description: '免费招募' }));
-      
-      if (this.settings.payRecruit) {
-        const paidKey = `paidRecruit:${this.tokenId}:${todayStr()}`;
-        if (!localStorage.getItem(paidKey)) {
-          tasks.push(() => this.sendCommandSafe('hero_recruit', 
-            { recruitType: RECRUIT_TYPES.PAID, recruitNumber: 1 }, 
-            { description: '付费招募', noRetry: true }));
-          tasks.push(() => { localStorage.setItem(paidKey, '1'); });
-        }
+    } else {
+      tasks.push(() => this.info('招募每日任务已完成，跳过免费招募'));
+    }
+
+    // 付费招募：与"招募每日任务是否已完成"解耦（避免个别账号当天先完成任务4后漏做付费招募）
+    // 仅在真正消耗成功后才写入当日标记；失败不写，便于当日后续运行重试
+    if (this.settings.payRecruit) {
+      const paidKey = `paidRecruit:${this.tokenId}:${todayStr()}`;
+      if (localStorage.getItem(paidKey)) {
+        // 当天已有成功消耗记录（含历史旧逻辑可能写入的残留标记），明确提示便于排查
+        tasks.push(() => this.info('今日已消耗过付费招募（本地标记），跳过'));
+      } else {
+        tasks.push(() => this.tryPaidRecruitOnce(paidKey));
       }
+    } else {
+      tasks.push(() => this.info('付费招募未开启（配置 payRecruit=false），跳过'));
     }
 
     // 免费点金
@@ -1054,21 +1064,41 @@ export class DailyTaskRunner {
   }
 
   /**
+   * 执行一次付费招募（完整日常流程用）
+   * - 与"招募"每日任务完成状态无关，只要当日尚未成功消耗过就尝试
+   * - 仅在服务端确认成功后写入当日标记；失败（招募令/元宝不足、连接异常等）不写标记，
+   *   避免个别账号因一次失败被标记而当天无法再使用付费招募
+   * @param {string} paidKey 当日防重复标记 key
+   */
+  async tryPaidRecruitOnce(paidKey) {
+    try {
+      const result = await this.sendCommand('hero_recruit',
+        { recruitType: RECRUIT_TYPES.PAID, recruitNumber: 1 },
+        { description: '付费招募', noRetry: true, silent: true });
+      if (result && result.error) {
+        // 服务端业务错误（未消耗成功），保留当日重试机会
+        this.info(`付费招募未消耗：${getFriendlyError(result.error)}`);
+        return;
+      }
+      // 消耗成功：写入当日标记，避免当天重复消耗元宝/招募令
+      localStorage.setItem(paidKey, '1');
+      this.success('付费招募 - 成功');
+    } catch (error) {
+      // 连接异常等：同样不写标记，允许后续运行重试
+      this.warn(`付费招募执行失败（${getFriendlyError(error)}），当天仍可重试`);
+    }
+  }
+
+  /**
    * 付费招募任务（独立方法，用于日常精简补齐）
-   * 与完整日常流程共用 localStorage 防重复标记，一天最多购买一次，
-   * 避免误点重复消耗元宝。精简补齐不判断活跃度，故不检查 isDone(4)。
+   * 每次运行都消耗一次招募令，不做"今日已完成"跳过判断，
+   * 便于持续消耗招募令来领取累计招募奖励 / 冲达标进度。
    */
   buildPaidRecruitTask() {
     const tasks = [];
-    const paidKey = `paidRecruit:${this.tokenId}:${todayStr()}`;
-    if (!localStorage.getItem(paidKey)) {
-      tasks.push(() => this.sendCommandSafe('hero_recruit',
-        { recruitType: RECRUIT_TYPES.PAID, recruitNumber: 1 },
-        { description: '付费招募', noRetry: true }));
-      tasks.push(() => { localStorage.setItem(paidKey, '1'); });
-    } else {
-      tasks.push(() => this.info('今日已完成付费招募，跳过'));
-    }
+    tasks.push(() => this.sendCommandSafe('hero_recruit',
+      { recruitType: RECRUIT_TYPES.PAID, recruitNumber: 1 },
+      { description: '付费招募', noRetry: true }));
     return tasks;
   }
 

@@ -6,6 +6,11 @@ import { CarresearchItem } from "./constants.js";
 import { XyzwLegionWarWebSocketClient } from "@/utils/xyzwLegionWarWebSocket.js";
 import { LINEUP_RULES } from "@/utils/HeroList.js";
 import { getModuleDelayCompat } from "@/utils/batch/delayManager";
+import {
+  isCampChallengeClaimedSkip,
+  markCampChallengeNotMet,
+  clearCampChallengeNotMet,
+} from "@/utils/batch/campClaimState";
 
 // ===== 营地挑战常量 =====
 // 统帅节点（基础分8）：3、13、23
@@ -14,6 +19,10 @@ const CAMP_COMMANDER_NODES = [3, 13, 23];
 const CAMP_GENERAL_NODES = [2, 4, 8, 12, 14, 18, 22, 24, 28];
 // 每个区域(上/中/下)10个节点，节点1-10=上区, 11-20=中区, 21-30=下区
 const campNodeRegion = (node) => Math.floor((node - 1) / 10); // 0=上 1=中 2=下
+// 上/中/下区显示名（区域索引 0=上 1=中 2=下）
+const CAMP_REGION_LABEL = ["上", "中", "下"];
+// 「优先清空区域」配置值 → 区域索引；auto=自动（剩余最少）
+const CAMP_REGION_FIRST_INDEX = { auto: -1, top: 0, middle: 1, bottom: 2 };
 const campNodeRole = (node) =>
   CAMP_COMMANDER_NODES.includes(node)
     ? "commander"
@@ -40,6 +49,7 @@ export const DEFAULT_CAMP_CHALLENGE_SETTINGS = {
   formation: "peach", // peach盐场蟠桃预设（账号"盐场蟠桃"配置的预设槽，0=跟随当前不切换）| arena竞技场阵容 | current不切换
   behavior: "airdrop", // airdrop无失败余地转空投 | pause暂停 | useAll次数直接用完
   maxConsecutiveFail: 2, // 同一对手连续失败上限 1~10（默认2：失败2次就换打其他成员）
+  regionFirst: "auto", // 清空区域优先时优先清空的区域: auto自动(剩余最少) | top上区 | middle中区 | bottom下区
 };
 // 对手阵容缓存：同俱乐部共享（按对手俱乐部id/自身俱乐部id+角色id+日期），有效期1天
 export const CAMP_TARGET_CACHE_KEY = "camp-target-team-cache";
@@ -49,39 +59,65 @@ const clampNum = (v, min, max, dft) => {
   if (!Number.isFinite(n)) return dft;
   return Math.min(max, Math.max(min, n));
 };
-const loadCampSettings = () => {
+// 统一标准化：合并默认值 + 兼容旧默认组合 + 数值钳制 + 数组字段兜底
+const normalizeCampSettings = (s) => {
+  const out = { ...DEFAULT_CAMP_CHALLENGE_SETTINGS, ...(s || {}) };
+  // 兼容旧版默认值：曾保存过旧默认（竞技场阵容+屡战屡败3，即未自定义的旧默认组合）时升级为新默认（盐场蟠桃预设+失败2次换人）
+  if (out.formation === "arena" && out.maxConsecutiveFail === 3) {
+    out.formation = "peach";
+    out.maxConsecutiveFail = 2;
+  }
+  out.cowardEnabled = out.cowardEnabled !== false;
+  out.powerRatio = clampNum(out.powerRatio, 0.8, 2.0, 1.0);
+  out.quenchRatio = clampNum(out.quenchRatio, 0.8, 2.0, 1.0);
+  out.maxConsecutiveFail = Math.round(clampNum(out.maxConsecutiveFail, 1, 10, 2));
+  if (!(out.regionFirst in CAMP_REGION_FIRST_INDEX)) out.regionFirst = "auto";
+  if (!Array.isArray(out.excludeLineups)) out.excludeLineups = [];
+  return out;
+};
+// 营地挑战预设支持"每账号一份"：camp-challenge-settings:{tokenId} 为账号独立预设。
+// 账号未单独保存过时不再沿用可能已过时的全局旧版保存值，直接按应用默认执行（出战阵容默认=盐场蟠桃预设）。
+// 不带 tokenId 读取全局 camp-challenge-settings，仅供旧调用方作为基线（兼容历史数据）。
+const campAccountKey = (tokenId) =>
+  tokenId ? `${CAMP_SETTINGS_KEY}:${tokenId}` : CAMP_SETTINGS_KEY;
+// 账号是否已保存过独立营地挑战预设
+const hasSavedCampSettings = (tokenId) => {
+  if (!tokenId) return false;
   try {
-    const raw = localStorage.getItem(CAMP_SETTINGS_KEY);
-    const s = { ...DEFAULT_CAMP_CHALLENGE_SETTINGS, ...(raw ? JSON.parse(raw) : {}) };
-    // 兼容旧版默认值：曾保存过旧默认（竞技场阵容+屡战屡败3，即未自定义的旧默认组合）时升级为新默认（盐场蟠桃预设+失败2次换人）
-    if (s.formation === "arena" && s.maxConsecutiveFail === 3) {
-      s.formation = "peach";
-      s.maxConsecutiveFail = 2;
-    }
-    s.cowardEnabled = s.cowardEnabled !== false;
-    s.powerRatio = clampNum(s.powerRatio, 0.8, 2.0, 1.0);
-    s.quenchRatio = clampNum(s.quenchRatio, 0.8, 2.0, 1.0);
-    s.maxConsecutiveFail = Math.round(clampNum(s.maxConsecutiveFail, 1, 10, 2));
-    if (!Array.isArray(s.excludeLineups)) s.excludeLineups = [];
-    return s;
+    return !!localStorage.getItem(campAccountKey(tokenId));
   } catch (e) {
-    return { ...DEFAULT_CAMP_CHALLENGE_SETTINGS };
+    return false;
   }
 };
-export const loadCampChallengeSettings = () => loadCampSettings();
-export const saveCampChallengeSettings = (settings) => {
+// 读取指定作用域下已保存的设置（无记录/解析失败时返回应用默认）
+const loadCampSettings = (tokenId) => {
   try {
-    const s = { ...loadCampSettings(), ...(settings || {}) };
-    s.cowardEnabled = s.cowardEnabled !== false;
-    s.powerRatio = clampNum(s.powerRatio, 0.8, 2.0, 1.0);
-    s.quenchRatio = clampNum(s.quenchRatio, 0.8, 2.0, 1.0);
-    s.maxConsecutiveFail = Math.round(clampNum(s.maxConsecutiveFail, 1, 10, 2));
-    if (!Array.isArray(s.excludeLineups)) s.excludeLineups = [];
-    localStorage.setItem(CAMP_SETTINGS_KEY, JSON.stringify(s));
-    return s;
+    const raw = localStorage.getItem(campAccountKey(tokenId));
+    if (!raw) return normalizeCampSettings({});
+    return normalizeCampSettings(JSON.parse(raw));
   } catch (e) {
-    return { ...DEFAULT_CAMP_CHALLENGE_SETTINGS };
+    return normalizeCampSettings({});
   }
+};
+export const loadCampChallengeSettings = (tokenId) => {
+  // 账号粒度（tokenId）：独立预设优先；未单独保存的新账号直接返回应用默认（出战阵容=盐场蟠桃预设）
+  if (tokenId) {
+    return hasSavedCampSettings(tokenId) ? loadCampSettings(tokenId) : normalizeCampSettings({});
+  }
+  // 全局粒度：读取全局保存值作为默认基线，兼容历史数据
+  return loadCampSettings();
+};
+export const saveCampChallengeSettings = (settings, tokenId) => {
+  const merged = normalizeCampSettings({
+    ...loadCampChallengeSettings(tokenId),
+    ...(settings || {}),
+  });
+  try {
+    localStorage.setItem(campAccountKey(tokenId), JSON.stringify(merged));
+  } catch (e) {
+    // 存储失败（如空间不足）时忽略，仍返回内存中的标准化结果
+  }
+  return merged;
 };
 const loadTargetCache = () => {
   try {
@@ -2191,10 +2227,11 @@ export function createTasksClub(deps) {
 
   /**
    * 营地挑战
-   * 依据 localStorage 中的 camp-challenge-settings 执行：
+   * 每账号独立读取任务设置里的营地挑战预设执行（未单独保存时按应用默认，出战阵容=盐场蟠桃预设）：
    *  - 清空区域优先 / 挑战奖励优先 / 仅空投
    *  - 目标筛选、排除对手(阵容)、畏首畏尾(战力/红淬炼)、出战阵容、行为管理、屡战屡败
    *  - 营地通行证决定 最大攻击10/15次、最大击杀3/5次
+   *  - 传入 customSettings（定时任务内配置）时优先于账号预设生效
    * 结束后自动领取营地任务奖励。
    */
   const batchCampChallenge = async (customSettings) => {
@@ -2202,22 +2239,32 @@ export function createTasksClub(deps) {
     isRunning.value = true;
     shouldStop.value = false;
 
-    const settings = { ...loadCampSettings(), ...(customSettings || {}) };
-    // 兼容旧版默认值：任务级/全局保存过旧默认（竞技场阵容+屡战屡败3）时同样升级为新默认
-    if (settings.formation === "arena" && settings.maxConsecutiveFail === 3) {
-      settings.formation = "peach";
-      settings.maxConsecutiveFail = 2;
-    }
-
     selectedTokens.value.forEach((id) => {
       tokenStatus.value[id] = "waiting";
     });
+
+    // 跨账号共享的「守军已阵亡/不可挑战」黑名单（campKey → Set<nodeId>）：
+    // 同俱乐部多个账号并发挑战同一批守军时，某个账号确认守军被击败至上限（wins>=5）
+    // 或被服务器拒绝（13000070）后立即广播，其他账号不再选中该节点，
+    // 避免「守卫已阵亡仍触发挑战」导致的重复报错与无效请求
+    const campDownedMap = new Map();
 
     // 单个账号的完整营地挑战流程（由下方并发调度按设置的最大并发数执行）
     const processToken = async (tokenId) => {
       if (shouldStop.value) return;
       const token = tokens.value.find((t) => t.id === tokenId);
       tokenStatus.value[tokenId] = "running";
+
+      // 每账号独立营地挑战预设：定时任务内配置(customSettings) > 账号任务设置里的营地挑战预设 > 应用默认（未单独保存时出战阵容=盐场蟠桃预设）
+      const settings = {
+        ...loadCampChallengeSettings(tokenId),
+        ...(customSettings || {}),
+      };
+      // 兼容旧版默认值：任务级/账号保存过旧默认（竞技场阵容+屡战屡败3）时同样升级为新默认
+      if (settings.formation === "arena" && settings.maxConsecutiveFail === 3) {
+        settings.formation = "peach";
+        settings.maxConsecutiveFail = 2;
+      }
 
       // 出战阵容切换/还原状态（与竞技场战斗逻辑一致，finally 中还原）
       let campFormationSwitched = false;
@@ -2251,15 +2298,78 @@ export function createTasksClub(deps) {
             : r;
 
         // 领取营地奖励（与「营地奖励领取」同一口径 club_taskclaim）：
-        // 读取 taskClaimedMap 跳过已领取档位，其余按 confId 1~4 依次尝试领取，
+        // 读取 taskClaimedMap 跳过已领取档位（taskClaimedMap 键为 taskProgress 4~13，挑战任务
+        // taskProgress=4 → confId=1，区域档 5~13 与 confId 一致），其余按 confId 依次尝试领取，
         // 是否达标交给服务端裁决（未达标/已领取等业务码仅提示，不阻塞流程）
+        // confId 档位（抓包确认）：1=挑战次数奖励；2~4 无对应任务，不请求；
+        // 5-7=区域1通关(普通/困难/炼狱)/8-10=区域2通关(普通/困难/炼狱)/
+        // 11-13=区域3通关(普通/困难/炼狱)
         const claimCampTaskRewards = async (fallbackInfo) => {
           const CLAIM_CONF = [
-            { id: 1, name: "挑战3次奖励" },
-            { id: 2, name: "区域1全通关奖励" },
-            { id: 3, name: "区域2通关奖励" },
-            { id: 4, name: "区域3通关奖励" },
+            { id: 1, name: "挑战次数奖励" },
+            ...Array.from({ length: 9 }, (_, idx) => {
+              const id = idx + 5;
+              const NAME = {
+                5: "区域1通关奖励（普通难度）",
+                6: "区域1通关奖励（困难难度）",
+                7: "区域1通关奖励（炼狱难度）",
+                8: "区域2通关奖励（普通难度）",
+                9: "区域2通关奖励（困难难度）",
+                10: "区域2通关奖励（炼狱难度）",
+                11: "区域3通关奖励（普通难度）",
+                12: "区域3通关奖励（困难难度）",
+                13: "区域3通关奖励（炼狱难度）",
+              };
+              return { id, name: NAME[id] };
+            }),
           ];
+          // 营地声望升级 + 等级奖励领取（抓包确认：club_upgradelevel / club_claimlevelreward）
+          // siege.level = 当前声望等级；siege.levelReward = { 等级: 领取时间戳 }，已领过的等级跳过。
+          // 先补领当前等级奖励，再循环升级（升级需消耗营地货币 41003），每升一级立即领取该级奖励，
+          // 材料不足/已达上限时服务端报错即停止；过程中任何失败仅提示，不阻塞整体领奖。
+          const claimSiegeLevelRewards = async (siege) => {
+            let level = Number(siege?.level || 0);
+            const levelClaimed = new Set(
+              Object.keys(siege?.levelReward || {}).map((k) => Number(k)),
+            );
+            const logMsg = (msg, type = "info") =>
+              addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} ${msg}`, type });
+            const claimCurrentLevel = async () => {
+              if (level < 1 || levelClaimed.has(level)) return;
+              try {
+                await send("club_claimlevelreward", {}, 5000);
+                await delay();
+                levelClaimed.add(level);
+                logMsg(`营地声望 Lv${level} 等级奖励领取成功`, "success");
+              } catch (e) {
+                logMsg(`营地声望 Lv${level} 等级奖励领取：${e.message || "未知错误"}`);
+              }
+            };
+            // 1) 先补领当前等级奖励（材料不足升不了级时也能领到已达标档）
+            await claimCurrentLevel();
+            // 2) 循环升级并逐级领取
+            let upgradedCnt = 0;
+            for (let i = 0; i < 50; i++) {
+              if (shouldStop.value) break;
+              try {
+                const res = unwrap(await send("club_upgradelevel", {}, 5000));
+                const newLevel = Number(res?.siege?.level);
+                if (!newLevel || newLevel <= level) break; // 等级未提升视为不可再升
+                const prevLevel = level;
+                level = newLevel;
+                upgradedCnt++;
+                logMsg(`营地声望升级成功：Lv${prevLevel} → Lv${level}`, "success");
+                await delay();
+                await claimCurrentLevel();
+              } catch (e) {
+                logMsg(`营地声望升级停止：${e.message || "未知错误"}`);
+                break;
+              }
+            }
+            if (upgradedCnt > 0) {
+              logMsg(`营地声望共升级 ${upgradedCnt} 级并领取对应等级奖励`);
+            }
+          };
           try {
             let freshInfo = fallbackInfo;
             try {
@@ -2269,9 +2379,17 @@ export function createTasksClub(deps) {
             }
             const siege = freshInfo?.siege || fallbackInfo?.siege || {};
             const claimedMap = siege.taskClaimedMap || {};
+            // taskClaimedMap 以服务端 "taskProgress" 参数为键（4~13），与领取 confId（1、5~13）不同：
+            // 挑战任务 taskProgress=4 对应 confId=1，故需把 taskProgress 键映射为 confId 后再比较
             const claimedSet = new Set(
-              Object.keys(claimedMap).map((k) => Number(k)),
+              Object.keys(claimedMap).map((k) => {
+                const p = Number(k);
+                return p === 4 ? 1 : p; // taskProgress 4(挑战3次) → confId 1
+              }),
             );
+            // 挑战次数奖励（confId 1）当日已确认未达标（服务端无法领取）时本地按已领取跳过，
+            // 不再重复请求；营地挑战真正推进次数后会清除该记录重新尝试
+            if (isCampChallengeClaimedSkip(tokenId)) claimedSet.add(1);
             let claimCnt = 0;
             for (const conf of CLAIM_CONF) {
               if (shouldStop.value) break;
@@ -2289,11 +2407,22 @@ export function createTasksClub(deps) {
                 const errMsg = e.message || "";
                 if (errMsg.includes("13000160") || errMsg.includes("200020")) {
                   // 13000160=奖励未达标；200020=未达标奖励无法领取（服务端统一业务码）
-                  addLog({
-                    time: new Date().toLocaleTimeString(),
-                    message: `${token.name} ${conf.name}：未达标奖励无法领取`,
-                    type: "info",
-                  });
+                  // 挑战次数奖励(confId 1)门槛通常高于当日可完成次数：未达标即本地记录为
+                  // 按已领取跳过，今日后续执行不再重复请求/提示；挑战进度推进后自动清除记录
+                  if (conf.id === 1) {
+                    markCampChallengeNotMet(tokenId);
+                    addLog({
+                      time: new Date().toLocaleTimeString(),
+                      message: `${token.name} 挑战次数奖励：未达标奖励无法领取，按已领取处理，今日不再重复尝试`,
+                      type: "info",
+                    });
+                  } else {
+                    addLog({
+                      time: new Date().toLocaleTimeString(),
+                      message: `${token.name} ${conf.name}：未达标奖励无法领取`,
+                      type: "info",
+                    });
+                  }
                 } else if (/2600040|2600080|2600060|2300280/.test(errMsg)) {
                   addLog({
                     time: new Date().toLocaleTimeString(),
@@ -2313,6 +2442,49 @@ export function createTasksClub(deps) {
               addLog({
                 time: new Date().toLocaleTimeString(),
                 message: `${token.name} 本轮共领取 ${claimCnt} 项营地奖励`,
+                type: "success",
+              });
+            }
+
+            // 3. 营地声望升级 + 等级奖励领取
+            await claimSiegeLevelRewards(siege);
+
+            // 4. 营地抽奖（抓包确认：club_draw 请求 body 为空，单次调用即抽一次）
+            // 循环抽到服务端报错（每日次数用尽/活动未开放等）即停止；报错仅记录，不阻塞本账号收尾与后续账号。
+            // 成功多少次抽多少次，另加安全上限兜底防死循环（正常次数用尽时服务端报错会提前停止，上限几乎不会触发）
+            const DRAW_MAX_TIMES = 50;
+            let drawSuccessCnt = 0;
+            let drawStopReason = "";
+            for (let i = 0; i < DRAW_MAX_TIMES; i++) {
+              if (shouldStop.value) break;
+              try {
+                const drawRes = await send("club_draw", {}, 5000);
+                if (drawRes?.error) {
+                  drawStopReason = String(drawRes.error);
+                  break;
+                }
+                drawSuccessCnt++;
+                addLog({
+                  time: new Date().toLocaleTimeString(),
+                  message: `${token.name} 营地抽奖第 ${drawSuccessCnt} 次成功`,
+                  type: "success",
+                });
+              } catch (e) {
+                drawStopReason = e.message || "未知错误";
+                break;
+              }
+              await delay();
+            }
+            if (drawStopReason) {
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `${token.name} 营地抽奖停止：${drawStopReason}（累计成功 ${drawSuccessCnt} 次）`,
+                type: "info",
+              });
+            } else if (drawSuccessCnt > 0) {
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `${token.name} 营地抽奖完成，共成功 ${drawSuccessCnt} 次`,
                 type: "success",
               });
             }
@@ -2369,6 +2541,17 @@ export function createTasksClub(deps) {
         const clubInfo = unwrap(await send("club_getinfo", {}, 8000));
         const oppoDay = clubInfo?.club?.oppoMap?.[dayKey];
         const defendersRaw = oppoDay?.defenders || {};
+
+        // 并发黑名单键：按「星期 + 对阵营地」区分——同一天对阵同一敌方俱乐部的账号共享，
+        // 不同敌方（legionId 不同）的节点编号互不影响
+        const downedKey = `${dayKey}:${
+          oppoDay?.legionId || clubInfo?.club?.legionId || tokenId
+        }`;
+        let downedNodes = campDownedMap.get(downedKey);
+        if (!downedNodes) {
+          downedNodes = new Set();
+          campDownedMap.set(downedKey, downedNodes);
+        }
 
         if (Object.keys(defendersRaw).length === 0) {
           addLog({
@@ -2542,25 +2725,39 @@ export function createTasksClub(deps) {
         });
 
         // 构建防守者模型
-        const defenders = {};
-        for (let node = 1; node <= 30; node++) {
-          const d = defendersRaw[String(node)];
-          if (!d || d.roleId == null) continue;
-          const challengeCnt = Number(d.challengeCnt || 0);
-          const failCnt = Number(d.failCnt || 0);
-          const wins = challengeCnt - failCnt;
-          defenders[node] = {
-            nodeId: node,
-            roleId: d.roleId,
-            name: d.name || `节点${node}`,
-            challengeCnt,
-            failCnt,
-            wins,
-            attackable: wins < 5,
-            roleType: campNodeRole(node),
-            baseScore: campBaseScore(node),
-          };
+        let defenders = {};
+        const buildDefenders = (raw) => {
+          const map = {};
+          for (let node = 1; node <= 30; node++) {
+            const d = raw[String(node)];
+            if (!d || d.roleId == null) continue;
+            const challengeCnt = Number(d.challengeCnt || 0);
+            const failCnt = Number(d.failCnt || 0);
+            const wins = challengeCnt - failCnt;
+            map[node] = {
+              nodeId: node,
+              roleId: d.roleId,
+              name: d.name || `节点${node}`,
+              challengeCnt,
+              failCnt,
+              wins,
+              attackable: wins < 5,
+              roleType: campNodeRole(node),
+              baseScore: campBaseScore(node),
+              // 是否为镜像守军：同一玩家的重复布防（镜像节点），挑战时必须带 targetIsMirror 参数
+              mirror: !!d.mirror,
+            };
+          }
+          return map;
+        };
+        defenders = buildDefenders(defendersRaw);
+        // 开局把已阵亡（被击败满 5 次）的节点广播给同场并发账号，
+        // 避免其他账号基于旧快照继续选择该节点
+        for (const d of Object.values(defenders)) {
+          if (!d.attackable) downedNodes.add(d.nodeId);
         }
+        // 挑战过程中是否已全量刷新过防守信息（只允许一次）
+        let defendersRefreshed = false;
 
         const scoreOf = (def) => def.baseScore + campDiffBonus(def.wins);
 
@@ -2722,33 +2919,55 @@ export function createTasksClub(deps) {
           return true;
         };
 
-        // 按策略排序候选（分数从大到小，同分随机；清空区域优先先锁定区域）
-        const orderedCandidates = (abandoned) => {
+        // 按策略排序候选（分数从大到小，同分随机；清空区域优先先锁定区域）。
+        // skipRegionLock=true 时忽略区域锁定，返回全营地候选（跨区域/最弱兜底用）
+        const orderedCandidates = (
+          abandoned,
+          skipRegionLock = false,
+          ignoreTargetFilter = false,
+        ) => {
           let list = Object.values(defenders).filter(
-            (d) => d.attackable && !abandoned.has(d.nodeId) && passesTargetFilter(d),
+            (d) =>
+              d.attackable &&
+              !downedNodes.has(d.nodeId) &&
+              !abandoned.has(d.nodeId) &&
+              (ignoreTargetFilter || passesTargetFilter(d)),
           );
 
-          if (settings.strategy === "clearArea") {
+          if (settings.strategy === "clearArea" && !skipRegionLock) {
             const regionRemain = [0, 0, 0];
             for (const d of list) {
               regionRemain[campNodeRegion(d.nodeId)] += 5 - d.wins;
             }
-            let chosen = -1;
-            let min = Infinity;
-            // 剩余相同时优先下区，其次中区，最后上区
-            for (const r of [2, 1, 0]) {
-              if (regionRemain[r] > 0 && regionRemain[r] < min) {
-                min = regionRemain[r];
-                chosen = r;
+            // 指定优先清空区域（上/中/下）：该区仍有守卫时始终锁定该区集中清空；清空后回落自动选剩余最少区域
+            let chosen = CAMP_REGION_FIRST_INDEX[settings.regionFirst] ?? -1;
+            const specChosen = chosen >= 0 && regionRemain[chosen] > 0;
+            if (!specChosen) chosen = -1;
+            if (chosen < 0) {
+              let min = Infinity;
+              // 剩余相同时优先下区，其次中区，最后上区
+              for (const r of [2, 1, 0]) {
+                if (regionRemain[r] > 0 && regionRemain[r] < min) {
+                  min = regionRemain[r];
+                  chosen = r;
+                }
               }
             }
             if (chosen >= 0) {
               list = list.filter((d) => campNodeRegion(d.nodeId) === chosen);
-              addLog({
-                time: new Date().toLocaleTimeString(),
-                message: `${token.name} 清空区域优先：锁定${["上", "中", "下"][chosen]}区（剩余可击败 ${min}）`,
-                type: "info",
-              });
+              // 仅锁定区域变化时打印，避免每次选目标重复刷屏
+              if (chosen !== lastLockedRegion) {
+                lastLockedRegion = chosen;
+                addLog({
+                  time: new Date().toLocaleTimeString(),
+                  message: `${token.name} 清空区域优先：${
+                    specChosen
+                      ? `指定优先清空${CAMP_REGION_LABEL[chosen]}区`
+                      : `锁定${CAMP_REGION_LABEL[chosen]}区`
+                  }（剩余可击败 ${regionRemain[chosen]}）`,
+                  type: "info",
+                });
+              }
             }
           }
 
@@ -2773,37 +2992,158 @@ export function createTasksClub(deps) {
 
         const abandoned = new Set();
         const failStreak = {};
+        // 已提示过"仅剩唯一可挑战守军"的节点（避免反复告警）
+        const soleFightWarning = new Set();
+        // 软跳过：命中排除阵容/畏首畏尾的守军，本轮任务内不再反复判断（避免重复日志/请求）
+        const softSkip = new Set();
+        // 清空区域最近一次锁定的区域（仅锁定变化时打印，避免每轮刷屏）
+        let lastLockedRegion = -1;
+        // 同一守军挑战请求连续失败/无响应的重试上限（网络抖动或服务器偶发错误时重试，
+        // 超过上限说明该守军状态已变化，放弃换下一个，不再直接中断整个任务）
+        const MAX_REQUEST_RETRY = 3;
+        const requestFail = {};
+        // 除指定节点外，是否还有其他可挑战（可攻击、未被放弃、未被同场账号标记阵亡、通过目标筛选）的守军
+        const hasOtherFightableTarget = (exceptNodeId) =>
+          Object.values(defenders).some(
+            (d) =>
+              d.nodeId !== exceptNodeId &&
+              d.attackable &&
+              !downedNodes.has(d.nodeId) &&
+              !abandoned.has(d.nodeId) &&
+              passesTargetFilter(d),
+          );
+
+        // 营地防守信息可能在挑战过程中变化（守军被击倒/换防）：
+        // 找不到可挑战目标时全量刷新一次，并重置会话内选择状态
+        const refreshDefenders = async () => {
+          if (defendersRefreshed) return false;
+          defendersRefreshed = true;
+          try {
+            const fresh = unwrap(await send("club_getinfo", {}, 8000));
+            await delay();
+            const freshRaw = fresh?.club?.oppoMap?.[dayKey]?.defenders || {};
+            if (Object.keys(freshRaw).length === 0) return false;
+            defenders = buildDefenders(freshRaw);
+            // 以服务器最新数据为准重建并发黑名单：清除刷新前可能已过期的阵亡标记，
+            // 仅保留新快照中确实已阵亡（击败满 5 次）的节点
+            downedNodes.clear();
+            for (const d of Object.values(defenders)) {
+              if (!d.attackable) downedNodes.add(d.nodeId);
+            }
+            abandoned.clear();
+            for (const k of Object.keys(failStreak)) delete failStreak[k];
+            soleFightWarning.clear();
+            softSkip.clear();
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `${token.name} 已重新拉取营地防守信息：当前可挑战守军 ${
+                Object.values(defenders).filter((d) => d.attackable).length
+              } 人`,
+              type: "info",
+            });
+            return true;
+          } catch (e) {
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `${token.name} 刷新营地防守信息失败: ${e.message}`,
+              type: "warning",
+            });
+            return false;
+          }
+        };
+
+        // 判断单个守军是否"合适"：命中排除阵容/畏首畏尾返回原因，合适返回 null
+        const unsuitableReason = (team) => {
+          const excl = lineupExcluded(team);
+          if (excl) return `命中排除阵容[${excl}]`;
+          const strong = tooStrongReason(team);
+          if (strong)
+            return `对手${strong}过高（战力${fmtPower(team.power)}，红淬${team.redQuench}）`;
+          return null;
+        };
+
+        // 按给定候选顺序返回第一个"合适"目标；被排除/畏首畏尾跳过的守军
+        // 加入 softSkip，本轮任务后续不再反复判断（避免重复日志与重复拉取）
+        const pickSuitable = async (list, logSkip) => {
+          for (const def of list) {
+            if (softSkip.has(def.nodeId)) continue;
+            const team = await fetchTargetTeam(def);
+            const reason = unsuitableReason(team);
+            if (reason) {
+              softSkip.add(def.nodeId);
+              if (logSkip) {
+                addLog({
+                  time: new Date().toLocaleTimeString(),
+                  message: `${token.name} 跳过 ${def.name}(节点${def.nodeId})：${reason}`,
+                  type: "info",
+                });
+              }
+              continue;
+            }
+            return { def, team };
+          }
+          return null;
+        };
 
         const selectTarget = async (applyFilters) => {
           const candidates = orderedCandidates(abandoned);
           if (candidates.length === 0) return null;
 
           if (applyFilters) {
-            for (const def of candidates) {
+            // ① 当前候选（清空区域时为锁定区域）里找第一个"合适"目标
+            const hit1 = await pickSuitable(candidates, true);
+            if (hit1) return hit1;
+
+            // ② 清空区域策略：锁定区域内没有合适目标 → 放开区域限制，去其他区域找
+            if (settings.strategy === "clearArea") {
+              const hit2 = await pickSuitable(
+                orderedCandidates(abandoned, true),
+                true,
+              );
+              if (hit2) {
+                addLog({
+                  time: new Date().toLocaleTimeString(),
+                  message: `${token.name} 锁定区域无合适对手，改在其他区域挑战 ${hit2.def.name}(节点${hit2.def.nodeId})`,
+                  type: "info",
+                });
+                return hit2;
+              }
+            }
+
+            // ③ 全营地仍无合适目标 → 挑战力/红淬最低（最弱）的守军
+            const globalList = orderedCandidates(abandoned, true);
+            let weakest = null;
+            for (const def of globalList) {
               const team = await fetchTargetTeam(def);
-              const excl = lineupExcluded(team);
-              if (excl) {
-                addLog({
-                  time: new Date().toLocaleTimeString(),
-                  message: `跳过 ${def.name}(节点${def.nodeId})：命中排除阵容[${excl}]`,
-                  type: "info",
-                });
-                continue;
+              if (team?.error) continue; // 阵容获取失败的不作为"最弱"候选
+              const power = Number(team.power || 0);
+              const quench = Number(team.redQuench || 0);
+              if (
+                !weakest ||
+                power < weakest.power ||
+                (power === weakest.power && quench < weakest.quench)
+              ) {
+                weakest = { def, team, power, quench };
               }
-              const strong = tooStrongReason(team);
-              if (strong) {
-                addLog({
-                  time: new Date().toLocaleTimeString(),
-                  message: `跳过 ${def.name}(节点${def.nodeId})：对手${strong}过高（战力${fmtPower(team.power)}，红淬${team.redQuench}）`,
-                  type: "info",
-                });
-                continue;
-              }
-              return { def, team };
+            }
+            if (weakest) {
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `${token.name} 按排除/畏首畏尾均无合适对手，改挑战最弱守军 ${weakest.def.name}(节点${weakest.def.nodeId})（战力${fmtPower(weakest.power)}，红淬${weakest.quench}）`,
+                type: "warning",
+              });
+              // 最弱守军若仍超过畏首畏尾强度阈值 → 说明营地可打的真人都强于自身，
+              // 交给主循环按 behavior 决定（airdrop 保底 / pause 领奖 / useAll 硬打）
+              const weakestTooStrong = !!tooStrongReason(weakest.team);
+              return {
+                def: weakest.def,
+                team: weakest.team,
+                weakestTooStrong,
+              };
             }
             addLog({
               time: new Date().toLocaleTimeString(),
-              message: `按排除/畏首畏尾筛选后无对手，忽略这些条件重新选择`,
+              message: `${token.name} 按排除/畏首畏尾筛选后无对手，忽略这些条件重新选择`,
               type: "warning",
             });
           }
@@ -2829,9 +3169,14 @@ export function createTasksClub(deps) {
             if (upd.challengeCnt != null)
               def.challengeCnt = Number(upd.challengeCnt);
             if (upd.failCnt != null) def.failCnt = Number(upd.failCnt);
+            if (upd.mirror != null) def.mirror = !!upd.mirror;
             def.wins = def.challengeCnt - def.failCnt;
             def.attackable = def.wins < 5;
+            // 该守军已被击败至阵亡：广播给同场并发账号，避免继续挑战
+            if (!def.attackable) downedNodes.add(def.nodeId);
+            return true;
           }
+          return false;
         };
         const isWinResp = (resp) => {
           if (Array.isArray(resp?.reward) && resp.reward.length > 0) return true;
@@ -2861,17 +3206,303 @@ export function createTasksClub(deps) {
               syncCounts(resp);
               addLog({
                 time: new Date().toLocaleTimeString(),
-                message: `空投挑战虚拟对手 胜利（击败 ${killCnt}/${maxKill}，攻击 ${attackCnt}/${maxAttack}）`,
+                message: `${token.name} 空投挑战虚拟对手 胜利（击败 ${killCnt}/${maxKill}，攻击 ${attackCnt}/${maxAttack}）`,
                 type: "success",
               });
             } catch (e) {
+              // 13000030=当前营地未报名，无法进行挑战：所有挑战（真人/空投）都会被拒，
+              // 重试/换目标无意义，抛出以终止该账号的整个挑战流程
+              if (String(e?.message || "").includes("13000030")) {
+                throw new Error(
+                  "当前营地未报名，无法挑战，请先执行「营地报名」（13000030）",
+                );
+              }
               addLog({
                 time: new Date().toLocaleTimeString(),
-                message: `空投挑战失败: ${e.message}`,
+                message: `${token.name} 空投挑战失败: ${e.message}`,
                 type: "error",
               });
               break;
             }
+          }
+        };
+
+        // 「挑战奖励优先」专用分阶段保底流程（畏首畏尾/屡战屡败/无失败余地判定均不参与）：
+        //  阶段A 按挑战奖励积分从高到低强制挑战真人（不限对手强弱），每次失败即放弃该守军
+        //        换下一个，累计真人失败达到 maxAttack-6（无通行证10次→4、有通行证15次→9）后停止硬打；
+        //  阶段B 改挑全营红淬炼/战力最低的守军，最多挑战 3 次冲击杀（最容易赢的补击败数）；
+        //  阶段C 仍未打满击败则剩余次数全部空投补足——杜绝"次数还很多就提前空投"。
+        const runRewardFirstFlow = async () => {
+          const forceFailLimit = Math.max(1, maxAttack - 6);
+          let phase = "force"; // force硬打高分真人 | weakest挑最弱守军
+          let forceFails = 0;
+          let weakestLeft = 3;
+          const weakestTried = new Set(); // 保底阶段打输过的守军（换次弱）
+          let guard = 0;
+          let fallbackNotified = false; // 放开目标筛选的提示只打一次，避免刷屏
+
+          // 挑全营最弱守军：忽略目标筛选，仍尊重「排除阵容」；取不到阵容的不参与
+          const pickWeakest = async () => {
+            let best = null;
+            for (const def of Object.values(defenders)) {
+              if (!def.attackable) continue;
+              if (downedNodes.has(def.nodeId)) continue;
+              if (abandoned.has(def.nodeId)) continue;
+              if (weakestTried.has(def.nodeId)) continue;
+              const team = await fetchTargetTeam(def);
+              if (team?.error) continue;
+              if (lineupExcluded(team)) {
+                softSkip.add(def.nodeId);
+                continue;
+              }
+              const power = Number(team.power || 0);
+              const quench = Number(team.redQuench || 0);
+              if (
+                !best ||
+                power < best.power ||
+                (power === best.power && quench < best.quench)
+              ) {
+                best = { def, team, power, quench };
+              }
+            }
+            return best;
+          };
+
+          while (
+            !shouldStop.value &&
+            killCnt < maxKill &&
+            attackCnt < maxAttack &&
+            guard < 60
+          ) {
+            guard++;
+            let target = null;
+            const defName = () =>
+              target
+                ? `${target.def.name}(节点${target.def.nodeId}·${campRoleLabel(target.def.roleType)}·${campDiffLabel(target.def.wins)}·积分${scoreOf(target.def)})`
+                : "";
+
+            if (phase === "force") {
+              // 阶段A：不畏首畏尾"强制打"真人守军——先尊重「目标筛选」挑范围内高分目标；
+              // 若筛选范围内已无人（目标全被击倒/全被排除），放开难度/类型限制，
+              // 继续按奖励积分硬打剩余全部真人，杜绝"营地还有大量守军却提前转空投"。
+              const pickFirst = async (list) => {
+                for (const def of list) {
+                  if (softSkip.has(def.nodeId)) continue;
+                  const team = await fetchTargetTeam(def);
+                  if (lineupExcluded(team)) {
+                    softSkip.add(def.nodeId);
+                    continue;
+                  }
+                  return { def, team };
+                }
+                return null;
+              };
+              target = await pickFirst(orderedCandidates(abandoned));
+              if (!target) {
+                target = await pickFirst(
+                  orderedCandidates(abandoned, false, true),
+                );
+                if (target && !fallbackNotified) {
+                  fallbackNotified = true;
+                  addLog({
+                    time: new Date().toLocaleTimeString(),
+                    message: `${token.name} 目标筛选范围内已无可挑战守军，改按奖励积分硬打剩余全部真人（难度不限）`,
+                    type: "info",
+                  });
+                }
+              }
+              if (!target && !defendersRefreshed) {
+                if (await refreshDefenders()) continue;
+              }
+              if (!target) {
+                addLog({
+                  time: new Date().toLocaleTimeString(),
+                  message: `${token.name} 营地已无可挑战的真人守军（刷新后仍无），剩余次数转空投`,
+                  type: "warning",
+                });
+                break;
+              }
+            } else {
+              // 阶段B：打全营最弱守军冲击杀
+              const weakest = await pickWeakest();
+              if (!weakest) {
+                addLog({
+                  time: new Date().toLocaleTimeString(),
+                  message: `${token.name} 没有可挑战的更弱守军，剩余次数转空投`,
+                  type: "warning",
+                });
+                break;
+              }
+              target = { def: weakest.def, team: weakest.team };
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `${token.name} 改挑最弱守军 ${weakest.def.name}(节点${weakest.def.nodeId})（战力${fmtPower(weakest.power)}，红淬${weakest.quench}），保底阶段剩余 ${weakestLeft} 次`,
+                type: "warning",
+              });
+            }
+
+            const def = target.def;
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `${token.name} ${
+                phase === "weakest" ? "保底" : "强攻"
+              }挑战 ${defName()} 战力${fmtPower(target.team.power)} 红淬${target.team.redQuench}`,
+              type: "info",
+            });
+
+            let resp = null;
+            try {
+              resp = unwrap(
+                await send(
+                  "club_attack",
+                  {
+                    nodeId: def.nodeId,
+                    targetId: def.roleId,
+                    targetIsMirror: !!def.mirror,
+                    challengeCnt: def.challengeCnt,
+                    failCnt: def.failCnt,
+                    useItem: false,
+                    teamSetParams,
+                  },
+                  10000,
+                ),
+              );
+            } catch (e) {
+              // 13000030=当前营地未报名，无法进行挑战：真人/空投挑战都会被服务端拒绝，
+              // 重试与换目标均无意义，抛出以终止该账号的整个挑战流程
+              if (String(e?.message || "").includes("13000030")) {
+                throw new Error(
+                  "当前营地未报名，无法挑战，请先执行「营地报名」（13000030）",
+                );
+              }
+              // 已被击败/不可挑战：放弃该守军，换下一个
+              if (String(e?.message || "").includes("13000070")) {
+                delete requestFail[def.nodeId];
+                def.wins = Math.max(def.wins, 5);
+                def.attackable = false;
+                downedNodes.add(def.nodeId);
+                abandoned.add(def.nodeId);
+                addLog({
+                  time: new Date().toLocaleTimeString(),
+                  message: `${token.name} ${def.name}(节点${def.nodeId}) 已被击败或当前不可挑战(13000070)，放弃并重新选择`,
+                  type: "warning",
+                });
+                await delay();
+                continue;
+              }
+              requestFail[def.nodeId] = (requestFail[def.nodeId] || 0) + 1;
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `${token.name} 挑战 ${def.name} 请求失败(${requestFail[def.nodeId]}/${MAX_REQUEST_RETRY}): ${e.message}`,
+                type: "error",
+              });
+              if (requestFail[def.nodeId] >= MAX_REQUEST_RETRY) {
+                delete requestFail[def.nodeId];
+                abandoned.add(def.nodeId);
+                addLog({
+                  time: new Date().toLocaleTimeString(),
+                  message: `${token.name} 挑战 ${def.name} 连续请求失败 ${MAX_REQUEST_RETRY} 次，放弃该守军并重新选择`,
+                  type: "warning",
+                });
+              }
+              await delay();
+              continue;
+            }
+            await delay();
+            if (!resp) {
+              requestFail[def.nodeId] = (requestFail[def.nodeId] || 0) + 1;
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `${token.name} 挑战 ${def.name} 无响应(${requestFail[def.nodeId]}/${MAX_REQUEST_RETRY})`,
+                type: "error",
+              });
+              if (requestFail[def.nodeId] >= MAX_REQUEST_RETRY) {
+                delete requestFail[def.nodeId];
+                abandoned.add(def.nodeId);
+                addLog({
+                  time: new Date().toLocaleTimeString(),
+                  message: `${token.name} 挑战 ${def.name} 连续无响应 ${MAX_REQUEST_RETRY} 次，放弃该守军并重新选择`,
+                  type: "warning",
+                });
+              }
+              continue;
+            }
+
+            syncCounts(resp);
+            clearCampChallengeNotMet(tokenId);
+            // 真实发起一次有效挑战（无论胜负）：保底阶段名额 -1，最多打 3 次
+            if (phase === "weakest") weakestLeft--;
+            const defSynced = syncDefender(resp, def.nodeId);
+            const win = isWinResp(resp);
+
+            if (win) {
+              delete requestFail[def.nodeId];
+              if (!defSynced && def.wins < 5) {
+                def.wins += 1;
+                def.attackable = def.wins < 5;
+              }
+              if (!def.attackable) downedNodes.add(def.nodeId);
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `${token.name} 胜利：击败守军 ${def.name}（击败 ${killCnt}/${maxKill}，攻击 ${attackCnt}/${maxAttack}）`,
+                type: "success",
+              });
+              if (killCnt >= maxKill) break;
+              // 保底阶段名额用尽仍未打满 → 退出由下方阶段C空投补足
+              if (phase === "weakest" && weakestLeft <= 0) {
+                addLog({
+                  time: new Date().toLocaleTimeString(),
+                  message: `${token.name} 最弱守军挑战 3 次仍未打满击败，剩余次数转空投补足`,
+                  type: "warning",
+                });
+                break;
+              }
+              // 未打满继续挑战（高分目标可能再次入选，直到被击败至阵亡）
+            } else {
+              delete requestFail[def.nodeId];
+              if (phase === "force") {
+                forceFails++;
+                abandoned.add(def.nodeId); // 打输即放弃该守军，强制轮换不同真人
+                addLog({
+                  time: new Date().toLocaleTimeString(),
+                  message: `${token.name} 失败：挑战守军 ${def.name}（真人累计失败 ${forceFails}/${forceFailLimit}）`,
+                  type: "error",
+                });
+                if (forceFails >= forceFailLimit) {
+                  addLog({
+                    time: new Date().toLocaleTimeString(),
+                    message: `${token.name} 真人挑战累计失败 ${forceFails} 次，停止硬打，改挑红淬/战力最低守军冲击杀（最多3次）`,
+                    type: "warning",
+                  });
+                  phase = "weakest";
+                }
+              } else {
+                weakestTried.add(def.nodeId);
+                addLog({
+                  time: new Date().toLocaleTimeString(),
+                  message: `${token.name} 失败：保底最弱守军 ${def.name}（保底阶段剩余 ${weakestLeft} 次）`,
+                  type: "error",
+                });
+                if (weakestLeft <= 0) {
+                  addLog({
+                    time: new Date().toLocaleTimeString(),
+                    message: `${token.name} 最弱守军挑战 3 次仍未打满击败，剩余次数转空投补足`,
+                    type: "warning",
+                  });
+                  break;
+                }
+              }
+            }
+          }
+
+          // 阶段C：仍缺击败数且还有攻击次数 → 空投（必胜）补足，收尾阶段统一领奖
+          if (!shouldStop.value && killCnt < maxKill && attackCnt < maxAttack) {
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `${token.name} 转入空投补足剩余击败次数`,
+              type: "warning",
+            });
+            await doAirdrop();
           }
         };
 
@@ -2894,14 +3525,23 @@ export function createTasksClub(deps) {
             message: `${token.name} 已达今日上限，跳过真人挑战`,
             type: "info",
           });
-        } else {
-          const strategyLabel =
-            settings.strategy === "rewardFirst"
-              ? "挑战奖励优先"
-              : "清空区域优先";
+        } else if (settings.strategy === "rewardFirst") {
+          // 「挑战奖励优先」走上方 runRewardFirstFlow 分阶段保底：
+          // 阶段A 硬打高分真人（不畏首畏尾），累计真人失败达到上限后停打；
+          // 阶段B 改挑全营红淬/战力最低守军最多 3 次；阶段C 剩余次数空投补足。
           addLog({
             time: new Date().toLocaleTimeString(),
-            message: `${token.name} 策略：${strategyLabel}`,
+            message: `${token.name} 策略：挑战奖励优先（先硬打真人，累计失败 ${Math.max(1, maxAttack - 6)} 次后转最弱守军≤3次，最后空投补足）`,
+            type: "info",
+          });
+          await runRewardFirstFlow();
+        } else {
+          const regionIdx = CAMP_REGION_FIRST_INDEX[settings.regionFirst] ?? -1;
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `${token.name} 策略：清空区域优先${
+              regionIdx >= 0 ? `（指定优先清空${CAMP_REGION_LABEL[regionIdx]}区）` : ""
+            }`,
             type: "info",
           });
 
@@ -2916,6 +3556,12 @@ export function createTasksClub(deps) {
             guard++;
             if (!current) {
               current = await selectTarget(true);
+              // 暂时没有候选：防守信息可能已变化（守军被击倒/换防），先全量刷新一次再试
+              if (!current && !defendersRefreshed) {
+                if (await refreshDefenders()) {
+                  current = await selectTarget(true);
+                }
+              }
               if (!current) {
                 addLog({
                   time: new Date().toLocaleTimeString(),
@@ -2927,17 +3573,46 @@ export function createTasksClub(deps) {
                 }
                 break;
               }
+              if (
+                current.weakestTooStrong &&
+                settings.behavior === "airdrop"
+              ) {
+                // 畏首畏尾筛选后营地已无「合适」目标（可挑战真人都高于阈值）且行为=空投：
+                // 与「挑战奖励优先」保持一致的分阶段保底——不再因最弱守军连败
+                // maxConsecutiveFail 次就提前空投收场，而是转入 runRewardFirstFlow：
+                // 先按奖励积分强制轮换剩余真人（畏首畏尾不再设限，累计失败预算
+                // maxAttack-6），再挑全营最弱守军≤3 次，剩余攻击次数一律留到最后
+                // 空投补足——杜绝「攻击次数还很多却先把每日 3 次空投用完就停」
+                addLog({
+                  time: new Date().toLocaleTimeString(),
+                  message: `${token.name} 畏首畏尾范围内已无合适真人，转入「挑战奖励优先」式分阶段保底：先轮流硬打剩余真人守军，最后保留次数空投补足`,
+                  type: "warning",
+                });
+                await runRewardFirstFlow();
+                break;
+              }
+              if (current.weakestTooStrong) {
+                // 纸面判断：全营地可挑战的真人都强于畏首畏尾阈值（大多打不过）。
+                // pause/useAll 不再直接转空投/暂停收场——胜负存在临场波动，先给最弱守军
+                // maxConsecutiveFail 次实战机会；连败到上限仍赢不了时，
+                // 由下方失败分支按行为设置收尾（airdrop 空投补击败数 / pause 暂停领奖）
+                addLog({
+                  time: new Date().toLocaleTimeString(),
+                  message: `${token.name} 可挑战的真人守军均高于畏首畏尾阈值，先试打最弱守军 ${current.def.name}(节点${current.def.nodeId})，连败${settings.maxConsecutiveFail}次赢不了再按行为处理`,
+                  type: "warning",
+                });
+              }
               const newDef = current.def;
               const newTeam = current.team;
               addLog({
                 time: new Date().toLocaleTimeString(),
-                message: `挑战 ${newDef.name}（节点${newDef.nodeId}·${campRoleLabel(newDef.roleType)}·${campDiffLabel(newDef.wins)}·积分${scoreOf(newDef)}）战力${fmtPower(newTeam.power)} 红淬${newTeam.redQuench}`,
+                message: `${token.name} 挑战 ${newDef.name}（节点${newDef.nodeId}·${campRoleLabel(newDef.roleType)}·${campDiffLabel(newDef.wins)}·积分${scoreOf(newDef)}）战力${fmtPower(newTeam.power)} 红淬${newTeam.redQuench}`,
                 type: "info",
               });
             } else {
               addLog({
                 time: new Date().toLocaleTimeString(),
-                message: `继续挑战 ${current.def.name}（连续失败 ${failStreak[current.def.nodeId] || 0}/${settings.maxConsecutiveFail}）`,
+                message: `${token.name} 继续挑战 ${current.def.name}（连续失败 ${failStreak[current.def.nodeId] || 0}/${settings.maxConsecutiveFail}）`,
                 type: "info",
               });
             }
@@ -2952,6 +3627,7 @@ export function createTasksClub(deps) {
                   {
                     nodeId: def.nodeId,
                     targetId: def.roleId,
+                    targetIsMirror: !!def.mirror,
                     challengeCnt: def.challengeCnt,
                     failCnt: def.failCnt,
                     useItem: false,
@@ -2961,47 +3637,153 @@ export function createTasksClub(deps) {
                 ),
               );
             } catch (e) {
+              // 13000030=当前营地未报名，无法进行挑战：真人/空投挑战都会被服务端拒绝，
+              // 重试与换目标均无意义，抛出以终止该账号的整个挑战流程
+              if (String(e?.message || "").includes("13000030")) {
+                throw new Error(
+                  "当前营地未报名，无法挑战，请先执行「营地报名」（13000030）",
+                );
+              }
+              // 服务器业务拒绝 13000070：该守军已被击败至阵亡/当前不可挑战（批量并发时
+              // 常见——其他账号已把该守军击败满 5 次）。重试无意义，立即放弃该守军并
+              // 广播给同场账号，换下一个目标继续，不再当网络错误重复重试刷屏
+              if (String(e?.message || "").includes("13000070")) {
+                delete requestFail[def.nodeId];
+                def.wins = Math.max(def.wins, 5);
+                def.attackable = false;
+                downedNodes.add(def.nodeId);
+                current = null;
+                addLog({
+                  time: new Date().toLocaleTimeString(),
+                  message: `${token.name} ${def.name}(节点${def.nodeId}) 已被击败或当前不可挑战(13000070)，放弃该守军并重新选择目标`,
+                  type: "warning",
+                });
+                await delay();
+                continue;
+              }
+              requestFail[def.nodeId] = (requestFail[def.nodeId] || 0) + 1;
               addLog({
                 time: new Date().toLocaleTimeString(),
-                message: `挑战 ${def.name} 请求失败: ${e.message}`,
+                message: `${token.name} 挑战 ${def.name} 请求失败(${requestFail[def.nodeId]}/${MAX_REQUEST_RETRY}): ${e.message}`,
                 type: "error",
               });
-              break;
+              if (requestFail[def.nodeId] >= MAX_REQUEST_RETRY) {
+                // 连续多次请求失败：大概率该守军状态已变化（被击倒/换防等），
+                // 放弃当前守军，重新选下一个目标继续，而不是中断整个任务
+                delete requestFail[def.nodeId];
+                abandoned.add(def.nodeId);
+                current = null;
+                addLog({
+                  time: new Date().toLocaleTimeString(),
+                  message: `${token.name} 挑战 ${def.name} 连续请求失败 ${MAX_REQUEST_RETRY} 次，放弃该守军并重新选择`,
+                  type: "warning",
+                });
+              }
+              await delay();
+              continue;
             }
             await delay();
-            if (!resp) break;
+            if (!resp) {
+              requestFail[def.nodeId] = (requestFail[def.nodeId] || 0) + 1;
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `${token.name} 挑战 ${def.name} 无响应(${requestFail[def.nodeId]}/${MAX_REQUEST_RETRY})`,
+                type: "error",
+              });
+              if (requestFail[def.nodeId] >= MAX_REQUEST_RETRY) {
+                delete requestFail[def.nodeId];
+                abandoned.add(def.nodeId);
+                current = null;
+                addLog({
+                  time: new Date().toLocaleTimeString(),
+                  message: `${token.name} 挑战 ${def.name} 连续无响应 ${MAX_REQUEST_RETRY} 次，放弃该守军并重新选择`,
+                  type: "warning",
+                });
+              }
+              continue;
+            }
 
             syncCounts(resp);
-            syncDefender(resp, def.nodeId);
+            // 真实发起了一次有效挑战（无论胜负）：清除挑战次数奖励(confId 1)的
+            // 当日未达标记录，让收场领奖阶段重新尝试领取（进度可能已推进达标）
+            clearCampChallengeNotMet(tokenId);
+            // 挑战响应若携带权威防守数据则同步该守军进度；否则返回 false
+            const defSynced = syncDefender(resp, def.nodeId);
             const win = isWinResp(resp);
 
             if (win) {
               failStreak[def.nodeId] = 0;
+              delete requestFail[def.nodeId];
+              // 守卫被击败一次：响应未携带权威防守数据时本地推演 wins+1（挑战成功必 +1），
+              // 从而能及时识别守军被击败满 5 次阵亡并广播给同场并发账号，
+              // 避免其他账号仍基于旧快照继续挑战已阵亡守军
+              if (!defSynced && def.wins < 5) {
+                def.wins += 1;
+                def.attackable = def.wins < 5;
+              }
+              if (!def.attackable) downedNodes.add(def.nodeId);
               current = null; // 胜利后按规则重新选择对手
               addLog({
                 time: new Date().toLocaleTimeString(),
-                message: `胜利：${def.name}（击败 ${killCnt}/${maxKill}，攻击 ${attackCnt}/${maxAttack}）`,
+                message: `${token.name} 胜利：击败守军 ${def.name}（击败 ${killCnt}/${maxKill}，攻击 ${attackCnt}/${maxAttack}）`,
                 type: "success",
               });
             } else {
               failStreak[def.nodeId] = (failStreak[def.nodeId] || 0) + 1;
               addLog({
                 time: new Date().toLocaleTimeString(),
-                message: `失败：${def.name}（连续失败 ${failStreak[def.nodeId]}/${settings.maxConsecutiveFail}）`,
+                message: `${token.name} 失败：挑战守军 ${def.name}（连续失败 ${failStreak[def.nodeId]}/${settings.maxConsecutiveFail}）`,
                 type: "error",
               });
+              // 最弱守军（纸面已高于畏首畏尾阈值）连败到上限仍赢不了 → 说明营地
+              // 可挑战真人都没把握：直接按行为设置收尾（airdrop 空投补击败数 /
+              // pause 暂停领奖），不再换一个同样打不过的目标反复白送攻击次数；
+              // useAll 跳过该收尾，按原逻辑把次数打完
+              if (
+                current?.weakestTooStrong &&
+                settings.behavior !== "useAll" &&
+                failStreak[def.nodeId] >= Number(settings.maxConsecutiveFail)
+              ) {
+                addLog({
+                  time: new Date().toLocaleTimeString(),
+                  message:
+                    settings.behavior === "airdrop"
+                      ? `${token.name} 最弱守军 ${def.name} 连败 ${failStreak[def.nodeId]} 次仍打不过，真人守军均无把握，转空投完成剩余次数`
+                      : `${token.name} 最弱守军 ${def.name} 连败 ${failStreak[def.nodeId]} 次仍打不过，真人守军均无把握，按设置暂停真人挑战直接领奖`,
+                  type: "warning",
+                });
+                if (settings.behavior === "airdrop") {
+                  await doAirdrop();
+                }
+                break;
+              }
               if (
                 failStreak[def.nodeId] >= Number(settings.maxConsecutiveFail)
               ) {
-                abandoned.add(def.nodeId);
-                current = null; // 达到上限，切换对手（选择时排除已放弃节点）
-                addLog({
-                  time: new Date().toLocaleTimeString(),
-                  message: `连续 ${failStreak[def.nodeId]} 次失败，放弃 ${def.name} 并切换对手`,
-                  type: "warning",
-                });
+                // 屡战屡败保护：仅当营地里还有其他可挑战守军时才放弃当前对手换人；
+                // 若已是最后一个可挑战守军，则不放弃，继续挑战以尽量打满击败次数
+                if (hasOtherFightableTarget(def.nodeId)) {
+                  abandoned.add(def.nodeId);
+                  current = null; // 达到上限，切换对手（选择时排除已放弃节点）
+                  addLog({
+                    time: new Date().toLocaleTimeString(),
+                    message: `${token.name} 连续 ${failStreak[def.nodeId]} 次失败，放弃 ${def.name} 并切换对手`,
+                    type: "warning",
+                  });
+                } else {
+                  if (!soleFightWarning.has(def.nodeId)) {
+                    soleFightWarning.add(def.nodeId);
+                    addLog({
+                      time: new Date().toLocaleTimeString(),
+                      message: `${token.name} 营地内已无其他可挑战的真人对手，继续挑战 ${def.name} 直到打满次数`,
+                      type: "warning",
+                    });
+                  }
+                  // 无其他可挑战对手时不放弃：重置连败计数，继续挑战同一守军
+                  failStreak[def.nodeId] = 0;
+                }
               }
-              // 未达上限：保持 current，继续挑战同一对手
+              // 未达上限（或唯一守军继续挑战）：保持 current，继续挑战同一对手
             }
 
             // 无失败余地判定
@@ -3013,7 +3795,7 @@ export function createTasksClub(deps) {
               if (settings.behavior === "airdrop") {
                 addLog({
                   time: new Date().toLocaleTimeString(),
-                  message: `剩余攻击已无失败余地（剩余${remainingAttacks}次/还需击败${maxKill - killCnt}人），转空投保底`,
+                  message: `${token.name} 剩余攻击已无失败余地（剩余${remainingAttacks}次/还需击败${maxKill - killCnt}人），转空投保底`,
                   type: "warning",
                 });
                 await doAirdrop();
@@ -3021,7 +3803,7 @@ export function createTasksClub(deps) {
               } else if (settings.behavior === "pause") {
                 addLog({
                   time: new Date().toLocaleTimeString(),
-                  message: `剩余攻击已无失败余地，按设置暂停真人挑战，直接领奖`,
+                  message: `${token.name} 剩余攻击已无失败余地，按设置暂停真人挑战，直接领奖`,
                   type: "warning",
                 });
                 break;
