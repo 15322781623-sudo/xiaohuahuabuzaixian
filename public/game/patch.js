@@ -1298,29 +1298,46 @@
             if (_lifeDone) return;
             var GS = null;
             var _names = ['GlobalSignal', 'GlobalSignals', 'SignalManager', 'GlobalSignalManager'];
+            var _probe = '';
             for (var i = 0; i < _names.length; i++) {
                 try {
                     var m = window.__require && window.__require(_names[i]);
-                    if (m && m.GameHide && m.GameShow) { GS = m; break; }
+                    if (!m) continue;
+                    // 模块导出形如 { GlobalSignal: { GameHide, GameShow, ... } }，信号容器在第二层。
+                    // 此前直接读 m.GameHide 恒为 undefined，看门狗永远拿不到信号（反复「已尝试 N 次」）。
+                    var cand = m.GlobalSignal || m.default || m;
+                    if (cand && cand.GameHide && cand.GameShow) { GS = cand; break; }
+                    if (!_probe) {
+                        try { _probe = _names[i] + '[' + Object.keys(m).slice(0, 8).join(',') + ']'; } catch (e) { _probe = _names[i] + '[?]'; }
+                    }
                 } catch (e) {}
             }
             if (!GS) { try { GS = window.GlobalSignal; } catch (e) {} }
+            if (!GS) { try { GS = window.GlobalSignal && window.GlobalSignal.GlobalSignal; } catch (e) {} }
             if (!GS || !GS.GameHide || !GS.GameShow) {
                 _lifeTried++;
                 // 拿不到时必须留痕：否则无法区分「补丁没生效」和「游戏本来就没派发 hide」
                 if (_lifeTried === 20 || _lifeTried % 40 === 0) {
-                    console.warn('[Patch ' + PATCH_VERSION + '] 生命周期看门狗仍未拿到 GlobalSignal（已尝试 ' + _lifeTried + ' 次）');
+                    console.warn('[Patch ' + PATCH_VERSION + '] 生命周期看门狗仍未拿到 GlobalSignal（已尝试 ' + _lifeTried + ' 次，__require=' + (typeof window.__require) + '，模块导出=' + (_probe || '无') + '）');
                 }
                 return;
             }
             try {
-                GS.GameHide.add(function () {
+                var _bind = (typeof GS.GameHide.add === 'function') ? 'add' : ((typeof GS.GameHide.on === 'function') ? 'on' : '');
+                if (!_bind) {
+                    console.warn('[Patch ' + PATCH_VERSION + '] 生命周期看门狗：GameHide 无 add/on 绑定接口，放弃注入');
+                    _lifeDone = true;
+                    return;
+                }
+                GS.GameHide[_bind](function () {
                     setTimeout(function () {
-                        try { GS.GameShow.dispatch(0); } catch (e) {}
+                        var s = GS.GameShow;
+                        try { if (typeof s.dispatch === 'function') { s.dispatch(0); return; } } catch (e) {}
+                        try { if (typeof s.emit === 'function') { s.emit(0); } } catch (e) {}
                     }, 800);
                 }, null);
                 _lifeDone = true;
-                console.log('[Patch ' + PATCH_VERSION + '] 生命周期看门狗已注入: GameHide 后将自动补发 GameShow');
+                console.log('[Patch ' + PATCH_VERSION + '] 生命周期看门狗已注入（' + _bind + '）: GameHide 后将自动补发 GameShow');
             } catch (e) {}
         }
         var _lifeTimer = setInterval(function () {
