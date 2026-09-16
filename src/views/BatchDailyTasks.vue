@@ -1091,13 +1091,43 @@
                 >
                   营地空投挑战
                 </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('batchAirdropClaim', '营地奖励领取', batchAirdropClaim)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  营地奖励领取
-                </n-button>
+                <n-popover trigger="click" placement="bottom">
+                  <template #trigger>
+                    <n-button
+                      size="small"
+                      :disabled="isRunning || selectedTokens.length === 0"
+                    >
+                      营地奖励领取 ▾
+                    </n-button>
+                  </template>
+                  <div style="padding: 4px; min-width: 160px;">
+                    <div style="margin-bottom: 8px; font-weight: 500;">选择领取类型：</div>
+                    <n-checkbox-group v-model:value="campClaimTypes">
+                      <n-space vertical :size="4">
+                        <n-checkbox
+                          v-for="opt in campClaimOptions"
+                          :key="opt.value"
+                          :value="opt.value"
+                        >
+                          {{ opt.label }}
+                        </n-checkbox>
+                      </n-space>
+                    </n-checkbox-group>
+                    <div style="margin-top: 6px; font-size: 12px; color: var(--text-tertiary);">
+                      篝火抽奖会消耗抽奖次数，默认不勾选
+                    </div>
+                    <n-button
+                      type="primary"
+                      size="small"
+                      block
+                      style="margin-top: 8px;"
+                      :disabled="campClaimTypes.length === 0"
+                      @click="executeCampClaim"
+                    >
+                      执行
+                    </n-button>
+                  </div>
+                </n-popover>
                 <n-button
                   size="small"
                   @click="executeManualTaskWithRecord('batchSaltFieldDig', '盐场刨地', batchSaltFieldDig)"
@@ -1180,6 +1210,14 @@
                   :disabled="isRunning || selectedTokens.length === 0"
                 >
                   十殿星级挑战
+                </n-button>
+                <n-button
+                  size="small"
+                  @click="openStarChallengePresetModal"
+                  :disabled="isRunning || selectedTokens.length === 0"
+                  title="批量设置选中账号的「星级挑战每关强制挑战次数」（0=不启用强制，默认 3）"
+                >
+                  星级挑战预设
                 </n-button>
                 <n-button
                   size="small"
@@ -2035,9 +2073,11 @@
               <n-select v-model:value="currentSettings.dailyBossTimes" :options="dailyBossTimesOptions" size="small" />
             </div>
             <div class="st-field">
-              <label class="st-label">星级挑战每关最大尝试次数</label>
-              <n-input-number v-model:value="currentSettings.starChallengeAttempts" :min="1" :max="5" :step="1" size="small" style="width: 100;" />
-              <div class="st-hint">默认 3 次，总 5 次，建议根据账号实力调整（1-5 次）</div>
+              <label class="st-label">星级挑战每关挑战次数（强制）</label>
+              <n-input-number v-model:value="currentSettings.starChallengeAttempts" :min="0" :max="5" :step="1" size="small" style="width: 100;" />
+              <div class="st-hint">
+                0 = 不启用强制性（每次每关最多尝试 3 次，拿到星级即停，已有星级的关卡跳过）；1-5 = 每天每关强制打满 N 次（不看星数，已拿 1~2 星的关卡照样打）。默认 3；当天重复执行只补差额，不会把已打满的关卡再打一遍；服务端每关每天上限 5 次
+              </div>
             </div>
           </div>
         </div>
@@ -2275,9 +2315,9 @@
               <n-select v-model:value="currentTemplate.dailyBossTimes" :options="dailyBossTimesOptions" size="small" />
             </div>
             <div class="st-field">
-              <label class="st-label">星级挑战每关最大尝试次数</label>
-              <n-input-number v-model:value="currentTemplate.starChallengeAttempts" :min="1" :max="5" :step="1" size="small" style="width: 100;" />
-              <div class="st-hint">默认 3 次，总 5 次</div>
+              <label class="st-label">星级挑战每关挑战次数（强制）</label>
+              <n-input-number v-model:value="currentTemplate.starChallengeAttempts" :min="0" :max="5" :step="1" size="small" style="width: 100;" />
+              <div class="st-hint">0 = 不启用强制性；1-5 = 每天每关强制打满 N 次（不看星数）。默认 3；当天重复执行只补差额</div>
             </div>
           </div>
         </div>
@@ -4733,6 +4773,29 @@
               </div>
             </div>
           </div>
+
+          <!-- 营地奖励领取配置 -->
+          <div v-if="taskForm.selectedTasks.includes('batchAirdropClaim')" class="task-config-card">
+            <div class="config-card-header">
+              <span class="config-card-title">🏕️ 营地奖励领取 - 选择领取类型</span>
+            </div>
+            <div class="config-card-content">
+              <n-alert type="info" size="small" style="margin-bottom: 12px;">
+                只执行勾选的项；篝火抽奖会消耗抽奖次数（默认不勾选）。营地挑战收场领奖不再自动抽奖
+              </n-alert>
+              <n-checkbox-group v-model:value="taskForm.campClaimTypes">
+                <n-space vertical :size="4">
+                  <n-checkbox
+                    v-for="opt in campClaimOptions"
+                    :key="opt.value"
+                    :value="opt.value"
+                  >
+                    {{ opt.label }}
+                  </n-checkbox>
+                </n-space>
+              </n-checkbox-group>
+            </div>
+          </div>
         </div>
         
         <!-- 不上线时段开关 -->
@@ -4781,6 +4844,53 @@
         <div style="display: flex; justify-content: flex-end; gap: 12px; width: 100%;">
           <n-button @click="showCampChallengeModal = false">取消</n-button>
           <n-button type="primary" @click="saveCampChallengePreset">保存到选中账号</n-button>
+        </div>
+      </template>
+    </n-modal>
+
+    <!-- 星级挑战预设 Modal -->
+    <n-modal
+      v-model:show="showStarChallengeModal"
+      preset="card"
+      title="⭐ 星级挑战预设"
+      style="width: 95%; max-width: 520px"
+      :mask-closable="false"
+    >
+      <div v-if="selectedTokens.length > 0" style="margin-bottom: 12px;">
+        <n-alert type="info" size="small">
+          将保存到 {{ selectedTokens.length }} 个选中账号（每账号独立，写入账号设置的同一字段；
+          单个账号也可在「⚙️ 设置」里单独调整）
+        </n-alert>
+      </div>
+      <div class="st-field">
+        <label class="st-label">星级挑战每关强制挑战次数</label>
+        <n-input-number
+          v-model:value="starChallengeForm"
+          :min="0"
+          :max="5"
+          :step="1"
+          size="small"
+          style="width: 100%;"
+        />
+        <div class="st-hint">
+          0 = 不启用强制性（每次每关最多尝试 3 次，拿到星级即停，已有星级的关卡跳过）；1-5 = 每天每关
+          强制打满 N 次（设 3 就每关打 3 次、设 5 就每关打 5 次；已拿 1~2 星的关卡照样打）。默认 3。
+          次数按「服务端本关今日已打次数」记账，所以当天重复执行只会补差额——设 5 且今天已打满 5 次会全部跳过，
+          设 3 且今天已打 3 次同样跳过；已达 3 星与次数已满的关卡仍会跳过。
+        </div>
+        <div style="margin-top: 8px; display: flex; gap: 8px;">
+          <n-button size="tiny" @click="starChallengeForm = 0">不启用（0）</n-button>
+          <n-button size="tiny" @click="starChallengeForm = 3">默认（3）</n-button>
+          <n-button size="tiny" @click="starChallengeForm = 5">打满（5）</n-button>
+        </div>
+        <div class="st-hint" style="margin-top: 8px;">
+          当前选择：{{ describeStarChallengeAttempts(starChallengeForm) }}
+        </div>
+      </div>
+      <template #footer>
+        <div style="display: flex; justify-content: flex-end; gap: 12px; width: 100%;">
+          <n-button @click="showStarChallengeModal = false">取消</n-button>
+          <n-button type="primary" @click="saveStarChallengePreset">保存到选中账号</n-button>
         </div>
       </template>
     </n-modal>
@@ -4991,7 +5101,7 @@
             </div>
 
             <n-divider title-placement="left" style="margin: 16px 0 12px 0">
-              <span style="font-size: 14px; font-weight: 600;">📝 子任务延迟 / 🎁 奖励领取 / ⚡ 单账号加速</span>
+              <span style="font-size: 14px; font-weight: 600;">📝 子任务延迟 / 🎁 奖励领取 / ⭐ 星级挑战 / ⚡ 单账号加速</span>
             </n-divider>
             <div style="display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-start;">
               <!-- 子任务间延迟 -->
@@ -5014,6 +5124,16 @@
                   @update:value="autoSaveBatchSettings"
                 />
               </div>
+              <!-- 星级挑战命令间隔 -->
+              <div class="setting-item-responsive" style="flex: 1; min-width: 0; min-width: 140px;">
+                <label class="setting-label-responsive" title="十殿星级挑战每条命令之间的等待时间(ms)，独立于其它功能模块；单账号卡片 / 批量任务 / 游戏状态页三条执行路径统一读取">星级挑战(ms)</label>
+                <n-input-number
+                  v-model:value="batchSettings.starChallengeCommandDelay"
+                  :min="50" :max="5000" :step="50"
+                  size="small" class="input-responsive"
+                  @update:value="autoSaveBatchSettings"
+                />
+              </div>
               <!-- 单账号智能加速 -->
               <div class="setting-item-responsive" style="flex: 1.5; min-width: 180px;">
                 <label class="setting-label-responsive" title="仅选拯1个账号执行时，自动降低延迟加快执行速度">单账号加速</label>
@@ -5029,7 +5149,7 @@
               </div>
             </div>
             <div style="font-size: 11px; color: var(--text-color-3); line-height: 1.5; margin-top: 4px;">
-              子任务间 {{ batchSettings.dailySubtaskDelay }}ms · 奖励领取间 {{ batchSettings.rewardClaimDelay }}ms · 
+              子任务间 {{ batchSettings.dailySubtaskDelay }}ms · 奖励领取间 {{ batchSettings.rewardClaimDelay }}ms · 星级挑战 {{ batchSettings.starChallengeCommandDelay }}ms · 
               <template v-if="batchSettings.singleAccountSpeedUp">
                 加速 {{ batchSettings.singleAccountMultiplier }}×（快速 {{ Math.round(batchSettings.delayGroups.fast * batchSettings.singleAccountMultiplier) }}ms，标准 {{ Math.round(batchSettings.delayGroups.normal * batchSettings.singleAccountMultiplier) }}ms，战斗 {{ Math.round(batchSettings.delayGroups.battle * batchSettings.singleAccountMultiplier) }}ms，重度 {{ Math.round(batchSettings.delayGroups.heavy * batchSettings.singleAccountMultiplier) }}ms）
               </template>
@@ -5065,6 +5185,18 @@
               <div class="setting-item-responsive">
                 <label class="setting-label-responsive">重连等待 (ms)</label>
                 <n-input-number v-model:value="batchSettings.reconnectDelay" :min="100" :max="10000" :step="100" size="small" class="input-responsive" />
+              </div>
+              <div class="setting-item-responsive">
+                <label class="setting-label-responsive" title="本轮账号全部跑完后，把因连接问题未完成的账号统一等待一段时间再自动重跑（限流多为短时窗口，冷却后往往就能连上）">连接失败自动补跑</label>
+                <n-switch v-model:value="batchSettings.retryConnectionFailures" size="small" @update:value="autoSaveBatchSettings" />
+              </div>
+              <div class="setting-item-responsive">
+                <label class="setting-label-responsive" title="补跑前的冷却时间，给服务端限流窗口留出恢复时间">补跑冷却(分钟)</label>
+                <n-input-number v-model:value="batchSettings.connectionRetryDelayMinutes" :min="0" :max="60" :step="1" size="small" class="input-responsive" :disabled="!batchSettings.retryConnectionFailures" @update:value="autoSaveBatchSettings" />
+              </div>
+              <div class="setting-item-responsive">
+                <label class="setting-label-responsive" title="最多补跑几轮（每轮之间再冷却一次），补跑仍失败的账号才最终判为失败">补跑轮数</label>
+                <n-input-number v-model:value="batchSettings.connectionRetryRounds" :min="0" :max="5" :step="1" size="small" class="input-responsive" :disabled="!batchSettings.retryConnectionFailures" @update:value="autoSaveBatchSettings" />
               </div>
             </div>
             
@@ -6712,6 +6844,16 @@ import {
   loadCampChallengeSettings,
   saveCampChallengeSettings,
 } from "@/utils/batch/tasksClub.js";
+import {
+  STAR_CHALLENGE_ATTEMPTS_DEFAULT,
+  describeStarChallengeAttempts,
+  loadStarChallengeAttempts,
+  saveStarChallengeAttempts,
+} from "@/utils/batch/starChallengeSettings";
+import {
+  CAMP_CLAIM_TYPE_OPTIONS,
+  DEFAULT_CAMP_CLAIM_TYPES,
+} from "@/utils/batch/tasksHangUp.js";
 import CampChallengeConfig from "@/components/CampChallengeConfig.vue";
 import LazyMount from "@/components/LazyMount.vue";
 import BatchTaskCountdown from "@/components/BatchTaskCountdown.vue";
@@ -9136,6 +9278,7 @@ const batchSettings = reactive({
   useGoldRefreshFallback: false,
   // 延迟配置（毫秒） - 保留用于向后兼容
   commandDelay: 1000,       // 命令间延迟
+  starChallengeCommandDelay: 100, // 星级挑战命令间延迟（独立设置，不与其它模块耦合）
   taskDelay: 1000,          // 任务间延迟
   dailySubtaskDelay: 300,   // 日常任务子任务间延迟（同模块内每个子任务完成后的等待）
   rewardClaimDelay: 3000,   // 奖励领取间延迟（日常奖励、周常奖励等领取操作间的等待）
@@ -9185,6 +9328,10 @@ const batchSettings = reactive({
   carMinColor: 4,
   connectionTimeout: 30000,
   reconnectDelay: 5000,
+  // ✅ 连接失败账号自动补跑：本轮账号全部跑完后统一冷却，再重跑连接失败的账号
+  retryConnectionFailures: true,   // 开关（关闭后连接失败的账号本轮直接判失败）
+  connectionRetryDelayMinutes: 5,  // 补跑前的冷却时间（分钟），给服务端限流窗口留出恢复时间
+  connectionRetryRounds: 2,        // 最多补跑轮数（每轮之间再冷却一次），仍失败才最终判失败
   maxLogEntries: 1000,
   // 批量任务超时时间配置（单位：分钟）
   batchTaskTimeout: 240, // 默认 4 小时，可在此调整
@@ -9368,7 +9515,7 @@ const delayGroupList = computed(() => [
 
 // 恢复延迟设置默认值
 const resetDelaySettings = () => {
-  const keys = ['commandDelay', 'taskDelay', 'actionDelay', 'battleDelay', 'refreshDelay', 'longDelay'];
+  const keys = ['commandDelay', 'starChallengeCommandDelay', 'taskDelay', 'actionDelay', 'battleDelay', 'refreshDelay', 'longDelay'];
   keys.forEach(key => {
     batchSettings[key] = defaultBatchSettings[key];
   });
@@ -9504,6 +9651,8 @@ const showTasksModal = ref(false); // Control the visibility of the tasks list m
 const editingTask = ref(null); // Currently editing task
 const showCampChallengeModal = ref(false); // 营地挑战预设弹窗（批量保存到选中账号）
 const campChallengeForm = ref({ ...DEFAULT_CAMP_CHALLENGE_SETTINGS }); // 营地挑战预设编辑表单
+const showStarChallengeModal = ref(false); // 星级挑战预设弹窗（批量保存到选中账号）
+const starChallengeForm = ref(STAR_CHALLENGE_ATTEMPTS_DEFAULT); // 星级挑战每关强制挑战次数（0=不启用）
 const currentCampChallengePreset = ref(null); // 账号任务设置弹窗：当前账号的营地挑战预设
 const ensureTaskCampForm = () => {
   // 仅在用户选择「本任务统一使用固定配置」时才会生成/补齐任务级配置：
@@ -9828,6 +9977,7 @@ const taskForm = reactive({
   saltRoadLegionId: null, // 天宫助威预选军团ID
   saltRoadLegionName: '', // 天宫助威预选军团名（显示用）
   bookUpgradeTypes: ['hero', 'fish', 'skin'], // 图鉴升星类型: hero=英雄, fish=鱼灵, skin=皮肤
+  campClaimTypes: [...DEFAULT_CAMP_CLAIM_TYPES], // 营地奖励领取类型: task=任务奖励, prestige=声望, bonfire=篝火抽奖（默认前两项）
   simplifiedDailyItems: SIMPLIFIED_TASK_ITEMS.map(item => item.key), // 日常精简补齐勾选的任务项（默认全选）
   maxActive: 0, // 任务级并发控制：0=使用全局设置，>0=使用此任务的并发数
 });
@@ -10339,6 +10489,7 @@ const cancelTaskEdit = () => {
     taskForm.saltRoadLegionId = null;
     taskForm.saltRoadLegionName = '';
     taskForm.bookUpgradeTypes = ['hero', 'fish', 'skin'];
+    taskForm.campClaimTypes = [...DEFAULT_CAMP_CLAIM_TYPES];
     taskForm.maxActive = 0;
     taskForm.fragmentPackItems = [3007, 3005, 3006, 3008, 3009, 3011, 3012, 35011, 3001, 3002, 3010, 37005];
     taskSaltRoadOpponents.value = [];
@@ -10468,6 +10619,7 @@ const openTaskModal = () => {
   taskForm.saltRoadLegionId = null;
   taskForm.saltRoadLegionName = '';
   taskForm.bookUpgradeTypes = ['hero', 'fish', 'skin'];
+  taskForm.campClaimTypes = [...DEFAULT_CAMP_CLAIM_TYPES];
   taskForm.maxActive = 0;
   // 灯神挑战任务级配置
   taskForm.genieChallenge = { genieIds: [1, 2, 3, 4], formation: 1, dailyLimit: 10 };
@@ -10683,6 +10835,7 @@ const editTask = (task) => {
     saltRoadLegionId: task.saltRoadLegionId || null,
     saltRoadLegionName: task.saltRoadLegionName || '',
     bookUpgradeTypes: task.bookUpgradeTypes && task.bookUpgradeTypes.length > 0 ? [...task.bookUpgradeTypes] : ['hero', 'fish', 'skin'],
+    campClaimTypes: task.campClaimTypes && task.campClaimTypes.length > 0 ? [...task.campClaimTypes] : [...DEFAULT_CAMP_CLAIM_TYPES],
     simplifiedDailyItems: task.simplifiedDailyItems && task.simplifiedDailyItems.length > 0 ? [...task.simplifiedDailyItems] : SIMPLIFIED_TASK_ITEMS.map(item => item.key),
     arenaFightCount: task.arenaFightCount || 3, // 竞技场战斗次数配置
     maxActive: task.maxActive !== undefined ? task.maxActive : 0, // 任务级并发控制：0=使用全局
@@ -11009,6 +11162,7 @@ const saveTask = () => {
     saltRoadLegionId: taskForm.saltRoadLegionId || null,
     saltRoadLegionName: taskForm.saltRoadLegionName || '',
     bookUpgradeTypes: [...(taskForm.bookUpgradeTypes || ['hero', 'fish', 'skin'])],
+    campClaimTypes: [...(taskForm.campClaimTypes || DEFAULT_CAMP_CLAIM_TYPES)],
     simplifiedDailyItems: [...(taskForm.simplifiedDailyItems || SIMPLIFIED_TASK_ITEMS.map(item => item.key))],
     arenaFightCount: taskForm.arenaFightCount || 3, // 竞技场战斗次数配置
     maxActive: taskForm.maxActive || 0, // 任务级并发控制：0=使用全局设置
@@ -11747,6 +11901,7 @@ const getFullBatchSettings = () => ({
   autoColumns: batchSettings.autoColumns,
   useGoldRefreshFallback: batchSettings.useGoldRefreshFallback,
   commandDelay: batchSettings.commandDelay,
+  starChallengeCommandDelay: batchSettings.starChallengeCommandDelay,
   taskDelay: batchSettings.taskDelay,
   dailySubtaskDelay: batchSettings.dailySubtaskDelay,
   rewardClaimDelay: batchSettings.rewardClaimDelay,
@@ -13182,6 +13337,28 @@ const saveCampChallengePreset = () => {
   message.success(`已保存 ${count} 个账号的营地挑战预设`);
 };
 
+/** 星级挑战预设：以第一个选中账号的当前设置为编辑起点（未设置过则默认 3） */
+const openStarChallengePresetModal = () => {
+  if (selectedTokens.value.length === 0) {
+    message.warning('请先选择账号');
+    return;
+  }
+  starChallengeForm.value = loadStarChallengeAttempts(selectedTokens.value[0]);
+  showStarChallengeModal.value = true;
+};
+/** 星级挑战预设：批量写入选中账号（与账号设置里的字段是同一个） */
+const saveStarChallengePreset = () => {
+  const count = selectedTokens.value.length;
+  if (count === 0) return;
+  let saved = STAR_CHALLENGE_ATTEMPTS_DEFAULT;
+  selectedTokens.value.forEach((tokenId) => {
+    saved = saveStarChallengeAttempts(starChallengeForm.value, tokenId);
+  });
+  starChallengeForm.value = saved;
+  showStarChallengeModal.value = false;
+  message.success(`已保存 ${count} 个账号：${describeStarChallengeAttempts(saved)}`);
+};
+
 /**
  * 为手动执行的批量功能添加任务完成记录
  * @param {string} taskName - 任务名称（如 'claimHangUpRewards'）
@@ -14271,6 +14448,13 @@ onMounted(() => {
   currentTimeTimer = setInterval(() => {
     currentTime.value = new Date();
   }, 30000);
+
+  // ✅ 检查是否有跨页面刷新遗留的「连接失败账号补跑计划」（等待冷却到点后自动重跑失败账号）
+  try {
+    maybeResumeConnectionRetryPlan();
+  } catch (e) {
+    console.error("[补跑] 恢复补跑计划失败:", e);
+  }
 });
 
 // 监听路由变化：从战斗页返回时自动打开十殿挑战 Modal
@@ -14589,7 +14773,25 @@ const executeScheduledTask = async (task, options = {}) => {
   if (!isRunning.value) {
     shouldStop.value = false;
   }
-  
+
+  // ✅ 初始化本轮「连接失败账号补跑」上下文
+  // - 正常启动：round=0，本轮跑完后若有失败账号 → 写入第 1 轮补跑计划并刷新页面
+  // - 补跑重入（options.resume）：round=计划的轮次编号，本轮再失败才允许写下一轮，避免无限重跑
+  const _resumePlan = options.resume ? readRetryPlan(task.id) : null;
+  const _retryMaxRounds = batchSettings.retryConnectionFailures === false
+    ? 0
+    : Math.max(0, Number(batchSettings.connectionRetryRounds ?? 2) || 0);
+  currentRetryContext = {
+    taskId: task.id,
+    taskName: task.name,
+    maxRounds: _retryMaxRounds,
+    cooldownMs: Math.max(0, Number(batchSettings.connectionRetryDelayMinutes ?? 5) || 0) * 60000,
+    round: _resumePlan ? Math.max(1, Number(_resumePlan.pendingRound) || 1) : 0,
+  };
+  runLevelFailureAccumulator.clear(); // 每个定时任务都从干净状态统计，避免互相串味
+  // 计划接管期间，页内不再自我等待：一个定时任务有 N 个功能模块时会各自等一次 5 分钟，叠加成几十分钟
+  suppressInPageRetry = _retryMaxRounds > 0;
+
   // ✅ 记录总执行开始时间
   const totalStartTime = Date.now();
 
@@ -14651,8 +14853,11 @@ const executeScheduledTask = async (task, options = {}) => {
       return;  // ✅ finally 块会清理状态
     }
 
+    // ✅ 补跑重入时只跑计划里的失败账号（options.onlyTokens），其余情况跑任务配置的全部账号
     availableTokens = (
-      task.connectedTokens || task.selectedTokens
+      Array.isArray(options.onlyTokens) && options.onlyTokens.length > 0
+        ? options.onlyTokens
+        : (task.connectedTokens || task.selectedTokens)
     ).filter((tokenId) => {
       return tokens.value.some((t) => t.id === tokenId);
     });
@@ -15677,6 +15882,19 @@ const executeScheduledTask = async (task, options = {}) => {
                 type: "info",
               });
               await taskFunction(types);
+            } else if (taskName === 'batchAirdropClaim') {
+              // 营地奖励领取，传入勾选的领取类型（老任务无该字段时按默认「任务奖励领取+声望领取」）
+              const claimLabels = Object.fromEntries(campClaimOptions.map(o => [o.value, o.label]));
+              const claimTypes = Array.isArray(task.campClaimTypes) ? task.campClaimTypes : DEFAULT_CAMP_CLAIM_TYPES;
+              const claimLabelText = claimTypes.length
+                ? claimTypes.map(t => claimLabels[t] || t).join('+')
+                : '（未勾选任何项，将跳过）';
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `🏕️ 营地奖励领取：执行【${claimLabelText}】`,
+                type: "info",
+              });
+              await taskFunction(claimTypes);
             } else if (taskName === 'batcharenafight') {
               // ✅ 竞技场战斗，读取任务配置的竞技场次数（优先任务级配置，否则用全局设置）
               const fightCount = task.arenaFightCount || currentSettings.arenaFightCount || 3;
@@ -16245,9 +16463,20 @@ saveTaskExecutionRecordsToStorage();
       selectedTokens.value = _prevSelectedTokens;
     }
 
+    // ✅ 本轮跑完 → 收集连接失败账号写入补跑计划并刷新页面（据 plan 决定是否需要刷新）
+    let _retryReloading = false;
+    try {
+      _retryReloading = handleRunRetryAfterFinish(task, availableTokens);
+    } catch (e) {
+      console.error("[补跑] 生成连接失败账号补跑计划失败:", e);
+    }
+
     // ✅ 任务完成后，通过统一入口消费队列（延迟 500ms 确保状态完全释放）
     // 即使被 stale 替代也尝试消费（processPendingQueue 内部有 isScheduledTaskRunning 守卫）
-    setTimeout(() => processPendingQueue('finally'), 500);
+    // 已安排补跑刷新的话页面马上要重载，不必再消费队列
+    if (!_retryReloading) {
+      setTimeout(() => processPendingQueue('finally'), 500);
+    }
 
     // ✅ 不在 finally 块中立即触发刷新
     // 改为由调度器 10 秒 tick 统一检查 shouldRefreshAfterTask 并在无任务运行时刷新
@@ -16706,7 +16935,7 @@ const loadSettings = (tokenId) => {
       deepSeaFormation: 1, // 深海挑战阵容（1-6=使用指定预设队，独立于灯神，账号设置单独配置）
       bossTimes: 2,
       dailyBossTimes: 3,
-      starChallengeAttempts: 3, // ✅ 星级挑战每关最大尝试次数（默认 3 次）
+      starChallengeAttempts: 3, // ✅ 星级挑战每关强制挑战次数（0=不启用强制，默认 3 次）
       claimBottle: true,
       payRecruit: true,
       openBox: true,
@@ -16744,7 +16973,7 @@ const openSettings = (token) => {
     currentSettings.deepSeaFormation = 1; // 深海挑战阵容（1-6 指定预设队，旧账号无此字段时默认阵容 1）
   }
   if (currentSettings.starChallengeAttempts == null) {
-    currentSettings.starChallengeAttempts = 3; // ✅ 星级挑战每关最大尝试次数，默认 3 次
+    currentSettings.starChallengeAttempts = 3; // ✅ 星级挑战每关强制挑战次数（0=不启用强制），默认 3 次
   }
   if (!currentSettings.helperPresets) {
     currentSettings.helperPresets = [];
@@ -16813,7 +17042,7 @@ const openTaskTemplateModal = () => {
     deepSeaFormation: 1, // 深海挑战阵容（1-6 指定预设队）
     bossTimes: 2,
     dailyBossTimes: 3,
-    starChallengeAttempts: 3, // ✅ 星级挑战每关最大尝试次数
+    starChallengeAttempts: 3, // ✅ 星级挑战每关强制挑战次数（0=不启用强制）
     claimBottle: true,
     payRecruit: true,
     openBox: true,
@@ -17034,7 +17263,7 @@ const resetTemplateForm = () => {
     deepSeaFormation: 1, // 深海挑战阵容（1-6 指定预设队）
     bossTimes: 2,
     dailyBossTimes: 3,
-    starChallengeAttempts: 3, // ✅ 星级挑战每关最大尝试次数
+    starChallengeAttempts: 3, // ✅ 星级挑战每关强制挑战次数（0=不启用强制）
     claimBottle: true,
     payRecruit: true,
     openBox: true,
@@ -17468,6 +17697,21 @@ const executeBookUpgrade = () => {
   const typeLabels = { hero: '英雄', fish: '鱼灵', skin: '皮肤' };
   const selectedLabels = bookUpgradeTypes.value.map(t => typeLabels[t]).join('+');
   executeManualTaskWithRecord('batchBookUpgrade', `图鉴升星(${selectedLabels})`, () => batchBookUpgrade(bookUpgradeTypes.value));
+};
+
+// 营地奖励领取类型选择（与「一键图鉴升星」同一交互：勾选后点执行）
+// 默认勾选「任务奖励领取 + 声望领取」；篝火抽奖会消耗抽奖次数，需手动勾选
+const campClaimTypes = ref([...DEFAULT_CAMP_CLAIM_TYPES]);
+const campClaimOptions = CAMP_CLAIM_TYPE_OPTIONS;
+
+const executeCampClaim = () => {
+  if (campClaimTypes.value.length === 0) {
+    message.warning('请至少选择一种领取类型');
+    return;
+  }
+  const labelMap = Object.fromEntries(campClaimOptions.map(o => [o.value, o.label]));
+  const selectedLabels = campClaimTypes.value.map(t => labelMap[t] || t).join('+');
+  executeManualTaskWithRecord('batchAirdropClaim', `营地奖励领取(${selectedLabels})`, () => batchAirdropClaim(campClaimTypes.value));
 };
 
 // 盐场桃阵容切换
@@ -18830,6 +19074,12 @@ const waitForConnection = async (
   while (Date.now() - start < timeout) {
     const status = tokenStore.getWebSocketStatus(tokenId);
     if (status === "connected") return true;
+    // ✅ 提前失败：连接已被服务端拒绝/异常断开（status 回到 disconnected）时不再干等到 30 秒满，
+    //    5 秒后判定本次握手失败，让上层立刻进入「刷新 Token → 退避重试 / 熔断」的下一步。
+    //    否则每个账号都要耗满 30 秒，几十个账号排队重试等于持续给已经拥堵的链路施压。
+    if (status === "disconnected" && Date.now() - start > 5000) {
+      return false;
+    }
     await new Promise((r) => setTimeout(r, 500));
   }
   return false;
@@ -18865,9 +19115,545 @@ const releaseConnectionSlot = () => {
  */
 const ACCOUNT_STUCK_TIMEOUT = 25 * 60 * 1000; // 25分钟单账号超时
 
+// ==================== 连接失败账号「登记 → 冷却 → 自动补跑」 ====================
+// 场景：服务端限流往往是短时的（几分钟窗口），但原先一批账号集体握手失败后本轮直接判失败，
+//       只能等下一次定时任务或手动重跑，白白丢掉一批账号的日常。
+// 做法：runStreaming 是本页所有批量流程的统一执行器，在此统一收口，所有功能自动受益：
+//   ① ensureConnection 判定为「可恢复的连接问题」时登记账号（含被熔断跳过的账号）
+//   ② 本轮所有账号处理完毕后，统一冷却 batchSettings.connectionRetryDelayMinutes（默认 5 分钟）
+//   ③ 冷却结束先复位熔断计数，再自动补跑这些账号，最多 batchSettings.connectionRetryRounds 轮
+//   ④ 补跑仍失败的账号才最终落定为失败，并给出降并发/错峰/换网络的建议
+const connectionRetryRegistry = new Map(); // 单次 runStreaming（单个功能模块）内的失败登记
+// ✅ 整轮「定时任务」跨功能累积表：一个定时任务通常包含多个功能模块，每个模块各调用一次 runStreaming。
+// 若只看单模块的登记表，最后只剩「最后一个模块」的失败账号，前面模块失败的账号会被悄悄丢掉
+const runLevelFailureAccumulator = new Map();
+let suppressInPageRetry = false; // 由「刷新页面再补跑」的计划接管时，禁用原来的页内等待
+let currentRetryContext = null;  // 当前运行配套的补跑上下文
+let streamingDepth = 0; // 嵌套 runStreaming 层级：只有最外层负责清理登记表与补跑
+
+// ==================== 补跑计划（跨页面刷新持久化） ====================
+// 为什么要把计划写进 localStorage 再 reload：连接长时间失败后，内存里会残留半死的连接/等待中的
+// promise/被占满的连接槽，光靠 setTimeout 等待重跑往往连不上；整页重载能一次性清空这些残留状态。
+const CONNECTION_RETRY_PLAN_KEY = "batch-connection-retry-plan";
+
+// ✅ 计划必须按 taskId 分槽存放。原先是「单槽」设计：任何任务跑完（哪怕只是手动跑了个别的任务、
+// 依赖校验直接返回空跑）都会执行 clearRetryPlan() / writeRetryPlan() 覆盖掉这一份，
+// 于是正在等待补跑的那批账号就被悄悄丢掉了。
+const readAllRetryPlans = () => {
+  try {
+    const raw = localStorage.getItem(CONNECTION_RETRY_PLAN_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return {};
+    // 兼容旧格式：单条计划对象
+    if (parsed.taskId && Array.isArray(parsed.accountIds)) return { [parsed.taskId]: parsed };
+    return parsed;
+  } catch (e) {
+    return {};
+  }
+};
+
+/** 读取某个定时任务的补跑计划；不传 taskId 时仅在只有一份计划的情况下返回它（兼容旧调用） */
+const readRetryPlan = (taskId) => {
+  const plans = readAllRetryPlans();
+  if (!taskId) {
+    const list = Object.values(plans).filter((p) => p && p.taskId);
+    return list.length === 1 ? list[0] : null;
+  }
+  const plan = plans[taskId];
+  return plan && plan.taskId && Array.isArray(plan.accountIds) ? plan : null;
+};
+
+const writeRetryPlan = (plan) => {
+  try {
+    const plans = readAllRetryPlans();
+    plans[plan.taskId] = plan;
+    localStorage.setItem(CONNECTION_RETRY_PLAN_KEY, JSON.stringify(plans));
+  } catch (e) { /* ignore */ }
+};
+
+/** 清除计划：传 taskId 只清该任务的槽位，避免误伤其它任务正在等待的补跑计划 */
+const clearRetryPlan = (taskId) => {
+  try {
+    if (!taskId) {
+      localStorage.removeItem(CONNECTION_RETRY_PLAN_KEY);
+      return;
+    }
+    const plans = readAllRetryPlans();
+    if (!(taskId in plans)) return;
+    delete plans[taskId];
+    if (Object.keys(plans).length === 0) localStorage.removeItem(CONNECTION_RETRY_PLAN_KEY);
+    else localStorage.setItem(CONNECTION_RETRY_PLAN_KEY, JSON.stringify(plans));
+  } catch (e) { /* ignore */ }
+};
+
+// 跨标签页认领：localStorage 是同源共享的，多开标签页时每个标签都会读到同一份计划并各自跑一遍，
+// 同一批账号被两个标签同时连会造成互相顶号/连接失败，反而永远补跑不成功。
+const _retryPlanTabId = () => {
+  try {
+    if (!sessionStorage.getItem("__batch_retry_tab_id")) {
+      sessionStorage.setItem(
+        "__batch_retry_tab_id",
+        `tab_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      );
+    }
+    return sessionStorage.getItem("__batch_retry_tab_id");
+  } catch (e) {
+    return "tab_unknown";
+  }
+};
+
+/** 尝试认领计划：无主 / 属于本标签 / 心跳超时（>2 分钟没刷新，视为该标签已关闭）才可接管 */
+const claimRetryPlanForTab = (plan) => {
+  const now = Date.now();
+  const owner = plan.ownerTab;
+  const heartbeatAt = Number(plan.heartbeatAt) || 0;
+  const claimable = !owner || owner === _retryPlanTabId() || now - heartbeatAt > 2 * 60 * 1000;
+  if (claimable) writeRetryPlan({ ...plan, ownerTab: _retryPlanTabId(), heartbeatAt: now });
+  return claimable;
+};
+
+// 「值得一试」的连接类错误：这些都不是账号本身的问题（不是 Token 无效、不是被顶号），
+// 大概率是短时限流/网络抖动，冷却几分钟后重试通常能恢复
+const CONNECTION_RETRY_ERROR_PATTERNS = [
+  "握手超时",
+  "连接熔断",
+  "WebSocket连接失败",
+  "连接超时",
+  "创建WebSocket客户端失败",
+  "重连失败",
+];
+
+const isRetryableConnectionError = (err) => {
+  const msg = String(err?.message || err || "");
+  // 用户主动停止 / 账号本身不可用（如 Token 无效、被顶号）不进入补跑队列
+  if (!msg || msg === "任务已停止") return false;
+  return CONNECTION_RETRY_ERROR_PATTERNS.some((p) => msg.includes(p));
+};
+
+const registerConnectionRetry = (tokenId, reason = "") => {
+  if (shouldStop.value) return; // 停止信号导致的失败不补跑
+  const token = tokens.value.find((t) => t.id === tokenId);
+  const record = { name: token?.name || tokenId, reason, at: Date.now() };
+  connectionRetryRegistry.set(tokenId, record);
+  runLevelFailureAccumulator.set(tokenId, record);
+  if (reason) {
+    tokenFailReasons.value[tokenId] = `${reason}（本轮结束后自动补跑）`;
+  }
+};
+
+const clearConnectionRetry = (tokenId) => {
+  connectionRetryRegistry.delete(tokenId);
+  runLevelFailureAccumulator.delete(tokenId);
+};
+
+/** 取出并清空当前登记的待补跑账号（超过 1 小时的陈旧登记视为上一轮的残留，丢弃） */
+const takeConnectionRetryList = () => {
+  const expiredBefore = Date.now() - 60 * 60 * 1000;
+  const list = [...connectionRetryRegistry.entries()]
+    .filter(([, v]) => v.at >= expiredBefore)
+    .map(([id, v]) => ({ id, ...v }));
+  connectionRetryRegistry.clear();
+  return list;
+};
+
+/** 冷却等待：支持中途停止，并持续刷新「上次活动」以免被后台健康检查误判为卡死 */
+const waitForRetryCooldown = async (ms, reason) => {
+  const deadline = Date.now() + Math.max(0, ms);
+  let lastLoggedMinute = Infinity; // ✅ 首帧就要打一条「还剩 N 分钟」，否则第一次提示要等满 1 分钟
+  while (Date.now() < deadline) {
+    if (shouldStop.value) {
+      addLog({
+        time: new Date().toLocaleTimeString(),
+        message: "⏹️ 已停止，取消连接失败账号的补跑等待",
+        type: "warning",
+      });
+      return false;
+    }
+    const remainMin = Math.ceil((deadline - Date.now()) / 60000);
+    if (remainMin < lastLoggedMinute) {
+      lastLoggedMinute = remainMin;
+      addLog({
+        time: new Date().toLocaleTimeString(),
+        message: `⏳ ${reason}，还有 ${remainMin} 分钟开始补跑（可点「停止」取消）`,
+        type: "info",
+      });
+    }
+    // 保持活动心跳，避免健康检查把「安静等待」误判成异步链断裂
+    try { _scheduledTaskLastActivityAt = Date.now(); } catch (e) { /* 兜底 */ }
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  return !shouldStop.value;
+};
+
+/** 本轮全部账号跑完后，统一冷却并补跑连接失败的账号 */
+const retryConnectionFailedAccounts = async (processFn, concurrency) => {
+  // 定时任务由「刷新页面再补跑」的计划统一接管，页内不再等待（否则多功能模块会各自等 5 分钟叠加）
+  if (suppressInPageRetry) return;
+  if (batchSettings.retryConnectionFailures === false) return;
+  let pending = takeConnectionRetryList();
+  if (pending.length === 0) return;
+
+  const maxRounds = Math.max(0, Number(batchSettings.connectionRetryRounds ?? 2) || 0);
+  const cooldownMs = Math.max(0, Number(batchSettings.connectionRetryDelayMinutes ?? 5) || 0) * 60000;
+  const namesOf = (list) => list.map((x) => x.name).join("、");
+
+  addLog({
+    time: new Date().toLocaleTimeString(),
+    message: `=== 本轮检测到 ${pending.length} 个账号因连接问题未完成：${namesOf(pending)} ===`,
+    type: "warning",
+  });
+
+  let round = 0;
+  while (pending.length > 0 && round < maxRounds) {
+    if (!(await waitForRetryCooldown(cooldownMs, `连接失败账号冷却中（第 ${round + 1} 轮补跑）`))) return;
+
+    round++;
+    // ✅ 补跑前复位熔断计数并清空登记表：让本轮真的去尝试连接，并把本轮结果重新登记
+    consecutiveHandshakeFailures = 0;
+    handshakeBreakerNotified = false;
+    connectionRetryRegistry.clear();
+    pending.forEach(({ id }) => { tokenStatus.value[id] = "waiting"; });
+
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: `=== 第 ${round}/${maxRounds} 轮补跑开始（${pending.length} 个账号）：${namesOf(pending)} ===`,
+      type: "info",
+    });
+    await runPass(pending.map((x) => x.id), processFn, concurrency);
+    pending = takeConnectionRetryList();
+
+    if (pending.length === 0) {
+      addLog({
+        time: new Date().toLocaleTimeString(),
+        message: `✅ 第 ${round} 轮补跑全部成功`,
+        type: "success",
+      });
+    } else {
+      addLog({
+        time: new Date().toLocaleTimeString(),
+        message: `⚠️ 第 ${round} 轮补跑后仍有 ${pending.length} 个账号连接失败：${namesOf(pending)}`,
+        type: "warning",
+      });
+    }
+  }
+
+  if (pending.length > 0) {
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message:
+        `❌ 已补跑 ${round} 轮，仍有 ${pending.length} 个账号连接失败：${namesOf(pending)}\n`
+        + `   建议：① 降低并发并错峰执行；② 冷却 30~60 分钟后再跑；③ 换网络验证是否为出口 IP 被限`,
+      type: "error",
+    });
+  }
+};
+
+/** 取出整轮累积的连接失败账号（剔除已被删除的账号） */
+const takeRunLevelFailures = () => {
+  const list = [...runLevelFailureAccumulator.values()].filter((f) =>
+    tokens.value.some((t) => t.id === f.id),
+  );
+  runLevelFailureAccumulator.clear();
+  return list;
+};
+
+/**
+ * 定时任务整轮跑完后调用：把连接失败账号写成补跑计划 → 刷新页面 → 冷却到点后自动补跑。
+ * @returns {boolean} 是否已写入计划并安排页面刷新
+ */
+const handleRunRetryAfterFinish = (task, runTokenIds) => {
+  const ctx = currentRetryContext;
+  suppressInPageRetry = false; // 本轮结束，恢复页内补跑（手搓路径仍走页内等待）
+  const myTaskId = ctx?.taskId || task?.id;
+  if (!ctx || ctx.maxRounds <= 0 || !ctx.taskId) {
+    clearRetryPlan(myTaskId);
+    runLevelFailureAccumulator.clear();
+    return false;
+  }
+  // ✅ 用户主动停止 → 丢弃补跑计划，不再自动拉起
+  if (shouldStop.value) {
+    clearRetryPlan(myTaskId);
+    runLevelFailureAccumulator.clear();
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: "⏹️ 已停止定时任务，取消连接失败账号的补跑计划",
+      type: "warning",
+    });
+    return false;
+  }
+
+  // ✅ 没真正跑到账号（依赖验证失败等提前返回场景）时：既不生成新计划，也绝不能清掉已有计划。
+  // 典型事故链：计划写好 → 刷新 → 等 5 分钟 → 依赖临时校验失败直接 return → 旧计划被清 → 这批账号再也不会被补跑
+  if (!Array.isArray(runTokenIds) || runTokenIds.length === 0) {
+    runLevelFailureAccumulator.clear();
+    return false;
+  }
+
+  const failures = takeRunLevelFailures().filter((f) => runTokenIds.includes(f.id));
+  if (failures.length === 0) {
+    clearRetryPlan(myTaskId); // 本轮确实跑过且没有连接失败 → 该任务的补跑计划可以清掉了
+    return false;
+  }
+
+  const nextRound = ctx.round + 1;
+  if (nextRound > ctx.maxRounds) {
+    clearRetryPlan(myTaskId);
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message:
+        `❌ 已补跑 ${ctx.maxRounds} 轮，仍有 ${failures.length} 个账号连接失败：${failures.map((f) => f.name).join("、")}\n`
+        + `   建议：① 降低并发并错峰执行；② 冷却 30~60 分钟后再跑；③ 换网络验证是否为出口 IP 被限`,
+      type: "error",
+    });
+    return false;
+  }
+
+  const minutes = Math.max(0, Math.round(ctx.cooldownMs / 60000));
+  writeRetryPlan({
+    taskId: ctx.taskId,
+    taskName: ctx.taskName,
+    accountIds: failures.map((f) => f.id),
+    names: failures.map((f) => f.name),
+    pendingRound: nextRound,
+    maxRounds: ctx.maxRounds,
+    waitUntil: Date.now() + ctx.cooldownMs,
+    savedAt: Date.now(),
+  });
+  addLog({
+    time: new Date().toLocaleTimeString(),
+    message:
+      `🔄 本轮 ${failures.length} 个账号因连接问题未完成：${failures.map((f) => f.name).join("、")}\n`
+      + `   正在刷新页面清理残留连接状态，${minutes} 分钟后自动补跑（第 ${nextRound}/${ctx.maxRounds} 轮）`,
+    type: "warning",
+  });
+  setTimeout(() => {
+    try {
+      window.location.reload();
+    } catch (e) {
+      console.error("[补跑] 刷新页面失败:", e);
+    }
+  }, 1500);
+  return true;
+};
+
+/** 等待补跑计划到期：每分钟打一条日志、标题倒计时，并持续刷新 tab 心跳防止被别的标签页抢领 */
+const waitUntilPlanDue = async (plan) => {
+  const baseTitle = typeof document !== "undefined" ? document.title || "" : "";
+  let lastLoggedMinute = Infinity;
+  let lastHeartbeat = 0;
+  while (plan.waitUntil - Date.now() > 0) {
+    if (_componentUnmounted) break;
+    const remainMs = plan.waitUntil - Date.now();
+    const remainMin = Math.ceil(remainMs / 60000);
+    if (remainMin < lastLoggedMinute) {
+      lastLoggedMinute = remainMin;
+      addLog({
+        time: new Date().toLocaleTimeString(),
+        message: `⏳ 连接失败账号冷却中（第 ${plan.pendingRound}/${plan.maxRounds} 轮补跑），还有 ${remainMin} 分钟`,
+        type: "info",
+      });
+    }
+    const mm = Math.floor(remainMs / 60000);
+    const ss = Math.floor((remainMs % 60000) / 1000);
+    try { document.title = `⏳${mm}:${String(ss).padStart(2, "0")} 补跑倒计时 | ${baseTitle}`; } catch (e) { /* ignore */ }
+    if (Date.now() - lastHeartbeat > 15000) {
+      lastHeartbeat = Date.now();
+      writeRetryPlan({ ...plan, heartbeatAt: Date.now() });
+    }
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  try { document.title = baseTitle; } catch (e) { /* ignore */ }
+};
+
+/** 恢复执行单个补跑计划：认领 → 倒计时到点 → 避让正在运行的任务 → 只跑失败账号 */
+const resumeSingleRetryPlan = async (plan) => {
+  // ✅ 用户在计划等待期间关掉了「连接失败自动补跑」→ 作废
+  if (batchSettings.retryConnectionFailures === false) {
+    clearRetryPlan(plan.taskId);
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: "⚠️ 「连接失败自动补跑」已关闭，清除未执行的补跑计划",
+      type: "warning",
+    });
+    return;
+  }
+
+  const task = scheduledTasks.value.find((t) => t.id === plan.taskId);
+  if (!task) {
+    clearRetryPlan(plan.taskId);
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: `⚠️ 补跑计划对应的定时任务已不存在，已取消补跑（${plan.names?.join("、") || "未知账号"}）`,
+      type: "warning",
+    });
+    return;
+  }
+  const validIds = (plan.accountIds || []).filter((id) => tokens.value.some((t) => t.id === id));
+  if (validIds.length === 0) {
+    clearRetryPlan(plan.taskId);
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: "⚠️ 补跑计划中的账号均已不存在，已取消补跑",
+      type: "warning",
+    });
+    return;
+  }
+
+  // ✅ 防失控三连：
+  // ① 计划超过 2 小时还没落地 → 视为陈旧，丢弃
+  if (plan.savedAt && Date.now() - plan.savedAt > 2 * 60 * 60 * 1000) {
+    clearRetryPlan(plan.taskId);
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: `⚠️ 任务「${task.name}」的补跑计划已超过 2 小时未完成，判定为陈旧计划并清除（如需补跑请手动执行）`,
+      type: "warning",
+    });
+    return;
+  }
+  // ② 同一轮补跑已经真正起跑过 3 次都没能正常结束 → 放弃，避免无限自拉起
+  const attempts = Number(plan.attempts) || 0;
+  if (attempts >= 3) {
+    clearRetryPlan(plan.taskId);
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: `❌ 第 ${plan.pendingRound}/${plan.maxRounds} 轮补跑已连续 ${attempts} 次未能正常结束，已放弃自动补跑，请手动重跑`,
+      type: "error",
+    });
+    return;
+  }
+  // ③ 跨标签页认领：localStorage 同源共享，多开标签页时不认领会各自跑一遍同一批账号
+  if (!claimRetryPlanForTab(plan)) {
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: `⏭️ 任务「${task.name}」的补跑计划已由另一个标签页接管，本标签页跳过（避免重复执行）`,
+      type: "info",
+    });
+    return;
+  }
+
+  addLog({
+    time: new Date().toLocaleTimeString(),
+    message:
+      `♻️ 检测到未完成的补跑计划：任务「${task.name}」第 ${plan.pendingRound}/${plan.maxRounds} 轮，`
+      + `待补跑 ${validIds.length} 个账号：${(plan.names || []).join("、") || validIds.length + " 个"}`,
+    type: "info",
+  });
+
+  let current = { ...plan, ownerTab: _retryPlanTabId(), heartbeatAt: Date.now() };
+  for (;;) {
+    // 上一轮「起跑」之后再强制留 30 秒间距，避免执行崩溃后被瞬间拉起反复重启
+    const dueAt = current.attemptedAt
+      ? Math.max(current.waitUntil, current.attemptedAt + 30000)
+      : current.waitUntil;
+    await waitUntilPlanDue({ ...current, waitUntil: dueAt });
+    if (_componentUnmounted) return;
+
+    // 等到没有其它任务占用为止（每次最多避让 30 分钟）
+    const lockWaitStart = Date.now();
+    while (
+      (isScheduledTaskRunning.value || isRunning.value) &&
+      Date.now() - lockWaitStart < 30 * 60 * 1000 &&
+      !_componentUnmounted
+    ) {
+      await new Promise((r) => setTimeout(r, 3000));
+      if (Date.now() - (Number(current.heartbeatAt) || 0) > 15000) {
+        current = { ...current, heartbeatAt: Date.now() };
+        writeRetryPlan(current);
+      }
+    }
+    if (_componentUnmounted) return;
+    if (!(isScheduledTaskRunning.value || isRunning.value)) break;
+
+    // ✅ 仍被占用：顺延 2 分钟再试，保留计划且不消耗 attempts。
+    //（原先是直接并发开跑，同一批账号被两个流程同时连 → 互相顶号 → 永远补跑不成功）
+    current = { ...current, waitUntil: Date.now() + 2 * 60 * 1000, heartbeatAt: Date.now() };
+    writeRetryPlan(current);
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: `⏳ 其它任务仍在执行，第 ${plan.pendingRound}/${plan.maxRounds} 轮补跑顺延 2 分钟再开始（计划保留）`,
+      type: "info",
+    });
+  }
+
+  // ✅ 重读一次：等待期间计划可能已被用户/其它流程清掉
+  const latest = readRetryPlan(plan.taskId);
+  if (!latest) {
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: `ℹ️ 任务「${task.name}」的补跑计划已不存在（可能已被手动取消），跳过执行`,
+      type: "info",
+    });
+    return;
+  }
+
+  // 真正起跑前标记次数：崩溃/被刷新后再次进入不会重复计数以外的循环
+  writeRetryPlan({ ...current, attempts: attempts + 1, attemptedAt: Date.now() });
+
+  addLog({
+    time: new Date().toLocaleTimeString(),
+    message: `=== 开始第 ${plan.pendingRound}/${plan.maxRounds} 轮补跑（${validIds.length} 个账号）===`,
+    type: "info",
+  });
+  try {
+    await executeScheduledTask(task, { onlyTokens: validIds, resume: true, markTriggerTime: false });
+  } catch (e) {
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: `❌ 第 ${plan.pendingRound} 轮补跑异常：${e?.message || e}`,
+      type: "error",
+    });
+    clearRetryPlan(plan.taskId);
+  }
+  // 是否还跑下一轮：由 executeScheduledTask 收尾钩子决定（写入新计划并再次刷新，或清理计划结束）
+};
+
+/** 页面加载后：若存在补跑计划，则冷却结束后只对失败账号重跑一遍该定时任务（按任务逐个恢复） */
+const maybeResumeConnectionRetryPlan = async () => {
+  const planList = Object.values(readAllRetryPlans()).filter(
+    (p) => p && p.taskId && Array.isArray(p.accountIds) && p.accountIds.length > 0,
+  );
+  if (planList.length === 0) return;
+
+  // 等待账号列表与定时任务列表就绪（最多 20 秒）
+  const readyDeadline = Date.now() + 20000;
+  while (
+    (tokens.value.length === 0 || scheduledTasks.value.length === 0) &&
+    Date.now() < readyDeadline &&
+    !_componentUnmounted
+  ) {
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  if (_componentUnmounted) return;
+
+  for (const plan of planList) {
+    if (_componentUnmounted) return;
+    const latest = readRetryPlan(plan.taskId);
+    if (!latest) continue; // 期间被清理/已被其它流程消费
+    try {
+      await resumeSingleRetryPlan(latest);
+    } catch (e) {
+      console.error("[补跑] 执行补跑计划失败:", e);
+    }
+  }
+};
+
 const runStreaming = async (tokenIds, processFn, maxConcurrent) => {
   // ✅ 优先使用传入的并发数（定时任务级），否则使用全局设置
   const effectiveMaxConcurrent = maxConcurrent || batchSettings.maxActive || 5;
+  streamingDepth += 1;
+  const isTopLevel = streamingDepth === 1;
+  try {
+    // ✅ 登记表按「顶层一轮」计算：只有最外层负责清理与补跑，避免嵌套调用互相清空
+    if (isTopLevel) connectionRetryRegistry.clear();
+    await runPass([...tokenIds], processFn, effectiveMaxConcurrent);
+    if (isTopLevel) await retryConnectionFailedAccounts(processFn, effectiveMaxConcurrent);
+  } finally {
+    streamingDepth -= 1;
+  }
+};
+
+const runPass = async (tokenIds, processFn, effectiveMaxConcurrent) => {
   const queue = [...tokenIds];
   const running = new Set();
   let completedCount = 0;
@@ -18903,6 +19689,8 @@ const runStreaming = async (tokenIds, processFn, maxConcurrent) => {
           tokenStatus.value[tokenId] = "failed";
           tokenFailReasons.value[tokenId] = err?.message || '执行异常';
         }
+        // ✅ 连接类错误登记，等待本轮结束后统一冷却补跑
+        if (isRetryableConnectionError(err)) registerConnectionRetry(tokenId, err?.message);
       })
       .finally(() => {
         if (timeoutId) clearTimeout(timeoutId);
@@ -18948,6 +19736,8 @@ const runStreaming = async (tokenIds, processFn, maxConcurrent) => {
             tokenStatus.value[tokenId] = "failed";
             tokenFailReasons.value[tokenId] = err?.message || '执行异常';
           }
+          // ✅ 连接类错误登记，等待本轮结束后统一冷却补跑
+          if (isRetryableConnectionError(err)) registerConnectionRetry(tokenId, err?.message);
         });
       } catch (e) {
         console.error(`[runStreaming] 补充处理 ${tokenId} 失败:`, e);
@@ -18956,7 +19746,36 @@ const runStreaming = async (tokenIds, processFn, maxConcurrent) => {
   }
 };
 
+// ==================== 连接握手失败熔断（抗雪崩） ====================
+// 现象：账号多、定时任务重复跑时，会出现整批账号都「连接超时」——WS 连到
+//   wss://xxz-xyzw.hortorgames.com/agent 握手都完不成，但 Token 刷新接口（HTTPS）是通的，
+//   换刚刷出来的新 Token 也照样超时 → 属于服务端对本机链路限流/暂不接受握手，不是 Token 过期。
+// 危害：原始实现里每个账号都要「死等 30s → 自动刷新 Token → 退避 30s/60s/3min」三轮才放弃，
+//   几十个账号排着队重复这个过程 = 持续给已经限流的链路加压，越试越糟，
+//   还会把 Token 刷新接口的配额白白烧掉（表现为「Token刷新失败」）。
+// 策略：按「连续握手失败次数」统计（**不区分账号**，因为限流是针对出口 IP 的），三级降级：
+//   ① >= HANDSHAKE_REFRESH_STOP：停止自动刷新 Token（已证明不是 Token 问题，省配额）
+//   ② >= HANDSHAKE_BREAK_THRESHOLD：熔断，剩余账号直接跳过，不再重试/等待，日志给出明确处置建议
+//   ③ 任意一次连接成功 → 计数清零自愈，无需人工干预
+const HANDSHAKE_BREAK_THRESHOLD = 8; // 连续 8 次握手失败即熔断（并发 2 时约 4 波 ≈ 2 分钟）
+const HANDSHAKE_REFRESH_STOP = 3; // 连续 3 次握手失败后不再自动刷新 Token
+const HANDSHAKE_TIMEOUT_MESSAGE = "连接握手超时（疑似服务端限流或本机链路不通）";
+let consecutiveHandshakeFailures = 0;
+let handshakeBreakerNotified = false;
+
 const ensureConnection = async (tokenId, maxRetries = 3, skipSlot = false) => {
+  // ✅ 熔断已开启：该账号直接跳过，不占槽位、不重试、不刷 Token
+  if (consecutiveHandshakeFailures >= HANDSHAKE_BREAK_THRESHOLD) {
+    const skippedName = tokens.value.find((t) => t.id === tokenId)?.name || tokenId;
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: `🛑 连接熔断中，跳过 ${skippedName}（已连续 ${consecutiveHandshakeFailures} 次握手失败）`,
+      type: "warning",
+    });
+    // ✅ 熔断跳过的账号压根没尝试过连接 → 直接登记，本轮结束后随之一起补跑
+    registerConnectionRetry(tokenId, `连接熔断跳过（连续 ${consecutiveHandshakeFailures} 次握手失败）`);
+    throw new Error(`连接熔断：已连续 ${consecutiveHandshakeFailures} 次握手失败，疑似服务端限流/本机链路不通`);
+  }
   let retryCount = 0;
   let lastError = null;
   let slotAcquired = false; // ✅ 跟踪槽位持有状态，防止未获取就释放导致连接池计数错乱
@@ -19008,6 +19827,11 @@ const ensureConnection = async (tokenId, maxRetries = 3, skipSlot = false) => {
       const connected = await waitForConnection(tokenId);
 
       if (connected) {
+        // ✅ 连接成功 → 链路已恢复，立即复位熔断计数（自愈，无需人工干预）
+        consecutiveHandshakeFailures = 0;
+        handshakeBreakerNotified = false;
+        clearConnectionRetry(tokenId); // 已连上，从待补跑队列里移除
+
         // 连接成功后延迟3-5秒，确保连接稳定
         const connectionDelay = 3000 + Math.random() * 2000; // 3-5秒随机延迟
         await new Promise(resolve => setTimeout(resolve, connectionDelay));
@@ -19019,7 +19843,24 @@ const ensureConnection = async (tokenId, maxRetries = 3, skipSlot = false) => {
         return true;
       }
 
-      throw new Error('连接超时');
+      // ✅ 握手未完成：累计失败次数（不区分账号——限流是针对本机出口链路的）
+      consecutiveHandshakeFailures++;
+      if (
+        consecutiveHandshakeFailures === HANDSHAKE_BREAK_THRESHOLD
+        && !handshakeBreakerNotified
+      ) {
+        handshakeBreakerNotified = true;
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message:
+            `🛑 已连续 ${consecutiveHandshakeFailures} 次握手失败，判定为服务端限流 / 本机到游戏服链路不通\n`
+            + `   处置建议：① 暂停定时任务冷却 30~60 分钟；② 降低并发（连接池大小）并错峰执行；`
+            + `③ 换网络（如手机热点）验证是否为出口 IP 被限；④ 手动连单个账号确认链路是否恢复`,
+          type: "error",
+        });
+      }
+
+      throw new Error(HANDSHAKE_TIMEOUT_MESSAGE);
 
     } catch (error) {
       lastError = error;
@@ -19039,7 +19880,14 @@ const ensureConnection = async (tokenId, maxRetries = 3, skipSlot = false) => {
       //       利用 tokenStore.attemptTokenRefresh 的 URL/BIN/手动三种刷新通道，
       //       很多"连接超时"实际是 Token 过期导致，新 Token 可显著提高重连成功率
       // 复用 attemptTokenRefresh 内置保护：refreshingTokenIds 防重复 + 10-20秒冷却 + 最多3次内部重试
-      if (retryCount === 1 && maxRetries > 1 && !tokenRefreshed) {
+      // ✅ 补充：连续多次握手都失败说明不是 Token 过期（刷新成功也一样超时），
+      //    此时跳过刷新，避免把刷新接口的配额烧光（表现为「Token刷新失败」越刷越多）
+      if (
+        retryCount === 1
+        && maxRetries > 1
+        && !tokenRefreshed
+        && consecutiveHandshakeFailures < HANDSHAKE_REFRESH_STOP
+      ) {
         tokenRefreshed = true;
         const tokenInfo = tokens.value.find((t) => t.id === tokenId);
         const tokenName = tokenInfo?.name || tokenId;
@@ -19081,6 +19929,12 @@ const ensureConnection = async (tokenId, maxRetries = 3, skipSlot = false) => {
             type: "warning",
           });
         }
+      } else if (retryCount === 1 && !tokenRefreshed && consecutiveHandshakeFailures >= HANDSHAKE_REFRESH_STOP) {
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `ℹ️ 已连续 ${consecutiveHandshakeFailures} 次握手失败，判定非 Token 过期，跳过自动刷新 Token 直接退避重试`,
+          type: "warning",
+        });
       }
 
       if (retryCount < maxRetries) {
@@ -19093,6 +19947,8 @@ const ensureConnection = async (tokenId, maxRetries = 3, skipSlot = false) => {
         } else {
           waitTime = 180000; // 第三次重试等待3分钟
         }
+        // ✅ 抖动随机化（±25%）：避免几十个账号在同一秒齐刷刷一起重连，形成新一轮洪峰
+        waitTime = Math.round(waitTime * (0.75 + Math.random() * 0.5));
         addLog({
           time: new Date().toLocaleTimeString(),
           message: `⚠️ 连接失败，${waitTime >= 60000 ? (waitTime / 60000) + '分钟' : (waitTime / 1000) + '秒'}后重试: ${error.message}`,
@@ -19113,6 +19969,11 @@ const ensureConnection = async (tokenId, maxRetries = 3, skipSlot = false) => {
         });
       }
     }
+  }
+
+  // ✅ 登记为「连接失败待补跑」账号：本轮任务全部跑完后由 runStreaming 统一冷却补跑
+  if (isRetryableConnectionError(lastError)) {
+    registerConnectionRetry(tokenId, lastError?.message);
   }
 
   // 所有重试都失败

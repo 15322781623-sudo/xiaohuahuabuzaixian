@@ -151,6 +151,12 @@ import { ref, reactive, computed, watch } from 'vue';
 import { useTokenStore } from '@/stores/tokenStore';
 import { useMessage } from 'naive-ui';
 import MyCard from '../Common/MyCard.vue';
+import {
+  describeStarChallengeCommandDelay,
+  resolveStarChallengeBattleTimeout,
+  resolveStarChallengeCommandDelay,
+  resolveStarChallengeCommandTimeout,
+} from '@/utils/batch/starChallengeSettings';
 
 const tokenStore = useTokenStore();
 const message = useMessage();
@@ -306,7 +312,7 @@ const loadMainLineTeamSlots = async () => {
   if (!tokenId) return;
   if (mainLineTeamSlotCount.value > 0) return;
   try {
-    const res = await tokenStore.sendMessageWithPromise(tokenId, 'presetteam_getinfo', {}, 5000);
+    const res = await tokenStore.sendMessageWithPromise(tokenId, 'presetteam_getinfo', {}, CMD_TIMEOUT);
     const outerInfo = res?.presetTeamInfo || res?.body?.presetTeamInfo || res;
     const slotMap = outerInfo?.presetTeamInfo || {};
     const slotKeys = Object.keys(slotMap).filter(k => /^\d+$/.test(k));
@@ -321,7 +327,7 @@ const refreshInfo = async () => {
   const tokenId = getTokenId();
   if (!tokenId) return;
   try {
-    const res = await tokenStore.sendMessageWithPromise(tokenId, 'nmext_getinfo', {}, 5000);
+    const res = await tokenStore.sendMessageWithPromise(tokenId, 'nmext_getinfo', {}, CMD_TIMEOUT);
     if (res) {
       const data = res.roleNMExt || res.body?.roleNMExt || res;
       nmextInfo.value = data;
@@ -353,14 +359,14 @@ const refreshMeritBook = async (tokenId) => {
     const roleInfo = tokenStore.gameData.roleInfo;
     const roleID = roleInfo?.role?.roleId;
     if (!roleID) { addLog('功德簿查询失败：未获取到角色ID', 'warning'); return; }
-    const roleTeamRes = await tokenStore.sendMessageWithPromise(tokenId, 'matchteam_getroleteaminfo', { roleID }, 5000);
+    const roleTeamRes = await tokenStore.sendMessageWithPromise(tokenId, 'matchteam_getroleteaminfo', { roleID }, CMD_TIMEOUT);
     if (!roleTeamRes) { addLog('功德簿查询失败：未获取到队伍信息', 'warning'); return; }
     const gDMTData = roleTeamRes.roleMTData?.gDMTData || {};
     const teamKeys = Object.keys(gDMTData);
     if (teamKeys.length === 0) { meritBookStars.value = 0; return; }
     const teamId = gDMTData[teamKeys[0]]?.teamId;
     if (!teamId) { meritBookStars.value = 0; return; }
-    const teamInfoRes = await tokenStore.sendMessageWithPromise(tokenId, 'matchteam_getteaminfo', { teamId }, 5000);
+    const teamInfoRes = await tokenStore.sendMessageWithPromise(tokenId, 'matchteam_getteaminfo', { teamId }, CMD_TIMEOUT);
     if (!teamInfoRes) { addLog('功德簿查询失败', 'warning'); return; }
     const fightRoleBase = teamInfoRes.teamInfo?.fightRoleBase || [];
     const now = new Date();
@@ -454,7 +460,7 @@ const buildBattleTeam = (typeRes, typ, tokenId, scheme = 'flat') => {
 };
 
 /** 发送指令 */
-const sendCmd = async (tokenId, cmd, params, timeout = 5000, options = {}) => {
+const sendCmd = async (tokenId, cmd, params, timeout = CMD_TIMEOUT, options = {}) => {
   const { silent = false, suppressAllError = false } = options;
   const res = await tokenStore.sendMessageWithPromise(tokenId, cmd, params, timeout).catch((e) => {
     const msg = e.message || '';
@@ -465,7 +471,7 @@ const sendCmd = async (tokenId, cmd, params, timeout = 5000, options = {}) => {
 };
 
 /** 顺序发送同一条指令 N 次 */
-const sendCmdRepeat = async (tokenId, cmd, params, times, delayMs = 300, timeout = 5000, options = {}) => {
+const sendCmdRepeat = async (tokenId, cmd, params, times, delayMs = 300, timeout = CMD_TIMEOUT, options = {}) => {
   const results = [];
   for (let i = 0; i < times; i++) {
     const res = await sendCmd(tokenId, cmd, params, timeout, options);
@@ -475,7 +481,10 @@ const sendCmdRepeat = async (tokenId, cmd, params, times, delayMs = 300, timeout
   return results;
 };
 
-const CMD_DELAY = 500;
+// ✅ 命令间隔/超时走「⚙️ 高级配置」的星级挑战独立设置（原先写死 500ms / 5000ms / 8000ms）
+const CMD_DELAY = resolveStarChallengeCommandDelay();
+const CMD_TIMEOUT = resolveStarChallengeCommandTimeout();
+const BOSS_TIMEOUT = resolveStarChallengeBattleTimeout();
 
 /** 单关挑战 */
 const challengeSingleLevel = async (lv) => {
@@ -518,17 +527,18 @@ const startChallenge = async () => {
   state.isRunning = true;
   state.stopRequested = false;
   addLog('开始 十殿星级挑战，一键挑战', 'info');
+  addLog(`⚙️ 星级挑战命令间隔：${describeStarChallengeCommandDelay(CMD_DELAY)}`, 'info');
   message.info('一键挑战开始');
   try {
     const roleInfo = tokenStore.gameData.roleInfo;
     const roleId = roleInfo?.role?.roleId;
     const enterPromises = [
-      tokenStore.sendMessageWithPromise(tokenId, 'nmext_getinfo', {}, 5000).catch(() => {}),
+      tokenStore.sendMessageWithPromise(tokenId, 'nmext_getinfo', {}, CMD_TIMEOUT).catch(() => {}),
     ];
     if (roleId) {
       enterPromises.push(
-        tokenStore.sendMessageWithPromise(tokenId, 'nightmare_getroleinfo', { roleId }, 5000).catch(() => {}),
-        tokenStore.sendMessageWithPromise(tokenId, 'matchteam_getroleteaminfo', { roleID: roleId }, 5000).catch(() => {}),
+        tokenStore.sendMessageWithPromise(tokenId, 'nightmare_getroleinfo', { roleId }, CMD_TIMEOUT).catch(() => {}),
+        tokenStore.sendMessageWithPromise(tokenId, 'matchteam_getroleteaminfo', { roleID: roleId }, CMD_TIMEOUT).catch(() => {}),
       );
     }
     await Promise.all(enterPromises);
@@ -593,7 +603,7 @@ const challengeSingleLevelInternal = async (tokenId, lv, scheme = 'flat') => {
   const typ = 100 + lv;
   const silent = { silent: true };
   // 步骤 1: typegetinfo ×2
-  const typeResArr = await sendCmdRepeat(tokenId, 'presetteam_typegetinfo', { types: [typ] }, 2, CMD_DELAY, 5000, silent);
+  const typeResArr = await sendCmdRepeat(tokenId, 'presetteam_typegetinfo', { types: [typ] }, 2, CMD_DELAY, CMD_TIMEOUT, silent);
   const typeRes = typeResArr.find(r => r && !r.__error) || null;
   await sleep(CMD_DELAY);
   let lordWeaponId = 0;
@@ -605,10 +615,10 @@ const challengeSingleLevelInternal = async (tokenId, lv, scheme = 'flat') => {
   const { battleTeam, hasNoTeam } = buildBattleTeam(typeRes, typ, tokenId, scheme);
   if (hasNoTeam) return { __noTeam: true };
   // 步骤 2: calcpower ×2
-  await sendCmdRepeat(tokenId, 'presetteam_typecalcpowerbyteam', { typ, battleTeam, lordWeaponId }, 2, CMD_DELAY, 5000, silent);
+  await sendCmdRepeat(tokenId, 'presetteam_typecalcpowerbyteam', { typ, battleTeam, lordWeaponId }, 2, CMD_DELAY, CMD_TIMEOUT, silent);
   await sleep(CMD_DELAY);
   // 步骤 3: typesetteam ×2
-  const setTeamResArr = await sendCmdRepeat(tokenId, 'presetteam_typesetteam', { typ, battleTeam, lordWeaponId }, 2, CMD_DELAY, 5000, silent);
+  const setTeamResArr = await sendCmdRepeat(tokenId, 'presetteam_typesetteam', { typ, battleTeam, lordWeaponId }, 2, CMD_DELAY, CMD_TIMEOUT, silent);
   await sleep(CMD_DELAY);
   let updatedBattleTeam = battleTeam;
   let updatedWeaponId = lordWeaponId;
@@ -621,11 +631,11 @@ const challengeSingleLevelInternal = async (tokenId, lv, scheme = 'flat') => {
     }
   }
   // 步骤 4: calcpower ×4
-  await sendCmdRepeat(tokenId, 'presetteam_typecalcpowerbyteam', { typ, battleTeam: updatedBattleTeam, lordWeaponId: updatedWeaponId }, 4, CMD_DELAY, 5000, silent);
+  await sendCmdRepeat(tokenId, 'presetteam_typecalcpowerbyteam', { typ, battleTeam: updatedBattleTeam, lordWeaponId: updatedWeaponId }, 4, CMD_DELAY, CMD_TIMEOUT, silent);
   await sleep(CMD_DELAY);
   // 步骤 5: startboss ×2
   const bossSilent = { silent: true, suppressAllError: true };
-  const bossResults = await sendCmdRepeat(tokenId, 'nmext_startboss', { bossId: lv, battleTeam: updatedBattleTeam, lordWeaponId: updatedWeaponId, presetTeamType: typ }, 2, CMD_DELAY, 8000, bossSilent);
+  const bossResults = await sendCmdRepeat(tokenId, 'nmext_startboss', { bossId: lv, battleTeam: updatedBattleTeam, lordWeaponId: updatedWeaponId, presetTeamType: typ }, 2, CMD_DELAY, BOSS_TIMEOUT, bossSilent);
   return bossResults.find(r => r && !r.__error) || null;
 };
 
@@ -635,7 +645,7 @@ const challengeSingleLevelInternal = async (tokenId, lv, scheme = 'flat') => {
  */
 const challengeSingleLevelMainLine = async (tokenId, lv, targetSlot) => {
   const silent = { silent: true };
-  const getInfoArr = await sendCmdRepeat(tokenId, 'presetteam_getinfo', {}, 2, CMD_DELAY, 5000, silent);
+  const getInfoArr = await sendCmdRepeat(tokenId, 'presetteam_getinfo', {}, 2, CMD_DELAY, CMD_TIMEOUT, silent);
   const getInfoRes = getInfoArr.find(r => r && !r.__error) || getInfoArr[0] || null;
   const outerInfo = getInfoRes?.presetTeamInfo || getInfoRes?.body?.presetTeamInfo || getInfoRes;
   const useTeamId = outerInfo?.useTeamId;
@@ -650,9 +660,9 @@ const challengeSingleLevelMainLine = async (tokenId, lv, targetSlot) => {
   }
   await sleep(CMD_DELAY);
   if (useTeamId && useTeamId !== targetSlot) {
-    await sendCmdRepeat(tokenId, 'presetteam_saveteam', { teamId: targetSlot }, 2, CMD_DELAY, 5000, silent);
+    await sendCmdRepeat(tokenId, 'presetteam_saveteam', { teamId: targetSlot }, 2, CMD_DELAY, CMD_TIMEOUT, silent);
     await sleep(CMD_DELAY);
-    const getInfoArr2 = await sendCmdRepeat(tokenId, 'presetteam_getinfo', {}, 2, CMD_DELAY, 5000, silent);
+    const getInfoArr2 = await sendCmdRepeat(tokenId, 'presetteam_getinfo', {}, 2, CMD_DELAY, CMD_TIMEOUT, silent);
     const getInfoRes2 = getInfoArr2.find(r => r && !r.__error) || getInfoArr2[0] || null;
     if (getInfoRes2) {
       const outerInfo2 = getInfoRes2?.presetTeamInfo || getInfoRes2?.body?.presetTeamInfo || getInfoRes2;
@@ -666,13 +676,13 @@ const challengeSingleLevelMainLine = async (tokenId, lv, targetSlot) => {
     await sleep(CMD_DELAY);
   }
   if (Object.keys(battleTeam).length === 0) return { __noTeam: true };
-  await sendCmdRepeat(tokenId, 'hero_calcpowerbyteam', { battleTeam, lordWeaponId }, 2, CMD_DELAY, 5000, silent);
+  await sendCmdRepeat(tokenId, 'hero_calcpowerbyteam', { battleTeam, lordWeaponId }, 2, CMD_DELAY, CMD_TIMEOUT, silent);
   await sleep(CMD_DELAY);
   const bossSilent = { silent: true, suppressAllError: true };
   const bossResults = await sendCmdRepeat(
     tokenId, 'nmext_startboss',
     { bossId: lv, battleTeam, lordWeaponId, presetTeamType: 0 },
-    2, CMD_DELAY, 8000, bossSilent
+    2, CMD_DELAY, BOSS_TIMEOUT, bossSilent
   );
   return bossResults.find(r => r && !r.__error) || null;
 };
@@ -779,12 +789,12 @@ const testFullChallenge = async () => {
 
 /** 转盘抽奖 */
 const drawTurntable = async (tokenId, itemId) => {
-  return await tokenStore.sendMessageWithPromise(tokenId, 'nmext_drawturntable', { itemId }, 8000);
+  return await tokenStore.sendMessageWithPromise(tokenId, 'nmext_drawturntable', { itemId }, BOSS_TIMEOUT);
 };
 
 /** 领取星级奖励 */
 const claimStarReward = async (tokenId, level) => {
-  return await tokenStore.sendMessageWithPromise(tokenId, 'nmext_claimstarreward', { level }, 8000);
+  return await tokenStore.sendMessageWithPromise(tokenId, 'nmext_claimstarreward', { level }, BOSS_TIMEOUT);
 };
 
 /** 转盘抽奖 - 按钥匙数量依次消耗（铜→银→金） */

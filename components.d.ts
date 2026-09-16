@@ -22,6 +22,7 @@ declare module 'vue' {
     ATag: typeof import('@arco-design/web-vue')['Tag']
     BatchNextTaskCountdown: typeof import('./src/components/BatchNextTaskCountdown.vue')['default']
     BatchTaskCountdown: typeof import('./src/components/BatchTaskCountdown.vue')['default']
+    BeaconAttackReport: typeof import('./src/components/Club/BeaconAttackReport.vue')['default']
     BossTower: typeof import('./src/components/Tower/BossTower.vue')['default']
     BottleHelperCard: typeof import('./src/components/cards/BottleHelperCard.vue')['default']
     BoxHelperCard: typeof import('./src/components/cards/BoxHelperCard.vue')['default']

@@ -1,9 +1,7 @@
-use tauri::{Manager, WebviewWindowBuilder};
+﻿use tauri::{Manager, WebviewWindowBuilder};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::process::Child;
-
-mod proxy;
 
 // 应用宝协议服务子进程（随主程序生命周期管理）
 static YYB_CHILD: Mutex<Option<Child>> = Mutex::new(None);
@@ -11,133 +9,28 @@ static YYB_CHILD: Mutex<Option<Child>> = Mutex::new(None);
 // 全局状态: 是否正在阻止休眠
 static PREVENTING_SLEEP: AtomicBool = AtomicBool::new(false);
 
-// 本地代理是否就绪（端口绑定成功）。未就绪时不注入 XHR/fetch/WS Hook，
-// 否则请求会被改写到一个未知进程，游戏将完全连不上。
-static PROXY_READY: AtomicBool = AtomicBool::new(false);
+// 开发者模式（DevTools）运行时开关，默认关闭；开启后所有窗口（含后续新建的游戏窗口）自动弹出 DevTools
+static DEVTOOLS_ENABLED: AtomicBool = AtomicBool::new(false);
 
-// 游戏窗口 UA：必须与 tauri.conf.json → app.windows[0].userAgent 同值，
-// 且与 proxy.rs 的 WX_UA 同值（同一台"设备"身份）。
-const GAME_WINDOW_UA: &str = proxy::WX_UA;
-
-/// XHR / fetch / WebSocket → 本地代理 的注入脚本模板（`{port}` 在运行时替换）
-///
-/// 为什么必须走代理：User-Agent / Origin / Referer 属于浏览器 forbidden header，
-/// JS 侧 setRequestHeader 会被静默忽略，只能在本地代理侧补齐后转发。
-const WX_PROXY_SCRIPT_TEMPLATE: &str = r#"(function () {
-  'use strict';
-  if (window.__WX_PROXY_INJECTED__) return;
-  window.__WX_PROXY_INJECTED__ = true;
-
-  var PROXY_HTTP = 'http://127.0.0.1:{port}/proxy';
-  var PROXY_WS = 'ws://127.0.0.1:{port}/ws';
-
-  // 静态资源不代理：
-  // 1) CDN 贴图由游戏侧自己缓存（main.2a00e.js 的 cdnImgCache，存 IndexedDB），
-  //    走代理会绕过浏览器 HTTP 缓存，且大流量挤占单条 ureq 连接；
-  // 2) 代理统一带上的伪造 Referer 可能触发 CDN 防盗链；
-  // 3) 贴图是二进制，代理转发若不做二进制安全处理会直接损坏贴图。
-  // 资源请求不需要 Origin/Referer —— UA 已由窗口全局设置覆盖。
-  var STATIC_RE = /\.(?:png|jpe?g|webp|gif|bmp|ico|svg|mp3|ogg|wav|mp4|woff2?|ttf|otf|atlas|plist|jsc|pvr|pkm|zip|bin)(?:[?#]|$)/i;
-
-  function isGameDomain(url) {
-    if (!url) return false;
-    var s = String(url);
-    if (s.indexOf('hortorgames.com') === -1 && s.indexOf('servicewechat.com') === -1) return false;
-    if (STATIC_RE.test(s)) return false;
-    return true;
-  }
-
-  // ── Hook XMLHttpRequest ──
-  var OrigXHR = window.XMLHttpRequest;
-  function PatchedXHR() {
-    var xhr = new OrigXHR();
-    var origOpen = xhr.open;
-    xhr.open = function (method, url, async, user, password) {
-      this.__wx_url = url;
-      this.__wx_method = method;
-      this.__wx_is_game = isGameDomain(url);
-      return origOpen.call(this, method, this.__wx_is_game ? PROXY_HTTP : url, async, user, password);
-    };
-    var origSetHeader = xhr.setRequestHeader;
-    xhr.setRequestHeader = function (name, value) {
-      var lower = String(name).toLowerCase();
-      // 这些头交给 Rust 代理补齐，浏览器侧一律不设
-      if (lower === 'origin' || lower === 'referer' || lower === 'user-agent' ||
-          lower === 'xweb_xhr' || lower === 'x-requested-with') return;
-      return origSetHeader.apply(this, arguments);
-    };
-    var origSend = xhr.send;
-    xhr.send = function (body) {
-      if (this.__wx_is_game) {
-        try {
-          origSetHeader.call(this, 'X-Target-Url', this.__wx_url);
-          origSetHeader.call(this, 'X-Target-Method', String(this.__wx_method || 'GET').toUpperCase());
-        } catch (e) {}
-      }
-      return origSend.apply(this, arguments);
-    };
-    return xhr;
-  }
-  PatchedXHR.prototype = OrigXHR.prototype;
-  ['UNSENT','OPENED','HEADERS_RECEIVED','LOADING','DONE'].forEach(function (k) {
-    try { PatchedXHR[k] = OrigXHR[k]; } catch (e) {}
-  });
-  window.XMLHttpRequest = PatchedXHR;
-
-  // ── Hook fetch ──
-  var origFetch = window.fetch;
-  window.fetch = function (input, init) {
-    var url = typeof input === 'string' ? input : (input && input.url);
-    if (isGameDomain(url)) {
-      init = init || {};
-      var method = init.method || (input && input.method) || 'GET';
-      var h;
-      try {
-        h = new Headers(init.headers || (input && input.headers) || undefined);
-      } catch (e) {
-        h = new Headers();
-      }
-      h.set('X-Target-Url', String(url));
-      h.set('X-Target-Method', String(method).toUpperCase());
-      h.delete('Origin');
-      h.delete('Referer');
-      h.delete('User-Agent');
-      init.headers = h;
-      init.method = method;
-      input = PROXY_HTTP;
-    }
-    return origFetch.call(window, input, init);
-  };
-
-  // ── Hook WebSocket（握手 Origin/UA 由 Rust 代理补齐）──
-  var OrigWS = window.WebSocket;
-  function PatchedWS(url, protocols) {
-    if (isGameDomain(url)) {
-      var target = PROXY_WS + '?target=' + encodeURIComponent(String(url));
-      return protocols === undefined ? new OrigWS(target) : new OrigWS(target, protocols);
-    }
-    return protocols === undefined ? new OrigWS(url) : new OrigWS(url, protocols);
-  }
-  PatchedWS.prototype = OrigWS.prototype;
-  ['CONNECTING','OPEN','CLOSING','CLOSED'].forEach(function (k) {
-    try { PatchedWS[k] = OrigWS[k]; } catch (e) {}
-  });
-  window.WebSocket = PatchedWS;
-
-  console.log('[wx_proxy] XHR/fetch/WS 已重定向到本地代理 :{port}');
-})();"#;
-
-/// 生成已替换端口的注入脚本
-fn proxy_inject_script() -> String {
-  WX_PROXY_SCRIPT_TEMPLATE.replace("{port}", &proxy::PROXY_PORT.to_string())
-}
+// 游戏窗口 UA：必须与以下位置同值（同一台"设备"身份，版本不一致反而更容易被风控命中）：
+//   - tauri.conf.json → app.windows[0].userAgent
+//   - src/utils/wxUserAgent.ts → WX_MINI_1_UA
+// 注：WebView 自身会把该 UA 加到窗口内所有 XHR/fetch/WebSocket 上，
+//     无需任何本地代理即可完成伪装（实测服务端不校验 Origin/Referer/UA）。
+const GAME_WINDOW_UA: &str = concat!(
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) ",
+  "Chrome/132.0.0.0 Safari/537.36 ",
+  "MicroMessenger/7.0.20.1781(0x6700143B) NetType/WIFI ",
+  "MiniProgramEnv/Windows ",
+  "WindowsWechat/WMPF WindowsWechat(0x63090a13) ",
+  "UnifiedPCWindowsWechat(0xf2541937) XWEB/19823",
+);
 
 /// 打开游戏窗口（Rust 侧创建）
 ///
 /// 为什么不让前端直接 new WebviewWindow()：
 /// 1. tauri.conf.json 的 userAgent 只作用于初始 main 窗口，新建窗口需显式指定；
-/// 2. initialization_script 只能在 Rust 侧构建窗口时设置，页面脚本执行前生效，
-///    可在游戏第一条请求发出前完成 Hook（前端 eval 注入则为时已晚）。
+/// 2. 需要 UA 在页面第一条请求发出前生效，前端 eval 注入则为时已晚。
 #[tauri::command]
 fn open_game_window(
   app: tauri::AppHandle,
@@ -175,22 +68,23 @@ fn open_game_window(
     tauri::WebviewUrl::External(parsed)
   };
 
-  let mut builder = WebviewWindowBuilder::new(&app, &label, win_url)
+  let builder = WebviewWindowBuilder::new(&app, &label, win_url)
     .title(title)
     .inner_size(width, height)
     .resizable(true)
     .center()
     .user_agent(GAME_WINDOW_UA);
 
-  if PROXY_READY.load(Ordering::SeqCst) {
-    builder = builder.initialization_script(&proxy_inject_script());
-  } else {
-    log::warn!("[wx_proxy] 代理未就绪，游戏窗口不注入请求头 Hook");
-  }
-
-  builder
+  let win = builder
     .build()
     .map_err(|e| format!("创建游戏窗口失败: {}", e))?;
+
+  // 开发者模式已开启时，新窗口同步打开 DevTools（对此前已存在的窗口无效，
+  // 一次性批量开关由 set_devtools_enabled 统一处理）
+  if DEVTOOLS_ENABLED.load(Ordering::SeqCst) {
+    win.open_devtools();
+  }
+
   Ok(())
 }
 
@@ -439,6 +333,55 @@ fn get_yyb_autostart(app: tauri::AppHandle) -> bool {
   yyb_autostart_enabled(&app)
 }
 
+/// DevTools 开关标记文件路径（%APPDATA%/<identifier>/devtools-enabled）：内容 "1" 开启 / 其余关闭，缺失默认关闭
+fn devtools_flag_path<M: tauri::Manager<tauri::Wry>>(mgr: &M) -> Option<std::path::PathBuf> {
+  mgr
+    .path()
+    .app_data_dir()
+    .ok()
+    .map(|d| d.join("devtools-enabled"))
+}
+
+fn devtools_enabled_persisted<M: tauri::Manager<tauri::Wry>>(mgr: &M) -> bool {
+  devtools_flag_path(mgr)
+    .and_then(|p| std::fs::read_to_string(p).ok())
+    .map(|s| s.trim() == "1")
+    .unwrap_or(false) // 首次运行无标记文件 → 默认关闭
+}
+
+/// 对所有已存在的窗口统一应用 DevTools 开/关状态
+fn apply_devtools_to_all_windows<R: tauri::Runtime, M: tauri::Manager<R>>(mgr: &M, enabled: bool) {
+  for (_, win) in mgr.webview_windows() {
+    if enabled {
+      win.open_devtools();
+    } else {
+      win.close_devtools();
+    }
+  }
+}
+
+/// 设置开发者模式（DevTools）开关：持久化 + 对所有窗口立即生效，默认关闭
+#[tauri::command]
+fn set_devtools_enabled(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
+  let path = devtools_flag_path(&app).ok_or("无法获取应用数据目录")?;
+  if let Some(parent) = path.parent() {
+    let _ = std::fs::create_dir_all(parent);
+  }
+  std::fs::write(&path, if enabled { "1" } else { "0" })
+    .map_err(|e| format!("写入开发者模式开关标记失败: {}", e))?;
+
+  DEVTOOLS_ENABLED.store(enabled, Ordering::SeqCst);
+  apply_devtools_to_all_windows(&app, enabled);
+  log::info!("[devtools] 开发者工具已{}", if enabled { "开启" } else { "关闭" });
+  Ok(())
+}
+
+/// 读取开发者模式（DevTools）开关（缺失默认关闭）
+#[tauri::command]
+fn get_devtools_enabled(app: tauri::AppHandle) -> bool {
+  devtools_enabled_persisted(&app)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
   let app = tauri::Builder::default()
@@ -450,10 +393,11 @@ pub fn run() {
           .build(),
       )?;
 
-      // 只在调试模式下打开开发者工具
-      #[cfg(debug_assertions)]
-      if let Some(window) = app.get_webview_window("main") {
-        window.open_devtools();
+      // 开发者模式（DevTools）：默认关闭，仅在标记文件为 "1"（或调试构建）时打开所有窗口的 DevTools
+      let devtools_on = devtools_enabled_persisted(app.handle()) || cfg!(debug_assertions);
+      DEVTOOLS_ENABLED.store(devtools_on, Ordering::SeqCst);
+      if devtools_on {
+        apply_devtools_to_all_windows(app.handle(), true);
       }
 
       // 应用宝协议服务：按自启动开关决定是否随主程序拉起（开关由前端 set_yyb_autostart 持久化）
@@ -461,20 +405,6 @@ pub fn run() {
         do_start_yyb_service(app.handle());
       } else {
         log::info!("应用宝服务自启动已关闭，跳过自动启动");
-      }
-
-      // ★ wx_mini_1: 启动 Rust 本地代理，补齐 Origin/Referer/UA
-      //   代理未就绪（端口被占用）时不注入 Hook，避免请求被改写进未知进程
-      let proxy_ready = proxy::start_proxy_server();
-      PROXY_READY.store(proxy_ready, Ordering::SeqCst);
-
-      if proxy_ready {
-        if let Some(window) = app.get_webview_window("main") {
-          let script = proxy_inject_script();
-          let _ = window.eval(&script);
-        }
-      } else {
-        log::error!("[wx_proxy] 代理未启动，跳过注入（游戏请求将直连，请求头不伪装）");
       }
 
       Ok(())
@@ -487,6 +417,8 @@ pub fn run() {
       yyb_service_status,
       set_yyb_autostart,
       get_yyb_autostart,
+      set_devtools_enabled,
+      get_devtools_enabled,
       open_game_window
     ])
     .build(tauri::generate_context!())

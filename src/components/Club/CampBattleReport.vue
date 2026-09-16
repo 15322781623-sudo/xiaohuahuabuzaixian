@@ -91,7 +91,7 @@
             </div>
             <div class="side-score">
               <strong>{{ myClubScore }}</strong>
-              <em>俱乐部篝火</em>
+              <em>今日篝火</em>
             </div>
           </div>
           <div class="vs">VS</div>
@@ -116,7 +116,7 @@
             </div>
             <div class="side-score">
               <strong>{{ enemyClub ? enemyClub.dayScore : "—" }}</strong>
-              <em>俱乐部篝火</em>
+              <em>今日篝火</em>
             </div>
           </div>
         </div>
@@ -255,7 +255,7 @@
         <div class="section-title">
           <span class="title-main">我方成员明细</span>
           <span class="title-sub">
-            个人篝火 · 被攻击 · {{ ownMembers.length }} 人
+            周篝火 · 被攻击 · {{ ownMembers.length }} 人
           </span>
         </div>
         <div class="route-columns">
@@ -304,10 +304,16 @@
                     </NTag>
                   </div>
                 </div>
-                <div class="member-stats">
+                <div class="member-stats with-today">
                   <div class="stat">
                     <strong>{{ m.score }}</strong>
-                    <em>篝火</em>
+                    <em>周篝火</em>
+                  </div>
+                  <div class="stat" :title="todayCellHint(m)">
+                    <strong :class="m.today === null ? '' : todayClass(m.today)">
+                      {{ m.today === null ? "—" : m.today > 0 ? "+" + m.today : m.today }}
+                    </strong>
+                    <em>今日</em>
                   </div>
                   <div class="stat">
                     <strong>{{ m.failCnt }}</strong>
@@ -336,7 +342,7 @@
         <div class="section-title">
           <span class="title-main">敌方成员明细</span>
           <span class="title-sub">
-            个人篝火 · 被攻击 · {{ enemyMembers.length }} 人
+            周篝火 · 被攻击 · {{ enemyMembers.length }} 人
           </span>
         </div>
         <div class="route-columns">
@@ -393,7 +399,7 @@
                 <div class="member-stats">
                   <div class="stat">
                     <strong>{{ m.score }}</strong>
-                    <em>篝火</em>
+                    <em>周篝火</em>
                   </div>
                   <div class="stat">
                     <strong>{{ m.failCnt }}</strong>
@@ -438,6 +444,8 @@ import {
 } from "naive-ui";
 import { Copy, Refresh } from "@vicons/ionicons5";
 import { useTokenStore } from "@/stores/tokenStore";
+import { clubDayScore, memberWeekScore, todayOppo } from "@/utils/campScore";
+import { resolveMemberToday } from "@/utils/campDailySnapshot";
 import html2canvas from "html2canvas";
 
 const tokenStore = useTokenStore();
@@ -447,10 +455,14 @@ const exportDom = ref(null);
 const loading = ref(false);
 const lastUpdateTime = ref("");
 const reportData = ref(null);
+// 成员「今日篝火」推算结果（服务端只发周累计，今日值按天快照差分算出）
+const memberToday = ref(null);
 const groupRankData = ref(null); // Club_GetGroupRankResp：营地小组排名
 const legionInfoData = ref(null); // Legion_GetInfoResp：我方俱乐部信息（logo 等）
 
 // 数据扁平化
+// 成员篝火口径由 @/utils/campScore 统一提供（与「烽火进攻统计」共用一份，避免两处漂移）。
+// 抓包已确认：成员对象只有周累计 score（Σ成员 = club.weekScore），**没有**成员级「今日篝火」。
 const ownMembers = computed(() => {
   const raw = reportData.value?.club?.members;
   if (!raw) return [];
@@ -460,7 +472,8 @@ const ownMembers = computed(() => {
       roleId: v.roleId,
       name: v.name,
       headImg: v.headImg,
-      score: v.score || 0,
+      score: memberWeekScore(v),
+      today: memberToday.value?.map?.[String(v.roleId)] ?? null,
       failCnt: v.failCnt || 0,
       challengeCnt: v.challengeCnt || 0,
       defeated: !!v.defeated,
@@ -468,11 +481,11 @@ const ownMembers = computed(() => {
     .sort((a, b) => a.idx - b.idx);
 });
 
-// 敌方俱乐部列表：oppoMap 下的每个 legion 代表一个对手俱乐部
+// 今日对阵营地：oppoMap 会一次性给出整个营地战周期（周二~周四）三天的对手，
+// 今日战报只能取当天那一条，否则会把其它天的对手混进当日统计
 const enemyLegions = computed(() => {
-  const map = reportData.value?.club?.oppoMap;
-  if (!map || typeof map !== "object") return [];
-  return Object.values(map).filter(Boolean);
+  const today = todayOppo(reportData.value?.club);
+  return today ? [today] : [];
 });
 // 敌方俱乐部总篝火（dayScore），兼容不同字段路径
 function legionDayScore(l) {
@@ -497,7 +510,7 @@ const enemyMembers = computed(() => {
           roleId: v.roleId,
           name: v.name,
           headImg: v.headImg,
-          score: v.score || 0,
+          score: memberWeekScore(v),
           failCnt: v.failCnt || 0,
           challengeCnt: v.challengeCnt || 0,
           defeated: !!v.defeated,
@@ -558,10 +571,19 @@ const myClubLogo = computed(() => {
   const first = ownMembers.value[0];
   return first?.headImg || "";
 });
-const myClubScore = computed(() => {
-  const c = reportData.value?.club;
-  return Number(c?.dayScore ?? c?.clubDayScore ?? 0);
-});
+// 我方今日篝火：club.dayScore（缺失时回退 scoreMap[今天]），口径见 @/utils/campScore
+const myClubScore = computed(() => clubDayScore(reportData.value?.club));
+
+// ---- 成员「今日篝火」：服务端只发周累计，今日值由 utils/campDailySnapshot 快照差分算出 ----
+const todayClass = (v) => (v > 0 ? "up" : v < 0 ? "down" : "flat");
+const todayCellHint = (m) => {
+  if (m.today === null) {
+    return "今日值需要一天快照才能推算：本工具需在昨天（或当天更早）抓取过一次，之后自动可用";
+  }
+  const r = memberToday.value;
+  const base = r?.baselineDate ? `基线快照 ${r.baselineDate}` : "本期首个战斗日，基线按 0";
+  return `今日新增 = 当前累计 ${m.score} − ${base}；负值表示今天被掠夺/失守掉分`;
+};
 // 敌方俱乐部信息：只取真实参战（dayScore 非 0）的对手联盟
 const enemyClub = computed(() => {
   const first = activeEnemyLegions.value[0];
@@ -704,6 +726,7 @@ const weeklyTop4 = computed(() => {
         self: !!selfId && p.legionId === selfId,
       }));
   }
+  // 兜底榜口径同为「周篝火」，直接用成员 score（抓包确认成员 score 即周累计）
   return [...ownMembers.value]
     .sort((a, b) => b.score - a.score)
     .slice(0, 4)
@@ -759,6 +782,8 @@ async function fetchClubInfo() {
     }
     if (resp) {
       reportData.value = resp;
+      // 记录快照并推算成员今日篝火（顺带把当天快照落库，供次日当基线）
+      memberToday.value = resolveMemberToday(resp?.club, tokenId);
       const ts = resp?.club?.danUpdateAt;
       lastUpdateTime.value = ts
         ? new Date(ts * 1000).toLocaleString("zh-CN")
@@ -1525,6 +1550,21 @@ onUnmounted(() => {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 2px;
+
+  /* 我方多一列「今日」（本地推算），敌方沿用 4 列 */
+  &.with-today {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+
+    .stat strong.up {
+      color: #30a46c;
+    }
+    .stat strong.down {
+      color: #e5484d;
+    }
+    .stat strong.flat {
+      color: var(--text-tertiary);
+    }
+  }
 }
 
 .stat {

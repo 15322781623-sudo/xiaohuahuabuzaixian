@@ -11,6 +11,7 @@ import {
   markCampChallengeNotMet,
   clearCampChallengeNotMet,
 } from "@/utils/batch/campClaimState";
+import { resolveMemberToday } from "@/utils/campDailySnapshot";
 
 // ===== 营地挑战常量 =====
 // 统帅节点（基础分8）：3、13、23
@@ -2449,45 +2450,10 @@ export function createTasksClub(deps) {
             // 3. 营地声望升级 + 等级奖励领取
             await claimSiegeLevelRewards(siege);
 
-            // 4. 营地抽奖（抓包确认：club_draw 请求 body 为空，单次调用即抽一次）
-            // 循环抽到服务端报错（每日次数用尽/活动未开放等）即停止；报错仅记录，不阻塞本账号收尾与后续账号。
-            // 成功多少次抽多少次，另加安全上限兜底防死循环（正常次数用尽时服务端报错会提前停止，上限几乎不会触发）
-            const DRAW_MAX_TIMES = 50;
-            let drawSuccessCnt = 0;
-            let drawStopReason = "";
-            for (let i = 0; i < DRAW_MAX_TIMES; i++) {
-              if (shouldStop.value) break;
-              try {
-                const drawRes = await send("club_draw", {}, 5000);
-                if (drawRes?.error) {
-                  drawStopReason = String(drawRes.error);
-                  break;
-                }
-                drawSuccessCnt++;
-                addLog({
-                  time: new Date().toLocaleTimeString(),
-                  message: `${token.name} 营地抽奖第 ${drawSuccessCnt} 次成功`,
-                  type: "success",
-                });
-              } catch (e) {
-                drawStopReason = e.message || "未知错误";
-                break;
-              }
-              await delay();
-            }
-            if (drawStopReason) {
-              addLog({
-                time: new Date().toLocaleTimeString(),
-                message: `${token.name} 营地抽奖停止：${drawStopReason}（累计成功 ${drawSuccessCnt} 次）`,
-                type: "info",
-              });
-            } else if (drawSuccessCnt > 0) {
-              addLog({
-                time: new Date().toLocaleTimeString(),
-                message: `${token.name} 营地抽奖完成，共成功 ${drawSuccessCnt} 次`,
-                type: "success",
-              });
-            }
+            // 4. 篝火抽奖（club_draw）不在这里执行：
+            //    抽奖会消耗抽奖次数，已改为「营地奖励领取」的可选执行项（默认不勾选），
+            //    需要时在批量日常/定时任务的「营地奖励领取」里勾选「篝火抽奖」再执行，
+            //    营地挑战收场只负责领奖，不再自动抽奖。
           } catch (e) {
             addLog({
               time: new Date().toLocaleTimeString(),
@@ -2539,6 +2505,13 @@ export function createTasksClub(deps) {
         ).padStart(2, "0")}${String(now.getDate()).padStart(2, "0")}`;
 
         const clubInfo = unwrap(await send("club_getinfo", {}, 8000));
+        // 顺手记录当天成员篝火快照（面板与批量任务共用同一份基线）：
+        // 成员今日篝火 = 当前累计 − 昨天收盘快照，服务端不下发，只能靠每天落一份快照
+        try {
+          resolveMemberToday(clubInfo?.club, tokenId);
+        } catch (snapErr) {
+          console.warn("[营地挑战] 记录成员篝火快照失败:", snapErr);
+        }
         const oppoDay = clubInfo?.club?.oppoMap?.[dayKey];
         const defendersRaw = oppoDay?.defenders || {};
 

@@ -348,7 +348,7 @@ export function registerDefaultCommands(reg) {
     .register("club_getgrouprank") // 营地小组排名（Club_GetGroupRankResp：rankList+selfRank）
     .register("club_gettargetteam", { targetId: 0 }) // 营地挑战：查看某防守者阵容
     .register("club_attack", { useItem: false }) // 营地挑战：挑战真人对手（nodeId/targetId/challengeCnt/failCnt/teamSetParams）
-    .register("club_draw") // 营地抽奖（body 空，请求一次抽一次；每日次数用尽/活动未开放时服务端报错，循环抽到报错即停）
+    .register("club_draw") // 篝火抽奖（营地抽奖；body 空，请求一次抽一次；每日次数用尽/活动未开放时服务端报错，循环抽到报错即停）仅由「营地奖励领取」勾选「篝火抽奖」时执行
     .register("legion_buypayloaditem") // 蟠桃提交铃铛
     .register("legion_payloadsignup") // 蟠桃报名
 

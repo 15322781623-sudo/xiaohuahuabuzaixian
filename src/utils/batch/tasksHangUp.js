@@ -10,6 +10,21 @@ import {
 } from "@/utils/batch/campClaimState";
 
 /**
+ * 「营地奖励领取」可选领取类型（UI 勾选项与执行口径共用同一份定义，避免两处漂移）
+ * 默认勾选「任务奖励领取 + 声望领取」；篝火抽奖会消耗抽奖次数，需手动勾选
+ */
+export const CAMP_CLAIM_TYPE_OPTIONS = [
+  { label: "任务奖励领取", value: "task" },
+  { label: "声望领取", value: "prestige" },
+  { label: "篝火抽奖", value: "bonfire" },
+];
+export const CAMP_CLAIM_TYPE_LABELS = CAMP_CLAIM_TYPE_OPTIONS.reduce(
+  (acc, o) => ((acc[o.value] = o.label), acc),
+  {},
+);
+export const DEFAULT_CAMP_CLAIM_TYPES = ["task", "prestige"];
+
+/**
  * 创建挂机、答题、签到类任务执行器
  * @param {object} deps - 依赖项
  * @returns {object} 任务函数集合
@@ -1272,16 +1287,38 @@ export function createTasksHangUp(deps) {
 
   /**
    * 批量营地奖励领取（club_taskclaim）
-   * 依次领取营地任务奖励 confId：1=挑战次数奖励（挑战3次）；
-   * 5-7=区域1通关(普通/困难/炼狱)、8-10=区域2通关(普通/困难/炼狱)、
-   * 11-13=区域3通关(普通/困难/炼狱)；2~4 无对应任务，不请求
+   * 按勾选的领取类型执行（types 未传时按默认「任务奖励领取 + 声望领取」；传空数组视为不领，提示后跳过）：
+   *  - task     任务奖励领取：依次领取营地任务奖励 confId 1=挑战次数奖励（挑战3次）；
+   *             5-7=区域1通关(普通/困难/炼狱)、8-10=区域2通关(普通/困难/炼狱)、
+   *             11-13=区域3通关(普通/困难/炼狱)；2~4 无对应任务，不请求
+   *  - prestige 声望领取：营地声望升级 + 等级奖励领取（club_upgradelevel / club_claimlevelreward）
+   *  - bonfire  篝火抽奖：club_draw 循环抽奖（会消耗抽奖次数，默认不勾选）
    * 服务端 taskProgress 以 4~13 为键、领取 confId 以 1/5~13 为参数，两者仅挑战奖励错位（taskProgress4→confId1）；
    * taskClaimedMap 按 taskProgress 键记录已领，需映射为 confId 后再与档位表对齐
    * 已领取或未达条件时记录提示并继续下一个
+   * @param {string[]} [types] 勾选的领取类型（见 CAMP_CLAIM_TYPE_OPTIONS）
    */
-  const batchAirdropClaim = async () => {
+  const batchAirdropClaim = async (types) => {
     if (selectedTokens.value.length === 0)
       return;
+    // 领取类型：老调用方/老定时任务未传该字段（undefined）时按默认执行，避免静默丢失领取内容；
+    // 显式传了数组却一项没勾（[]）时视为「用户主动不领」，提示后跳过，不偷偷按默认执行
+    const claimTypes = Array.isArray(types) ? types : DEFAULT_CAMP_CLAIM_TYPES;
+    if (claimTypes.length === 0) {
+      addLog({
+        time: new Date().toLocaleTimeString(),
+        message:
+          "⚠️ 营地奖励领取：未勾选任何领取类型，已跳过（请至少勾选任务奖励领取/声望领取/篝火抽奖中的一项）",
+        type: "warning",
+      });
+      return;
+    }
+    const wantTask = claimTypes.includes("task");
+    const wantPrestige = claimTypes.includes("prestige");
+    const wantBonfire = claimTypes.includes("bonfire");
+    const claimTypeText = claimTypes
+      .map((t) => CAMP_CLAIM_TYPE_LABELS[t] || t)
+      .join(" + ");
     try {
       isRunning.value = true;
       shouldStop.value = false;
@@ -1364,7 +1401,7 @@ export function createTasksHangUp(deps) {
       };
 
       const claimForToken = async (tokenId, token) => {
-        addLog({ time: new Date().toLocaleTimeString(), message: `=== 营地奖励领取：${token.name} ===`, type: "info" });
+        addLog({ time: new Date().toLocaleTimeString(), message: `=== 营地奖励领取：${token.name}（${claimTypeText}）===`, type: "info" });
         try {
           // 1. 获取营地信息（读取已领取的任务，taskClaimedMap 中存在的跳过）
           // 注意：taskClaimedMap 以服务端 "taskProgress" 参数为键（4~13），与领取 confId（1、5~13）不同——
@@ -1387,9 +1424,10 @@ export function createTasksHangUp(deps) {
             // 读取失败不阻塞，直接逐个尝试领取
           }
 
-          // 2. 依次领取各档位奖励
+          // 2. 依次领取各档位奖励（未勾选「任务奖励领取」时整体跳过）
           let claimCnt = 0;
           for (const conf of CLAIM_CONF) {
+            if (!wantTask) break;
             if (shouldStop.value) {
               addLog({ time: new Date().toLocaleTimeString(), message: `🛑 ${token.name} 已手动停止，剩余奖励中断领取`, type: "warning" });
               break;
@@ -1430,15 +1468,23 @@ export function createTasksHangUp(deps) {
             addLog({ time: new Date().toLocaleTimeString(), message: `🎉 ${token.name} 本轮共领取 ${claimCnt} 项营地奖励`, type: "success" });
           }
 
-          // 3. 营地声望升级 + 等级奖励领取
-          await claimSiegeLevelRewards(tokenId, token, siege);
+          // 3. 营地声望升级 + 等级奖励领取（未勾选「声望领取」时跳过）
+          if (wantPrestige) {
+            await claimSiegeLevelRewards(tokenId, token, siege);
+          } else {
+            addLog({ time: new Date().toLocaleTimeString(), message: `ℹ️ ${token.name} 未勾选「声望领取」，跳过营地声望升级与等级奖励`, type: "info" });
+          }
 
           // 4. 营地抽奖（抓包确认：club_draw 请求 body 为空，单次调用即抽一次）
           // 循环抽到服务端报错（每日次数用尽/活动未开放等）即停止；报错仅记录，不阻塞本账号收尾与后续账号。
           // 成功多少次抽多少次，另加安全上限兜底防死循环（正常次数用尽时服务端报错会提前停止，上限几乎不会触发）
-          const DRAW_MAX_TIMES = 50;
+          // ★ 仅在勾选「篝火抽奖」时执行：未勾选时上限置 0（循环体不进入、也不消耗抽奖次数）
+          const DRAW_MAX_TIMES = wantBonfire ? 50 : 0;
           let drawSuccessCnt = 0;
           let drawStopReason = "";
+          if (!wantBonfire) {
+            addLog({ time: new Date().toLocaleTimeString(), message: `ℹ️ ${token.name} 未勾选「篝火抽奖」，跳过营地抽奖`, type: "info" });
+          }
           for (let i = 0; i < DRAW_MAX_TIMES; i++) {
             if (shouldStop.value) break;
             try {

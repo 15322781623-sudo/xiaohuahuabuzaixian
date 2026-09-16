@@ -95,6 +95,14 @@
             <n-switch v-model:value="isDevMode"></n-switch>
             <template #extra> 开启后显示移动端调试控制台，可查看日志/网络/存储等数据（需联网加载） </template>
           </a-form-item>
+          <a-form-item v-if="isTauriEnv" label="桌面端 DevTools">
+            <n-switch
+              v-model:value="isTauriDevTools"
+              :loading="isTogglingDevTools"
+              @update:value="toggleTauriDevTools"
+            ></n-switch>
+            <template #extra> 桌面端（EXE）专用：开启后立即弹出 Chrome 调试面板，并记住到下次启动；默认关闭 </template>
+          </a-form-item>
           <a-form-item label="自动执行">
             <n-switch v-model:value="preferences.autoExecute"></n-switch>
             <template #extra> 默认开启任务自动执行 </template>
@@ -181,6 +189,7 @@ import { useDialog, useMessage } from "naive-ui";
 import { useAuthStore } from "@/stores/auth";
 import { useAutoRedirectSettings, DEFAULT_START_PAGES } from "@/composables/useAutoRedirect";
 import { useDeveloperMode } from "@/composables/useDeveloperMode";
+import { invoke, isTauri as tauriIsTauri } from "@tauri-apps/api/core";
 
 const router = useRouter();
 const message = useMessage();
@@ -215,8 +224,33 @@ const preferences = reactive({
 // 自动跳转配置（各页面独立开关，默认仅首页开启，持久化到 localStorage）
 const { pageStates: redirectPageStates, seconds: autoRedirectSeconds, startPage: defaultStartPage, togglePage: toggleRedirectPage, saveSeconds: saveRedirectSeconds, saveStartPage: saveDefaultStartPage } = useAutoRedirectSettings();
 
-// 开发者模式
+// 开发者模式（eruda 移动端控制台）
 const { isDevMode } = useDeveloperMode();
+
+// 桌面端（EXE）DevTools 开关：默认关闭，持久化在 app_data/devtools-enabled
+const isTauriEnv = (() => {
+  try {
+    return tauriIsTauri();
+  } catch {
+    return false;
+  }
+})();
+const isTauriDevTools = ref(false);
+const isTogglingDevTools = ref(false);
+
+const toggleTauriDevTools = async (on) => {
+  isTogglingDevTools.value = true;
+  try {
+    await invoke("set_devtools_enabled", { enabled: on });
+    isTauriDevTools.value = on;
+    message.success(on ? "已开启 DevTools（所有窗口）" : "已关闭 DevTools");
+  } catch (e) {
+    isTauriDevTools.value = !on;
+    message.error(`DevTools 开关失败：${e}`);
+  } finally {
+    isTogglingDevTools.value = false;
+  }
+};
 
 // 密码验证规则
 const passwordRules = {
@@ -331,6 +365,15 @@ const deleteAccount = () => {
 
 // 生命周期
 onMounted(() => {
+  // 读取桌面端 DevTools 开关状态（缺失默认关闭）
+  if (isTauriEnv) {
+    invoke("get_devtools_enabled")
+      .then((on) => {
+        isTauriDevTools.value = !!on;
+      })
+      .catch(() => {});
+  }
+
   // 加载用户信息
   if (authStore.userInfo) {
     Object.assign(userInfo, authStore.userInfo);

@@ -86,6 +86,16 @@
             </n-icon>
             <span>实时盐场</span>
           </router-link>
+          <router-link
+            active-class="active"
+            class="nav-item"
+            to="/admin/profile"
+          >
+            <n-icon>
+              <Settings></Settings>
+            </n-icon>
+            <span>个人设置</span>
+          </router-link>
         </div>
 
         <div class="nav-user">
@@ -392,6 +402,14 @@ const handleUserAction = async (key) => {
   display: flex;
   gap: var(--spacing-md);
   flex: 1;
+  /* 导航项增多（含个人设置）且窗口偏窄时，内部横向滚动而非把右侧用户区挤出去 */
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+
+  &::-webkit-scrollbar {
+    display: none;
+  }
 }
 
 .nav-item {

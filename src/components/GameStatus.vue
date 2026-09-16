@@ -302,11 +302,16 @@
           v-model:value="campSubTab"
         >
           <n-tab-pane name="camp" tab="营地战报"></n-tab-pane>
+          <n-tab-pane name="beacon" tab="烽火进攻统计"></n-tab-pane>
         </n-tabs>
       </div>
 
       <div v-if="campSubTab === 'camp'" class="warrank-full-container">
         <CampBattleReport></CampBattleReport>
+      </div>
+
+      <div v-if="campSubTab === 'beacon'" class="warrank-full-container">
+        <BeaconAttackReport></BeaconAttackReport>
       </div>
     </div>
 
@@ -414,6 +419,7 @@ import WeirdTowerStatus from "./Tower/WeirdTowerStatus.vue";
 import BossTower from "./Tower/BossTower.vue";
 import PeachInfo from "./Club/PeachInfo.vue";
 import CampBattleReport from "./Club/CampBattleReport.vue";
+import BeaconAttackReport from "./Club/BeaconAttackReport.vue";
 import ServerRankList from "./cards/ServerRankListPageCard.vue";
 import LegionWarMap from "./Club/LegionWarMap.vue";
 import LegionWarStatistics from "./Club/LegionWarStatistics.vue";

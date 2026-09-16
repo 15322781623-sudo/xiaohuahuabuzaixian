@@ -532,6 +532,16 @@
 import { createCarManager, normalizeCars } from "@/utils/batch/carUtils.js";
 import { pickArenaTargetId, getTodayStartSec } from "@/utils/batch/connectionManager.js";
 import { createPushMapRunner } from "@/utils/batch/pushMapRunner";
+import {
+  STAR_CHALLENGE_LEVEL_TOTAL_LIMIT,
+  describeStarChallengeAttempts,
+  describeStarChallengeCommandDelay,
+  loadStarChallengeAttempts,
+  resolveLevelAttempts,
+  resolveStarChallengeBattleTimeout,
+  resolveStarChallengeCommandDelay,
+  resolveStarChallengeCommandTimeout,
+} from "@/utils/batch/starChallengeSettings";
 
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { Link, Settings, Unlink } from "@vicons/ionicons5";
@@ -2028,15 +2038,18 @@ const handleStarChallenge = async () => {
     return;
   }
 
-  const CMD_DELAY = 500;
+  // ✅ 命令间隔/超时走「⚙️ 高级配置」的星级挑战独立设置（原先写死 500ms / 5000ms / 8000ms）
+  const CMD_DELAY = resolveStarChallengeCommandDelay();
+  const CMD_TIMEOUT = resolveStarChallengeCommandTimeout();
+  const BOSS_TIMEOUT = resolveStarChallengeBattleTimeout();
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-  const sendCmd = async (tokenId, cmd, params, timeout = 5000) => {
+  const sendCmd = async (tokenId, cmd, params, timeout = CMD_TIMEOUT) => {
     return tokenStore.sendMessageWithPromise(tokenId, cmd, params, timeout)
       .catch((e) => ({ __error: e.message || "" }));
   };
 
-  const sendCmdRepeat = async (tokenId, cmd, params, times, delayMs = 300, timeout = 5000) => {
+  const sendCmdRepeat = async (tokenId, cmd, params, times, delayMs = 300, timeout = CMD_TIMEOUT) => {
     const results = [];
     for (let i = 0; i < times; i++) {
       const res = await sendCmd(tokenId, cmd, params, timeout);
@@ -2077,35 +2090,35 @@ const handleStarChallenge = async () => {
 
     message.info("星级挑战开始");
 
-    // ✅ 从账号设置读取每关最大挑战次数（默认 3 次，总 5 次）
-    let maxAttempts = 3;
-    try {
-      const raw = localStorage.getItem(`daily-settings:${tokenId}`);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed.starChallengeAttempts != null) {
-          maxAttempts = Math.min(5, Math.max(1, Number(parsed.starChallengeAttempts) || 3));
-        }
-      }
-    } catch (e) { console.warn("[StarChallenge] 读取账号设置失败:", e); }
+    // ✅ 账号设置：星级挑战每关挑战次数（0=不启用强制，1~5=强制打满 N 次，默认 3）
+    const starAttemptsSetting = loadStarChallengeAttempts(tokenId);
+    const starForced = starAttemptsSetting > 0;
+    addLog({
+      message: `⚙️ 星级挑战设置：${describeStarChallengeAttempts(starAttemptsSetting)}`,
+      type: "info",
+    });
+    addLog({
+      message: `⚙️ 星级挑战命令间隔：${describeStarChallengeCommandDelay(CMD_DELAY)}`,
+      type: "info",
+    });
 
     // 进入界面初始化
     const roleInfo = tokenStore.gameData.roleInfo;
     const roleId = roleInfo?.role?.roleId;
     const enterPromises = [
-      tokenStore.sendMessageWithPromise(tokenId, "nmext_getinfo", {}, 5000).catch(() => {}),
+      tokenStore.sendMessageWithPromise(tokenId, "nmext_getinfo", {}, CMD_TIMEOUT).catch(() => {}),
     ];
     if (roleId) {
       enterPromises.push(
-        tokenStore.sendMessageWithPromise(tokenId, "nightmare_getroleinfo", { roleId }, 5000).catch(() => {}),
-        tokenStore.sendMessageWithPromise(tokenId, "matchteam_getroleteaminfo", { roleID: roleId }, 5000).catch(() => {}),
+        tokenStore.sendMessageWithPromise(tokenId, "nightmare_getroleinfo", { roleId }, CMD_TIMEOUT).catch(() => {}),
+        tokenStore.sendMessageWithPromise(tokenId, "matchteam_getroleteaminfo", { roleID: roleId }, CMD_TIMEOUT).catch(() => {}),
       );
     }
     await Promise.all(enterPromises);
     await sleep(CMD_DELAY);
 
     // ✅ 主动拉取当前进度作为本轮初始快照（次数/星数以本次为准，避免中途变化误判）
-    const nmextRes = await tokenStore.sendMessageWithPromise(tokenId, "nmext_getinfo", {}, 5000).catch(() => null);
+    const nmextRes = await tokenStore.sendMessageWithPromise(tokenId, "nmext_getinfo", {}, CMD_TIMEOUT).catch(() => null);
     const nmextData = nmextRes?.roleNMExt || nmextRes?.body?.roleNMExt || nmextRes || {};
     const fightCntMap = nmextData.starFightCntMap || {};
     const completeMap = nmextData.starBossCompleteMap || {};
@@ -2130,7 +2143,7 @@ const handleStarChallenge = async () => {
 
       // 次数已满(5次),跳过继续下一关
       const usedCount = initialFightCntMap[String(level)] || initialFightCntMap[level] || 0;
-      if (usedCount >= 5) {
+      if (usedCount >= STAR_CHALLENGE_LEVEL_TOTAL_LIMIT) {
         addLog({
           message: `关卡 ${level} 次数已满,跳过`,
           type: "info",
@@ -2138,7 +2151,7 @@ const handleStarChallenge = async () => {
         continue;
       }
 
-      // 已有星级（1-3星）,跳过继续下一关（默认不重复挑战已获星关卡）
+      // 星数已满（3星）跳过：再打没有任何收益
       const currentStars = initialStarsMap[level] || 0;
       if (currentStars >= 3) {
         addLog({
@@ -2147,7 +2160,9 @@ const handleStarChallenge = async () => {
         });
         continue;
       }
-      if (currentStars >= 1) {
+      // 只有「未启用强制挑战」（设置 0）时才跳过已有星级的关卡；
+      // 启用强制后，已拿 1~2 星的关卡同样打满 N 次（冲更高星数）
+      if (!starForced && currentStars >= 1) {
         addLog({
           message: `关卡 ${level} 已获${currentStars}星,跳过`,
           type: "info",
@@ -2155,12 +2170,33 @@ const handleStarChallenge = async () => {
         continue;
       }
 
-      // 所有关卡均可挑战（游戏已取消前置关卡限制），每关最多尝试 maxAttempts 次
+      // 所有关卡均可挑战（游戏已取消前置关卡限制）
       const typ = 100 + level;
       let levelCompleted = false;
       let challengeAttempts = 0;
+      let noPresetTeam = false; // 预设阵容未配置：不发起挑战、不计次数、直接跳过本关
+      // ✅ 本轮可挑战次数：强制模式 = 设置值（不看星数）；设置 0 时回退旧逻辑的 3 次；
+      //    都会被「服务端每关 5 次 − 今日已用」夹紧
+      const maxAttempts = resolveLevelAttempts({ setting: starAttemptsSetting, usedCount });
+      if (maxAttempts <= 0) {
+        addLog({
+          message: starForced
+            ? `关卡 ${level} 今日已打满（目标 ${starAttemptsSetting} 次，已用 ${usedCount} 次），跳过`
+            : `关卡 ${level} 今日可用次数已用完（已用 ${usedCount}/${STAR_CHALLENGE_LEVEL_TOTAL_LIMIT}），跳过`,
+          type: "info",
+        });
+        continue;
+      }
+      if (starForced) {
+        addLog({
+          message: `关卡 ${level} 强制挑战：今日目标 ${starAttemptsSetting} 次，已用 ${usedCount} 次，本轮再打 ${maxAttempts} 次${
+            currentStars > 0 ? `（当前 ${currentStars} 星）` : ""
+          }`,
+          type: "info",
+        });
+      }
 
-      while (challengeAttempts < maxAttempts && !levelCompleted) {
+      while (challengeAttempts < maxAttempts && (starForced || !levelCompleted)) {
         if (!isConnected.value) break;
 
         const attemptNum = challengeAttempts + 1;
@@ -2170,27 +2206,23 @@ const handleStarChallenge = async () => {
         });
 
         // 步骤1: typegetinfo ×2
-        const typeResArr = await sendCmdRepeat(tokenId, "presetteam_typegetinfo", { types: [typ] }, 2, CMD_DELAY, 5000);
+        const typeResArr = await sendCmdRepeat(tokenId, "presetteam_typegetinfo", { types: [typ] }, 2, CMD_DELAY, CMD_TIMEOUT);
         const typeRes = typeResArr.find((r) => r && !r.__error) || null;
         await sleep(CMD_DELAY);
 
         // 构造 battleTeam
         const { battleTeam, hasNoTeam } = buildBattleTeam(typeRes, typ);
         if (hasNoTeam) {
+          // 没有预设阵容就无法发起挑战：不计入尝试次数（服务端也没消耗次数）、不再重试，
+          // 直接跳到下一关，避免把次数白耗在同一个没配阵容的关卡上
           addLog({
-            message: `第${level}关挑战失败,请游戏内检查阵容后重试。`,
-            type: "error",
+            message: typeRes
+              ? `第${level}关当前阵容未预设，无法挑战，跳过本关`
+              : `第${level}关读取预设阵容失败（命令无响应），跳过本关`,
+            type: "warning",
           });
-          challengeAttempts++;
-          if (challengeAttempts >= maxAttempts) {
-            addLog({
-              message: `关卡 ${level} 连续${maxAttempts}次挑战失败,跳过本关继续下一关`,
-              type: "error",
-            });
-            break;
-          }
-          await sleep(CMD_DELAY);
-          continue;
+          noPresetTeam = true;
+          break;
         }
 
         let lordWeaponId = 0;
@@ -2203,11 +2235,11 @@ const handleStarChallenge = async () => {
         }
 
         // 步骤2: 计算战力 ×2
-        await sendCmdRepeat(tokenId, "presetteam_typecalcpowerbyteam", { typ, battleTeam, lordWeaponId }, 2, CMD_DELAY, 5000);
+        await sendCmdRepeat(tokenId, "presetteam_typecalcpowerbyteam", { typ, battleTeam, lordWeaponId }, 2, CMD_DELAY, CMD_TIMEOUT);
         await sleep(CMD_DELAY);
 
         // 步骤3: 保存预设阵容 typesetteam ×2，并以服务端回写为准刷新阵容
-        const setTeamResArr = await sendCmdRepeat(tokenId, "presetteam_typesetteam", { typ, battleTeam, lordWeaponId }, 2, CMD_DELAY, 5000);
+        const setTeamResArr = await sendCmdRepeat(tokenId, "presetteam_typesetteam", { typ, battleTeam, lordWeaponId }, 2, CMD_DELAY, CMD_TIMEOUT);
         await sleep(CMD_DELAY);
 
         let updatedBattleTeam = battleTeam;
@@ -2230,7 +2262,7 @@ const handleStarChallenge = async () => {
         }
 
         // 步骤4: 计算战力 ×4
-        await sendCmdRepeat(tokenId, "presetteam_typecalcpowerbyteam", { typ, battleTeam: updatedBattleTeam, lordWeaponId: updatedWeaponId }, 4, CMD_DELAY, 5000);
+        await sendCmdRepeat(tokenId, "presetteam_typecalcpowerbyteam", { typ, battleTeam: updatedBattleTeam, lordWeaponId: updatedWeaponId }, 4, CMD_DELAY, CMD_TIMEOUT);
         await sleep(CMD_DELAY);
 
         // 步骤5: 开始挑战 startboss ×2
@@ -2240,7 +2272,7 @@ const handleStarChallenge = async () => {
           { bossId: level, battleTeam: updatedBattleTeam, lordWeaponId: updatedWeaponId, presetTeamType: typ },
           2,
           CMD_DELAY,
-          8000,
+          BOSS_TIMEOUT,
         );
 
         const bossRes = bossResults.find((r) => r && !r.__error) || null;
@@ -2317,6 +2349,21 @@ const handleStarChallenge = async () => {
           }
           await sleep(CMD_DELAY);
         }
+      }
+
+      // 预设阵容未预设：本轮未发起战斗（服务端次数没变化），上面已单独提示，直接跳过本关
+      if (noPresetTeam) {
+        continue;
+      }
+
+      // 强制模式：输出本关结果（本轮打了几次、现在几星），便于核对是否真的打满
+      if (starForced) {
+        addLog({
+          message: `关卡 ${level} 强制挑战结束（本轮 ${challengeAttempts} 次，当前 ${
+            starsMap[level] || currentStars
+          } 星）`,
+          type: levelCompleted ? "success" : "warning",
+        });
       }
 
       // 本关未完成（未获星），跳过继续下一关，不再终止整个流程

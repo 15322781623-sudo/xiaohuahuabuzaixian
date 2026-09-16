@@ -49,6 +49,10 @@ export function createConnectionManager({ tokenStore, batchSettings, addLog }) {
       const status = tokenStore.getWebSocketStatus(tokenId);
       if (status === "connected")
         return true;
+      // ✅ 提前失败：连接被服务端拒绝/异常断开后不再干等到 30 秒满，5 秒即判定本次握手失败，
+      //    让上层快速进入退避重试，避免几十个账号排队各耗满一轮超时（与 BatchDailyTasks 口径一致）
+      if (status === "disconnected" && Date.now() - start > 5000)
+        return false;
       await new Promise((r) => setTimeout(r, 500));
     }
     return false;
