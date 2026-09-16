@@ -309,24 +309,91 @@ window.xxtea = (function () {
     decryptToString
   }
 })()
+// ============================================================================
+// 地址决策 —— 全项目唯一一处「本地 / CDN」判定
+// ----------------------------------------------------------------------------
+// 参考项目（xyzw-desktop-game-client-master）把页面放在 game/index.html，
+// 相对路径 `assets/**` 天然解析到 game/assets/**，因此它的 convertAssets 只需
+// 做「assets/** → CDN」一件事。
+// 本项目页面是 /game.html（站点根），相对路径 `assets/**` 会解析到 /assets/**，
+// 因此本地资源必须返回 **绝对地址**（GAME_LOCAL_BASE + 相对路径），这是与参考项目
+// 唯一必须的差异。
+//
+// 幂等：引擎可能把 bundle 名解析成绝对地址再交到漏斗（受 settings 的 server /
+// bundle 清单影响，形态不稳定），故进入决策前先用 normalizeAssetUrl() 折叠回
+// `assets/**` 相对形态；对已是最终结果的地址再跑一遍决策不会改变结果。
+// ============================================================================
+var GAME_CDN_ORIGIN = 'https://xxz-xyzw-res.hortorgames.com'
+var GAME_CDN_BASE = GAME_CDN_ORIGIN + '/remote/'
+var GAME_PAGE_ORIGIN = (window.location && window.location.origin) || ''
+// 本地资源根：整个游戏（引擎/脚本/assets）都在 /game/ 下
+var GAME_LOCAL_BASE = GAME_PAGE_ORIGIN + '/game/'
+var GAME_LOCAL_ASSET_BASE = GAME_LOCAL_BASE + 'assets/'
+var GAME_CDN_ASSET_BASE = GAME_CDN_ORIGIN + '/assets/'
+// 远程 bundle 的 index/config 走 jsc 加密（除 game/launcher/TEST_REMOTE_MODULE 外）
+var ENCRYPTED_BUNDLE_RE = /^https:\/\/xxz-xyzw-res\.hortorgames\.com\/remote\/(?:game|launcher|TEST_REMOTE_MODULE)(?:\/|$)/
+var ENCRYPTED_ASSET_RE = /^assets\/(?:game|launcher|TEST_REMOTE_MODULE)(?:\/|$)/
+var ABSOLUTE_URL_RE = /^(?:[a-zA-Z][a-zA-Z0-9+.-]*:|\/\/|\/)/
+
+/**
+ * 把「引擎可能产出的绝对地址」折叠回 `assets/**` 相对形态（幂等）。
+ * 例：http://host/game/assets/launcher/x.png → assets/launcher/x.png
+ *     https://xxz-xyzw-res.hortorgames.com/assets/main/index.js → assets/main/index.js
+ */
+window.normalizeAssetUrl = function (url) {
+  if (typeof url !== 'string' || !url) return url
+  var u = url
+  if (GAME_PAGE_ORIGIN && u.indexOf(GAME_PAGE_ORIGIN) === 0) {
+    u = u.slice(GAME_PAGE_ORIGIN.length) // → /game/**（或 /game.html 等）
+    if (u.indexOf('/game/') === 0) u = u.slice('/game/'.length) // → assets/** | src/**
+  } else if (u.indexOf(GAME_CDN_ASSET_BASE) === 0) {
+    u = 'assets/' + u.slice(GAME_CDN_ASSET_BASE.length)
+  }
+  if (u.indexOf('./') === 0) u = u.slice(2)
+  return u
+}
+
+/**
+ * 唯一的地址决策函数：返回该资源最终应该从哪下载。
+ * - assets/internal/**  → 本地绝对地址（引擎内置包，不发布到 CDN）
+ * - 其它 assets/**      → CDN；game/launcher/TEST_REMOTE_MODULE 的 .js/.jsc 补 'c'
+ * - 其它相对路径        → 本地绝对地址（如 jsList 的 src/assets/**）
+ * - 绝对地址            → 原样返回（第三方地址不碰）
+ */
 window.convertAssets = function (url) {
-  if (typeof url != 'string') {
-    return url
-  }
-  // ★ 关键修复：只转换远程 bundle (game/launcher)，不转换本地资源
-  // 避免将 src/assets/ 等本地路径错误转换为 CDN URL
-  if (!url.startsWith('assets/') || 
-      url.startsWith('assets/internal') ||
-      url.startsWith('src/assets/')) {
-    return url
-  }
-  let newUrl = 'https://xxz-xyzw-res.hortorgames.com/remote/' + url.slice(7)
-  if (url.startsWith('assets/game') || url.startsWith('assets/launcher') || url.startsWith('assets/TEST_REMOTE_MODULE')) {
-    if (url.endsWith('.js') || url.endsWith('.jsc')) {
+  if (typeof url !== 'string' || !url) return url
+  var u = window.normalizeAssetUrl(url)
+
+  if (u.indexOf('assets/') === 0) {
+    if (u.indexOf('assets/internal') === 0) {
+      return GAME_LOCAL_ASSET_BASE + u.slice('assets/'.length)
+    }
+    var newUrl = GAME_CDN_BASE + u.slice('assets/'.length)
+    if (ENCRYPTED_ASSET_RE.test(u) && (u.endsWith('.js') || u.endsWith('.jsc'))) {
       newUrl += 'c'
     }
+    return newUrl
   }
-  return newUrl
+
+  if (ABSOLUTE_URL_RE.test(u)) return u
+  return GAME_LOCAL_BASE + u
+}
+
+/**
+ * 漏斗内部统一入口：先折叠形态再决策，并补齐「已是 CDN 绝对地址但未带 c 后缀」的
+ * jsc 加密脚本（引擎有时会直接给出 https://…/remote/launcher/index.debcc.js）。
+ */
+window.toCdnUrl = function (url) {
+  var converted = window.convertAssets(url)
+  if (
+    typeof converted === 'string' &&
+    converted === url &&
+    ENCRYPTED_BUNDLE_RE.test(converted) &&
+    (converted.endsWith('.js') || converted.endsWith('.jsc'))
+  ) {
+    converted = converted.endsWith('.jsc') ? converted : converted + 'c'
+  }
+  return converted
 }
 
 window.loadJscAndDecode = async function (url, callback) {
@@ -428,26 +495,31 @@ window.installRemoteAssetLoader = function () {
   }
   downloader.__remoteAssetLoaderInstalled = true
 
-  const absoluteUrlRE = /^(?:\w+:\/\/|\.+\/).+/
-  const encryptedBundleRE = /^https:\/\/xxz-xyzw-res\.hortorgames\.com\/remote\/(?:game|launcher|TEST_REMOTE_MODULE)(?:\/|$)/
+  const encryptedBundleRE = ENCRYPTED_BUNDLE_RE
   const originalDownload = downloader.download.bind(downloader)
   const originalDownloaders = downloader._downloaders || {}
   const originalJsonDownloader = originalDownloaders['.json']
   const originalScriptDownloader = originalDownloaders['.js']
   const loadedScripts = Object.create(null)
+  const toRemoteUrl = window.toCdnUrl
 
-  function toRemoteUrl(url) {
-    let converted = window.convertAssets(url)
-    if (
-      typeof converted === 'string' &&
-      converted === url &&
-      encryptedBundleRE.test(converted) &&
-      (converted.endsWith('.js') || converted.endsWith('.jsc'))
-    ) {
-      converted = converted.endsWith('.jsc') ? converted : converted + 'c'
+  // ★ 贴图层（cdn-texture-loader.js）：漏斗内侧只负责图片字节与解码兜底，
+  //   地址决策仍在 toRemoteUrl。版本号必须在这里快照一次 —— 启动流程随后会把
+  //   window._CCSettings 置空，否则缓存键会退化成 `url@||`（详见该文件注释）。
+  //   未加载该脚本时降级为「直接走 CDN」，不影响进游戏。
+  const texture = (function () {
+    const loader = window.CdnTextureLoader
+    if (!loader) {
+      console.warn('[remoteAssets] CdnTextureLoader 未加载，贴图将直接走 CDN（无本地缓存/重试兜底）')
+      return null
     }
-    return converted
-  }
+    const bv = (window._CCSettings && window._CCSettings.bundleVers) || {}
+    return loader.install({
+      download: originalDownload,
+      cdnPrefix: GAME_CDN_BASE,
+      version: (bv.COMMIT_ID || '') + '|' + (bv.game || '') + '|' + (bv.launcher || '')
+    })
+  })()
 
   function executeScript(code, url) {
     ;(0, eval)(code + '\n//# sourceURL=' + url)
@@ -516,9 +588,17 @@ window.installRemoteAssetLoader = function () {
     document.body.appendChild(script)
   }
 
+  // ★ 形态无关：引擎交给下载器的 bundle 地址形态不稳定（可能是 `main`、`assets/main`，
+  //   也可能受 settings.server 影响变成绝对地址），因此这里只取 bundle 名，一律从
+  //   `assets/<bundle>` 出发，再由 toRemoteUrl 做唯一的地址决策。
   function downloadBundle(url, options, onComplete) {
     const bundleName = cc.path.basename(url)
-    const base = absoluteUrlRE.test(url) ? url : 'assets/' + bundleName
+    // 引擎给的可能是 `main` / `assets/main` / 本站绝对地址 / 我方 CDN 绝对地址 —— 用
+    // normalizeAssetUrl 折叠后一律回到 assets/<bundle>；只有「既非本站、也非我方 CDN」
+    // 的第三方绝对地址才保留原样（正常流程不会出现，留作兜底不误伤）。
+    const normalized = window.normalizeAssetUrl(url)
+    const base =
+      typeof normalized === 'string' && ABSOLUTE_URL_RE.test(normalized) ? normalized : 'assets/' + bundleName
     const remoteBase = toRemoteUrl(base)
     const version = options.version || (downloader.bundleVers && downloader.bundleVers[bundleName])
     if (!version && bundleName !== cc.AssetManager.BuiltinBundleName.INTERNAL) {
@@ -530,516 +610,51 @@ window.installRemoteAssetLoader = function () {
     let error = null
     let config = null
 
-    function done(err) {
-      if (err) {
-        error = err
-      }
-      finished++
-      if (finished === 2) {
-        onComplete && onComplete(error, config)
-      }
-    }
-
-    downloadJson(base + '/config.' + versionPart + 'json', options, function (err, data) {
-      if (err) {
-        error = err
-      }
+    function done(err, data) {
+      if (err) error = error || err
       if (data) {
         data.base = remoteBase + '/'
         config = data
       }
-      done(err)
-    })
-
-    downloadScript(base + '/index.' + versionPart + 'js', options, done)
-  }
-
-  // ★ 贴图黑块修复：图片类资源下载失败时自动重试 + cache-buster 兜底
-  //   引擎默认 retry(3次/间隔2s) 耗尽后即放弃，Sprite 保持黑块不再恢复。
-  //   这里对 .png/.jpg/.jpeg/.webp 等图片在应用层追加重试，
-  //   第二次起追加时间戳参数绕过浏览器损坏缓存，避免偶发黑块残留。
-  var IMAGE_EXT = { '.png': true, '.jpg': true, '.jpeg': true, '.webp': true, '.bmp': true, '.gif': true }
-  var MAX_IMAGE_EXTRA_RETRY = 2
-
-  function downloadImageWithRetry(id, finalUrl, ext, options, onComplete) {
-    var attempt = 0
-
-    function run() {
-      var targetUrl = finalUrl
-      if (attempt > 0) {
-        targetUrl =
-          finalUrl +
-          (finalUrl.indexOf('?') >= 0 ? '&' : '?') +
-          '_retry=' +
-          Date.now() +
-          '_' +
-          attempt
-      }
-      originalDownload(id, targetUrl, ext, options, function (err, data) {
-        if (err && attempt < MAX_IMAGE_EXTRA_RETRY) {
-          attempt++
-          console.warn(
-            '[assetFix] 贴图下载失败，自动重试 ' +
-              attempt +
-              '/' +
-              MAX_IMAGE_EXTRA_RETRY +
-              '  ' +
-              targetUrl,
-            err
-          )
-          setTimeout(run, 1200 * attempt)
-          return
-        }
-        onComplete && onComplete(err, data)
-      })
+      finished++
+      if (finished !== 2) return
+      // config 才是 bundle 清单的关键；index 脚本对纯资源 bundle（sounds/config/miniGameRes
+      // 等）本来就可能不存在，此时仍要把 config 交给引擎，不能因此判整个 bundle 失败。
+      onComplete &&
+        onComplete(
+          config ? null : error || new Error('[remoteAssets] bundle config unavailable: ' + bundleName),
+          config
+        )
     }
 
-    run()
-  }
+    downloadJson(base + '/config.' + versionPart + 'json', options, done)
 
-  // ★ CDN 贴图本地缓存：首次下载落 IndexedDB，之后本地优先（离线可用），
-  //   CDN 更新新资源时其 URL(含内容hash)变化 → 自动 miss → 重新拉新并覆盖。
-  //   - 仅缓存 CDN 绝对地址的图片（convertAssets 输出的 https://xxz-xyzw-res...）
-  //   - 缓存 key：URL 自带 /native/<xx>/<uuid>.<hash>.ext 不可变资源 → 直接用 URL；
-  //     其余图片追加当前 bundle 版本号，游戏版本更新即换 key 重新拉取
-  //   - 任何失败(fetch/IDB 不可用)自动回退原网络路径 + 既有重试，不阻断游戏
-  var LOCAL_IMG_DB = 'xyzw-cdn-img'
-  var LOCAL_IMG_STORE = 'img'
-  // ★ 上限必须大于游戏贴图总量：游戏贴图有数千张，上限偏低会导致每次开窗都淘汰一批
-  //   → 下次加载又 miss → 反复重新下载，看起来像「缓存没共用」
-  var LOCAL_IMG_MAX = 20000
-  var CDN_RES_PREFIX = 'https://xxz-xyzw-res.hortorgames.com/remote/'
-  var NATIVE_HASH_URL_RE = /\/native\/[0-9a-zA-Z]{2}\/[^/?#]+\.(?:png|jpe?g|webp|bmp|gif)(?:\?|#|$)/i
-
-  var imgDbPromise = null
-  var imgInflight = Object.create(null)
-  var imgDbFailAt = 0 // 上次开库失败时间戳，用于退避重试
-  var imgDbFailCount = 0 // 连续开库失败次数
-
-  // ---- CDN 贴图缓存运行统计：独立游戏窗口没有开发者工具，
-  //      状态同时写入 localStorage(助手页可读) 与窗口标题(肉眼可见)，便于确认缓存是否真的生效 ----
-  //   注：hit/write 是「本窗口本次会话」的计数（每次开窗从 0 开始），total 是共享库内的总条目数
-  var imgHit = 0 // 本地缓存命中
-  var imgWrite = 0 // 从 CDN 下载并写入本地
-  var imgFail = 0 // 失败回退网络
-  var imgDrop = 0 // 本地条目损坏被丢弃（自动重新从 CDN 拉取）
-  var imgLastErr = '' // 最近一次失败详情，便于定位（助手页面板可看）
-  var imgPreferDirectDecode = false // 引擎 blob: 通道不可用 → 后续贴图直接用 Image 解码
-  var imgDbTotal = -1 // 共享缓存库内条目数（-1 表示未知）
-  var imgReportTs = 0
-  function reportImgCache(force) {
-    var now = Date.now()
-    if (!force && now - imgReportTs < 1000) return // 贴图加载密集，节流写盘
-    imgReportTs = now
-    try {
-      localStorage.setItem(
-        '__cdn_img_report__',
-        JSON.stringify({
-          ts: now,
-          hit: imgHit,
-          write: imgWrite,
-          fail: imgFail,
-          drop: imgDrop,
-          lastErr: imgLastErr,
-          total: imgDbTotal,
-          enabled: isImgCacheEnabled()
-        })
-      )
-    } catch (e) {}
-    try {
-      var tail = ' | CDN贴图 命中' + imgHit + '/新下载' + imgWrite + (imgFail ? '/失败' + imgFail : '')
-      document.title = / \| CDN贴图/.test(document.title)
-        ? document.title.replace(/ \| CDN贴图.*$/, tail)
-        : document.title + tail
-    } catch (e) {}
-  }
-
-  // 缓存开关实时读取：主界面(同源)切换 localStorage 后立即生效，读不到时默认开启
-  function isImgCacheEnabled() {
-    try {
-      return localStorage.getItem('xyzw_cdn_img_cache') !== '0'
-    } catch (e) {
-      return true
-    }
-  }
-
-  function localImageVersion() {
-    var bv = (window._CCSettings && window._CCSettings.bundleVers) || {}
-    return (bv.COMMIT_ID || '') + '|' + (bv.game || '') + '|' + (bv.launcher || '')
-  }
-
-  function cdnImageCacheKey(u) {
-    if (NATIVE_HASH_URL_RE.test(u)) return u
-    return u + '@' + localImageVersion()
-  }
-
-  function imgDbBackoff() {
-    // 失败后按 1s/2s/4s/8s 逐步退避，避免贴图加载洪峰期间反复重开数据库
-    return Math.min(8000, 1000 * Math.pow(2, Math.min(3, imgDbFailCount - 1)))
-  }
-
-  function openImgDb() {
-    if (imgDbPromise) return imgDbPromise
-    // ★ 开库失败必须允许重试：此前失败一次就 resolve(null) 并被 imgDbPromise 永久缓存，
-    //   整个窗口此后完全不读本地缓存、全部实时走 CDN，只能靠刷新窗口碰运气成功一次
-    //   （表现为「贴图要刷新好几次才加载出来」）。
-    if (imgDbFailCount > 0 && Date.now() - imgDbFailAt < imgDbBackoff()) {
-      return Promise.resolve(null)
-    }
-    imgDbPromise = new Promise(function (resolve) {
-      function fail() {
-        imgDbPromise = null // 清空，允许后续贴图再次尝试
-        imgDbFailCount++
-        imgDbFailAt = Date.now()
-        resolve(null)
+    downloadScript(base + '/index.' + versionPart + 'js', options, function (err) {
+      if (err) {
+        console.warn(
+          '[remoteAssets] bundle index 不可用(纯资源 bundle?): ' + bundleName + ' | ' + ((err && err.message) || err)
+        )
       }
-      try {
-        if (typeof indexedDB === 'undefined') return resolve(null)
-        var req = indexedDB.open(LOCAL_IMG_DB, 1)
-        req.onupgradeneeded = function (e) {
-          var db = e.target.result
-          if (!db.objectStoreNames.contains(LOCAL_IMG_STORE)) {
-            db.createObjectStore(LOCAL_IMG_STORE, { keyPath: 'k' })
-          }
-        }
-        req.onsuccess = function () {
-          var db = req.result
-          imgDbFailCount = 0
-          // ★ 其它标签页要升级/删库时主动让出连接，避免互相阻塞
-          try {
-            db.onversionchange = function () {
-              try {
-                db.close()
-              } catch (e2) {}
-              imgDbPromise = null
-            }
-          } catch (ignored) {}
-          resolve(db)
-          countImgDb(db)
-          pruneImgDb(db)
-        }
-        req.onerror = function () {
-          fail()
-        }
-        // ★ 被其它连接阻塞（如助手页正在导入备份）时不会触发 onsuccess/onerror，
-        //   必须显式放行，否则贴图会一直卡在加载中；blocked 是可恢复的，故允许重试
-        req.onblocked = function () {
-          fail()
-        }
-      } catch (e) {
-        fail()
-      }
-    })
-    return imgDbPromise
-  }
-
-  function imgDbGet(db, key) {
-    return new Promise(function (resolve) {
-      try {
-        var tx = db.transaction(LOCAL_IMG_STORE, 'readonly')
-        var g = tx.objectStore(LOCAL_IMG_STORE).get(key)
-        g.onsuccess = function () {
-          var blob = g.result && g.result.b ? g.result.b : null
-          // ★ 损坏条目（0 字节）不能当作命中：否则该 URL 会永久加载不出
-          if (blob && !blob.size) {
-            imgDbDel(db, key)
-            resolve(null)
-            return
-          }
-          resolve(blob)
-        }
-        g.onerror = function () {
-          resolve(null)
-        }
-      } catch (e) {
-        resolve(null)
-      }
+      done(null, null)
     })
   }
 
-  // 删除单条缓存（字节损坏/解码失败时自愈，避免同一资源被永久毒化）
-  function imgDbDel(db, key) {
-    try {
-      var tx = db.transaction(LOCAL_IMG_STORE, 'readwrite')
-      tx.objectStore(LOCAL_IMG_STORE).delete(key)
-    } catch (e) {}
-  }
-
-  function imgDropEntry(key) {
-    imgDrop++
-    reportImgCache(false)
-    openImgDb().then(function (db) {
-      if (db) imgDbDel(db, key)
-    })
-  }
-
-  function imgDbPut(db, key, blob, url) {
-    return new Promise(function (resolve) {
-      try {
-        var tx = db.transaction(LOCAL_IMG_STORE, 'readwrite')
-        tx.objectStore(LOCAL_IMG_STORE).put({
-          k: key,
-          b: blob,
-          u: url,
-          v: localImageVersion(),
-          t: Date.now()
-        })
-        tx.oncomplete = function () {
-          resolve(true)
-        }
-        tx.onerror = tx.onabort = function () {
-          resolve(false)
-        }
-      } catch (e) {
-        resolve(false)
-      }
-    })
-  }
-
-  // 缓存库条目数（共享库，所有账号/窗口同一份）
-  function countImgDb(db) {
-    try {
-      var tx = db.transaction(LOCAL_IMG_STORE, 'readonly')
-      var req = tx.objectStore(LOCAL_IMG_STORE).count()
-      req.onsuccess = function () {
-        imgDbTotal = req.result || 0
-      }
-    } catch (e) {}
-  }
-
-  // 超限时才清理最旧的一小部分：
-  // - 先用 count() 快速判断，未超限直接跳过（避免每次开窗都遍历整个库）
-  // - 遍历只取 key/写入时间等元数据，不读 blob 内容
-  // - 只削到上限的 98%（原来一次删 10%，会导致每次开窗都有一大批贴图失效重下）
-  function pruneImgDb(db) {
-    try {
-      var tx = db.transaction(LOCAL_IMG_STORE, 'readonly')
-      var creq = tx.objectStore(LOCAL_IMG_STORE).count()
-      creq.onsuccess = function () {
-        var total = creq.result || 0
-        imgDbTotal = total
-        if (total <= LOCAL_IMG_MAX) return
-        var meta = []
-        var cur = db.transaction(LOCAL_IMG_STORE, 'readonly').objectStore(LOCAL_IMG_STORE).openCursor()
-        cur.onsuccess = function () {
-          var c = cur.result
-          if (c) {
-            var v = c.value || {}
-            meta.push({ k: v.k, t: v.t || 0 })
-            c.continue()
-            return
-          }
-          meta.sort(function (a, b) {
-            return a.t - b.t
-          })
-          var keep = Math.floor(LOCAL_IMG_MAX * 0.98)
-          var remove = meta.slice(0, Math.max(0, meta.length - keep))
-          if (!remove.length) return
-          var dtx = db.transaction(LOCAL_IMG_STORE, 'readwrite')
-          var dos = dtx.objectStore(LOCAL_IMG_STORE)
-          remove.forEach(function (r) {
-            dos.delete(r.k)
-          })
-          imgDbTotal = keep
-          console.log('[cdnImgCache] 缓存超上限(' + LOCAL_IMG_MAX + ')，已清理最旧 ' + remove.length + ' 项')
-        }
-      }
-    } catch (e) {}
-  }
-
-  // 超时兜底：IDB 打开/读取或 fetch 卡住时不能让贴图无限等待
-  function withTimeout(promise, ms, fallback) {
-    return new Promise(function (resolve) {
-      var done = false
-      var timer = setTimeout(function () {
-        if (done) return
-        done = true
-        resolve(fallback)
-      }, ms)
-      function settle(v) {
-        if (done) return
-        done = true
-        clearTimeout(timer)
-        resolve(v)
-      }
-      promise.then(settle, function () {
-        settle(fallback)
-      })
-    })
-  }
-
-  // 获取图片字节：本地命中直接返回；未命中 fetch CDN 并写入本地
-  function obtainImageBlob(key, finalUrl) {
-    if (imgInflight[key]) return imgInflight[key]
-    var p = withTimeout(openImgDb(), 5000, null)
-      .then(function (db) {
-        if (!db) return null
-        return imgDbGet(db, key).then(function (blob) {
-          if (blob) {
-            imgHit++
-            if (imgHit <= 3 || imgHit % 200 === 0) {
-              console.log('[cdnImgCache] 本地命中 x' + imgHit)
-            }
-            reportImgCache(false)
-            return blob
-          }
-          return fetch(finalUrl, { cache: 'force-cache', credentials: 'omit' }).then(function (resp) {
-            if (!resp.ok) throw new Error('http ' + resp.status)
-            // ★ CDN 可能返回 200 + 错误页（WAF/限流/防盗链）：不能当成图片缓存下来
-            var ct = resp.headers && resp.headers.get ? resp.headers.get('content-type') || '' : ''
-            if (ct && !/^(?:image|application\/octet-stream)\//i.test(ct)) {
-              throw new Error('非图片响应 ' + ct)
-            }
-            return resp.blob()
-          }).then(function (blob) {
-            // 空字节同样不能缓存，否则该 URL 会被永久毒化
-            if (!blob || !blob.size) throw new Error('空图片数据')
-            imgWrite++
-            if (imgWrite <= 3 || imgWrite % 200 === 0) {
-              console.log('[cdnImgCache] 已下载并缓存 x' + imgWrite)
-            }
-            reportImgCache(false)
-            // 写入失败必须可见：否则下次仍然 miss → 每个账号都重复下载（常见原因：配额不足 / 库被占用）
-            imgDbPut(db, key, blob, finalUrl).then(function (ok) {
-              if (ok) {
-                if (imgDbTotal >= 0) imgDbTotal++
-              } else {
-                imgFail++
-                if (imgFail <= 3 || imgFail % 50 === 0) {
-                  console.warn('[cdnImgCache] 写入本地缓存失败（可能配额不足）x' + imgFail)
-                }
-                reportImgCache(false)
-              }
-            })
-            return blob
-          })
-        })
-      })
-      .catch(function (err) {
-        imgFail++
-        imgLastErr = finalUrl + ' | ' + ((err && err.message) || 'unknown')
-        if (imgFail <= 3 || imgFail % 100 === 0) {
-          console.warn('[cdnImgCache] 图片缓存失败，回退网络 x' + imgFail + ':', finalUrl, err && err.message)
-        }
-        reportImgCache(false)
-        return null
-      })
-    imgInflight[key] = p
-    p.then(function () { delete imgInflight[key] }, function () { delete imgInflight[key] })
-    return p
-  }
-
-  // ★ 用不带 crossOrigin 的 <img> 解码同一份字节：
-  //   引擎的 downloadImage 会强制 img.crossOrigin='anonymous'，部分环境下
-  //   blob: URL 走 CORS 检查会失败 → 贴图永远加载不出（爬塔等场景整片空白且点不动）。
-  //   这里兜底自己解码，返回给引擎的图片元素与引擎原生行为一致。
-  function decodeBlobByImage(objUrl, onDone) {
-    var finished = false
-    function finish(err, data) {
-      if (finished) return
-      finished = true
-      onDone(err, data)
-    }
-    var img = new Image()
-    img.onload = function () {
-      finish(null, img)
-    }
-    img.onerror = function () {
-      finish(new Error('blob 解码失败'))
-    }
-    try {
-      img.src = objUrl
-    } catch (e) {
-      finish(e)
-    }
-    setTimeout(function () {
-      finish(new Error('blob 解码超时'))
-    }, 15000)
-  }
-
-  // CDN 图片下载入口：本地缓存优先，失败回退网络重试
-  function downloadCdnImage(id, finalUrl, ext, options, onComplete) {
-    var key = cdnImageCacheKey(finalUrl)
-    obtainImageBlob(key, finalUrl).then(function (blob) {
-      if (!blob) {
-        downloadImageWithRetry(id, finalUrl, ext, options, onComplete)
-        return
-      }
-      var objUrl = URL.createObjectURL(blob)
-      var settled = false
-      function claim() {
-        if (settled) return false
-        settled = true
-        return true
-      }
-      var watchdog = 0
-      function release() {
-        if (watchdog) clearTimeout(watchdog)
-        // 引擎加载完成后再释放临时 URL，避免内存泄漏
-        setTimeout(function () {
-          try { URL.revokeObjectURL(objUrl) } catch (e) {}
-        }, 2000)
-      }
-      function fallback(err) {
-        if (!claim()) return
-        if (watchdog) clearTimeout(watchdog)
-        imgLastErr = finalUrl + ' | ' + ((err && err.message) || 'unknown')
-        try { URL.revokeObjectURL(objUrl) } catch (e) {}
-        // 本地字节有问题：删除该条目后回退网络，下次重新从 CDN 拉取并覆盖
-        imgDropEntry(key)
-        downloadImageWithRetry(id, finalUrl, ext, options, onComplete)
-      }
-      var directStarted = false
-      function viaDirectDecode() {
-        if (directStarted) return
-        directStarted = true
-        decodeBlobByImage(objUrl, function (err2, img) {
-          if (!err2) {
-            if (!claim()) return
-            // 引擎的 blob: 通道不可用，后续贴图直接走本地解码，省掉一次失败尝试
-            imgPreferDirectDecode = true
-            release()
-            onComplete && onComplete(null, img)
-            return
-          }
-          fallback(err2)
-        })
-      }
-      if (imgPreferDirectDecode) {
-        viaDirectDecode()
-      } else {
-        originalDownload(id, objUrl, ext, options, function (err, data) {
-          if (!err) {
-            if (!claim()) return
-            release()
-            onComplete && onComplete(null, data)
-            return
-          }
-          // 引擎路径失败：改用不带 crossOrigin 的 Image 解码同一份字节
-          viaDirectDecode()
-        })
-      }
-      // ★ 看门狗：任何原因（IDB 卡住/事件未触发）都不能让贴图无限转圈。
-      //   引擎通道挂起时本地字节已在手，先就地用 directDecode 解码再决定是否回退；
-      //   此前是直接删缓存回退 CDN，导致同一张图每轮都白等 20s 并重下一遍。
-      watchdog = setTimeout(function () {
-        viaDirectDecode()
-      }, 8000)
-    })
-  }
-
+  // ── 唯一漏斗 ────────────────────────────────────────────────────────────────
+  // 与参考项目一致：所有资源（bundle / json / js / 贴图 / 音频）都只在这里改一次地址，
+  // 地址形态的折叠与决策全部收敛到 toRemoteUrl（即 convertAssets）。
+  //
+  // 贴图类资源额外委托给内侧的贴图层 cdn-texture-loader.js：
+  //   - 贴图层只负责「拿到字节 + 解码兜底」，不做任何地址决策
+  //   - 压缩贴图（.dds/.ktx/.astc/.pvr）浏览器不能解码，贴图层只对它做应用层重试
+  //   - 贴图层脚本缺失时（texture 为 null）降级为直接走 CDN，不影响进游戏
   downloader.download = function (id, url, ext, options, onComplete) {
-    var finalUrl = toRemoteUrl(url)
-    var isImage =
-      IMAGE_EXT[ext] ||
-      (typeof finalUrl === 'string' &&
-        !encryptedBundleRE.test(finalUrl) &&
-        /\.(?:png|jpe?g|webp|bmp|gif)(?:\?|#|$)/i.test(finalUrl))
-    if (isImage && isImgCacheEnabled() && typeof finalUrl === 'string' && finalUrl.indexOf(CDN_RES_PREFIX) === 0) {
-      return downloadCdnImage(id, finalUrl, ext, options, onComplete)
-    }
-    if (isImage) {
-      return downloadImageWithRetry(id, finalUrl, ext, options, onComplete)
+    const finalUrl = toRemoteUrl(url)
+    const kind =
+      texture && window.CdnTextureLoader
+        ? window.CdnTextureLoader.classify(ext, finalUrl, encryptedBundleRE.test(finalUrl))
+        : null
+    if (kind) {
+      return texture.downloadImage(id, finalUrl, ext, options, onComplete)
     }
     return originalDownload(id, finalUrl, ext, options, onComplete)
   }
@@ -1050,7 +665,6 @@ window.installRemoteAssetLoader = function () {
   })
 
   console.log('[remoteAssets] 资源加载已切换到 CDN')
-  reportImgCache(true) // 输出初始统计，确认 CDN 贴图缓存机制已挂载
 }
 
 window.boot = async function () {

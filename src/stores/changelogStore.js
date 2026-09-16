@@ -14,6 +14,26 @@ export const useChangelogStore = defineStore("changelog", () => {
    */
   const changelogs = ref([
     {
+      version: "v2.53.1",
+      date: new Date().toISOString().split('T')[0],
+      type: "patch",
+      title: "游戏登录窗口 CDN 贴图加载链路重构：把「贴图层」抽成独立文件、地址决策收敛为唯一漏斗，并清理 game.html 里互相覆盖的三套路径规则；同时修复贴图缓存键版本号丢失导致启动前后反复 miss、以及压缩贴图（.dds/.ktx/.astc/.pvr）完全没有下载重试的问题",
+      features: [
+        "「贴图层」独立成文件（public/game/cdn-texture-loader.js）：此前贴图缓存、重试、解码兜底近 500 行代码内嵌在游戏入口脚本里，与「地址决策」混在一起，改一处要通读整段；现在贴图相关逻辑全部外移为漏斗内侧的一层，只负责「拿到字节 + 交给引擎」——本地优先（IndexedDB xyzw-cdn-img）→ CDN 下载校验落库 → 应用层重试（第 2 次起追加 cache-buster 绕过损坏缓存）→ 引擎 blob: 通道挂起时用不带 crossOrigin 的 Image 就地解码 → 8 秒看门狗自愈；地址决策仍由入口脚本单独负责，两层职责不再交叉",
+        "压缩贴图纳入下载重试（新增识别 .dds/.ktx/.astc/.pvr）：这类贴图浏览器不能直接解码、也走不了 blob: 通道，原先既不在图片扩展名名单里、也不匹配图片 URL 规则，因此完全没有任何兜底——下载失败就永久缺失（不会重试、面板统计里也看不到）；现在统一交给贴图层只做应用层重试、不落 blob 缓存，与普通贴图的失败重试表现一致",
+      ],
+      improvements: [
+        "地址决策单点化：GAME_CDN_BASE / GAME_LOCAL_BASE 等常量收敛到游戏入口脚本顶部一处（原先 CDN 前缀在三个地方各写一份），convertAssets 成为全项目唯一一处「本地 / CDN」判定，后续调整 CDN 域名或本地资源根目录只需改这一个函数",
+        "新增地址形态折叠（normalizeAssetUrl）并保证全链路幂等：引擎交给下载器的地址形态并不稳定（可能是 main、assets/main、本站绝对地址，也可能受设置项影响变成绝对地址），进入决策前统一折叠回 assets/** 相对形态，对已经是最终结果的地址再跑一遍判定不会改变结果，避免同一资源在两种形态之间反复转换",
+        "bundle 下载器不再信任传入形态：只取 bundle 名、一律从 assets/<bundle> 出发拼 config 与 index；纯资源 bundle（sounds / config / miniGameRes 等）缺少 index 脚本时不再判定整个 bundle 失败，只输出告警并把 config 清单交给引擎（此前会把「本来就没有 index」的 bundle 判为加载失败）",
+        "game.html 清理互相覆盖的路径包装层（-88 行）：删除「把 server 指向本地」「对 convertAssets 再包一层补本站前缀」「用 BundleFix 覆盖 bundle 下载器」三处改写——同一件事原先有三套规则并存且互相覆盖；经核对本引擎只在初始化时保存 server、全引擎没有任何调用点，那行改写实际不生效，真正的地址决策一直由下载器承担，删掉后规则只剩一份",
+        "「CDN 贴图缓存」面板、开关、备份导出/导入全部不受影响：缓存库（IndexedDB xyzw-cdn-img / store img）、条目结构、缓存键规则、统计回传键位与导出文件格式均保持不变，已导出的 .xzcb 备份与已有缓存可继续直接使用",
+      ],
+      fixes: [
+        "修复贴图缓存键版本号丢失导致缓存形同虚设：缓存键原本每次去读全局设置里的 bundleVers，而启动流程在贴图层安装之后会把这个全局对象置空，导致游戏启动后所有贴图缓存键退化成「URL@||」且版本号为空——同一张贴图在启动前、启动后各用一套键名，来回 miss 之后又互相覆盖，看起来就像「缓存完全没生效、每次开窗都要重新下载」；现在版本号在贴图层安装的那一刻快照一次并固定使用",
+      ],
+    },
+    {
       version: "v2.53.0",
       date: new Date().toISOString().split('T')[0],
       type: "patch",

@@ -866,94 +866,18 @@
        ★ 当 manifest 接口失效时，此静态清单保证 CDN 请求使用最新版本号，避免 404 -->
   <script src="game/vers.959c24357b0f55b7117b1161a34eafaf.js" charset="utf-8"></script>
   <script src="game/game-defines.a175e.js" charset="utf-8"></script>
-  <!-- ★ server指向本地: internal bundle和jsList从本地加载 -->
-  <!-- ★ 远程bundle(game/launcher等)由 installRemoteAssetLoader() 独立处理CDN -->
-  <script>
-  if (window._CCSettings) {
-    window._CCSettings.server = window.location.origin + '/game/assets/';
-    console.log('[boot] server已设置:', window._CCSettings.server);
-    console.log('[boot] jsList:', window._CCSettings.jsList);
-  }
-  </script>
+  <!-- ★ 不再改写 _CCSettings.server：本引擎只在 downloader.init 里保存它、并无调用点，
+       真正决定「本地 / CDN」的是 installRemoteAssetLoader() 的唯一漏斗（main.2a00e.js）。
+       地址决策单点见 public/game/main.2a00e.js 顶部 GAME_* 常量区。 -->
+
+  <!-- ===== 4.5 贴图层: 单漏斗内侧的一层（本地优先 / 重试 / 解码兜底） ===== -->
+  <script src="game/cdn-texture-loader.js" charset="utf-8"></script>
 
   <!-- ===== 5. 游戏入口 main.js (本地文件) ===== -->
   <script src="game/main.2a00e.js" charset="utf-8"></script>
 
   <!-- ===== 5.5 boot.js: 覆盖 boot() — manifest 获取 + 版本锁定 + CDN 资源加载器 ===== -->
   <script src="game/boot.js?v9.3-20260830090000" charset="utf-8"></script>
-
-  <!-- ===== 5.6 Bundle下载器修复: 确保bundle下载走自定义下载器而非Cocos默认 ===== -->
-  <!-- ★ 问题: Cocos任务管道将bundle名解析为绝对URL, downloadBundle直接用该绝对URL -->
-  <!-- ★ 这导致remote bundle(launcher/main)从本地加载而非CDN -->
-  <!-- ★ 解决: 在installRemoteAssetLoader之前注册bundle下载器, 用相对URL+convertAssets -->
-  <script>
-  (function() {
-    var GAME_PREFIX = window.location.origin + '/game/';
-    var _origInstall = window.installRemoteAssetLoader;
-    window.installRemoteAssetLoader = function() {
-      var dl = cc.assetManager.downloader;
-      // 保存原始下载器引用
-      var _origJsonDl = dl._downloaders['.json'];
-      var _origScriptDl = dl._downloaders['.js'];
-
-      // ★ 关键: 先包装 convertAssets, 再调用 installRemoteAssetLoader
-      // installRemoteAssetLoader 内部的 toRemoteUrl 闭包会捕获包装后的 convertAssets
-      var _origConvert = window.convertAssets;
-      window.convertAssets = function(url) {
-        var result = _origConvert(url);
-        if (result === url && typeof url === 'string' &&
-            !url.startsWith('http') && !url.startsWith('//') &&
-            !url.startsWith('/') && !url.startsWith('.')) {
-          return GAME_PREFIX + url;
-        }
-        return result;
-      };
-
-      // 调用原始 installRemoteAssetLoader (toRemoteUrl 将使用包装后的 convertAssets)
-      _origInstall();
-
-      // ★ 在installRemoteAssetLoader之后覆盖bundle下载器
-      // 始终用相对URL, 让toRemoteUrl/convertAssets正确处理
-      dl._downloaders['bundle'] = function(url, options, onComplete) {
-        var bundleName = cc.path.basename(url);
-        var base = 'assets/' + bundleName;
-        var version = options.version || (dl.bundleVers && dl.bundleVers[bundleName]);
-        if (!version && bundleName !== cc.AssetManager.BuiltinBundleName.INTERNAL) {
-          onComplete && onComplete(new Error('[BundleFix] missing version: ' + bundleName));
-          return;
-        }
-        var versionPart = version ? version + '.' : '';
-        var configUrl = base + '/config.' + versionPart + 'json';
-        var indexUrl = base + '/index.' + versionPart + 'js';
-        console.log('[BundleFix]', bundleName, '→ config:', configUrl, 'index:', indexUrl);
-
-        var error = null, config = null;
-        _origJsonDl(window.convertAssets(configUrl), options, function(err, data) {
-          if (err) {
-            onComplete && onComplete(err, null);
-            return;
-          }
-          if (data) {
-            var remoteBase = window.convertAssets(base);
-            data.base = remoteBase + '/';
-            config = data;
-          }
-          // ★ v10.5: 部分纯资源 bundle 没有 index 脚本 (如 sounds/config/miniGameRes)
-          //   index 下载失败仅告警不致命, config 才是 bundle 清单的关键
-          var convertedIndexUrl = window.convertAssets(indexUrl);
-          dl.download(bundleName + '-index', convertedIndexUrl, '.js', options, function(idxErr) {
-            if (idxErr) {
-              console.warn('[BundleFix]', bundleName, 'index 不可用(纯资源bundle?):', String(idxErr && idxErr.message || idxErr).slice(0, 120));
-            }
-            onComplete && onComplete(null, config);
-          });
-        });
-      };
-
-      console.log('[BundleFix] 自定义bundle下载器已注册 + convertAssets已包装');
-    };
-  })();
-  </script>
 
   <!-- ===== 6. 启动逻辑 ===== -->
   <script>

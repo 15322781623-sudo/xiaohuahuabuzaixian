@@ -1140,7 +1140,7 @@ async function initLocalRes() {
 initLocalRes();
 
 // ── CDN 贴图缓存（网络贴图本地缓存管理）──
-// 开关与 main.2a00e.js / local 的游戏侧实时读取同键（xyzw_cdn_img_cache，'0'=关闭）
+// 开关与 cdn-texture-loader.js / local 的游戏侧实时读取同键（xyzw_cdn_img_cache，'0'=关闭）
 const CDN_IMG_DB = 'xyzw-cdn-img';
 const CDN_IMG_STORE = 'img';
 const cdnCacheCollapsed = ref(true);
@@ -1150,7 +1150,7 @@ try {
 } catch (e) {}
 const cdnStats = reactive({ count: 0, bytes: 0, loading: false });
 
-// 游戏侧 CDN 贴图缓存实时统计（由游戏窗口回传，见 public/game/main.2a00e.js）
+// 游戏侧 CDN 贴图缓存实时统计（由游戏窗口回传，见 public/game/cdn-texture-loader.js）
 // 独立游戏窗口没有开发者工具，这里把命中/新下载/失败数直接展示出来
 const cdnRuntime = reactive({ hit: 0, write: 0, fail: 0, drop: 0, lastErr: '', total: -1, enabled: true, ts: 0 });
 const cdnRuntimeText = computed(() => {
