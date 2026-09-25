@@ -740,7 +740,8 @@ const handleDownload = (roleInfo: any) => {
   try {
     const newData = { ...originalBinData.value };
     newData.serverId = roleInfo.serverId;
-    const newBinBuffer = g_utils.encode(newData) as ArrayBuffer;
+    // 使用游戏原生 lx 格式（"pl" 文件头 + lz4），保证游戏客户端能识别
+    const newBinBuffer = g_utils.encode(newData, "lx") as ArrayBuffer;
 
     let sid = Number(roleInfo.serverId);
     let roleIndex = 0;

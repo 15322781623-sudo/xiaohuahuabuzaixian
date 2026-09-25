@@ -3,7 +3,7 @@
  * 包含: claimHangUpRewards, batchAddHangUpTime, batchStudy, batchclubsign, batchWarGuessCheer
  */
 
-import { getModuleDelayCompat } from "@/utils/batch/delayManager";
+import { getModuleDelayCompat, awaitBatchInterval } from "@/utils/batch/delayManager";
 import {
   isCampChallengeClaimedSkip,
   markCampChallengeNotMet,
@@ -288,6 +288,7 @@ export function createTasksHangUp(deps) {
       const batch = tokenIds.slice(i, i + maxConcurrent);
       const batchNum = Math.floor(i / maxConcurrent) + 1;
       await executeBatch(batch, `批次 ${batchNum}/${totalBatches}`);
+      await awaitBatchInterval(batchSettings, addLog, { batchNum, totalBatches, shouldStop });
     }
 
     // 重试循环
@@ -335,6 +336,11 @@ export function createTasksHangUp(deps) {
             if (conn) await safeCloseConnection(tokenId, token.name);
           }
         }));
+        await awaitBatchInterval(batchSettings, addLog, {
+          batchNum: Math.floor(i / maxConcurrent) + 1,
+          totalBatches: Math.ceil(retryIds.length / maxConcurrent),
+          shouldStop,
+        });
       }
       currentRetryTokens = nextRetryTokens;
     }
@@ -475,6 +481,17 @@ export function createTasksHangUp(deps) {
             type: "warning",
           });
           throw error; // 重新抛出，让外层catch捕获并加入重试队列
+        }
+
+        // ✅ 检测命令级请求超时（如 system_mysharecallback 8000ms），同样抛给外层 batchWithRetry 重试。
+        //    不重试的话 2/4、3/4 失败就跳过，导致加钟没补满。
+        if (/请求超时|timeout|10000ms|8000ms/i.test(errorMsg)) {
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `${tokenName} 加钟 ${i + 1}/${addCount} 请求超时，等待外层重试`,
+            type: "warning",
+          });
+          throw error;
         }
 
         // 其他错误
@@ -1151,33 +1168,18 @@ export function createTasksHangUp(deps) {
       const challengeForToken = async (tokenId, token) => {
         addLog({ time: new Date().toLocaleTimeString(), message: `=== 营地空投挑战：${token.name} ===`, type: "info" });
         try {
-          // 1. 获取营地信息（读取今日已挑战次数，键为日期字符串 yymmdd/yyyymmdd）
-          let alreadyAttacked = 0;
+          // 1. 获取营地信息（仅探测营地/报名状态）
+          //    注意：空投挑战（club_attackmonster）不占用真人挑战次数（attackCnt），
+          //    服务端也不下发已用空投次数，故不再用 attackCnt 推断剩余空投次数，
+          //    已用满时由服务端返回 2600040「挑战次数已用完」终止本轮
           try {
-            const clubInfo = await callWithRetry(tokenId, "club_getinfo", {}, {
+            await callWithRetry(tokenId, "club_getinfo", {}, {
               noRetryErrors: ["400000", "200020", "3100080", "3100030", "400340"],
             });
-            const siege = clubInfo?.siege || clubInfo?.body?.siege || {};
-            const attackMap = siege?.attackMap || {};
-            // 只统计今天的键，避免把昨天/往期键的 attackCnt 误判为今日已挑战
-            const now = new Date();
-            const yy = String(now.getFullYear()).slice(-2);
-            const yyyy = String(now.getFullYear());
-            const mm = String(now.getMonth() + 1).padStart(2, "0");
-            const dd = String(now.getDate()).padStart(2, "0");
-            const todayKeys = [`${yy}${mm}${dd}`, `${yyyy}${mm}${dd}`];
-            const todayKey = todayKeys.find((k) => attackMap[k] !== undefined);
-            alreadyAttacked = todayKey ? (attackMap[todayKey]?.attackCnt || 0) : 0;
           } catch {
             // 获取营地信息失败不阻塞，仍尝试直接挑战
           }
-
-          const remaining = Math.max(0, AIRDROP_MAX_TIMES - alreadyAttacked);
-          if (remaining <= 0) {
-            addLog({ time: new Date().toLocaleTimeString(), message: `ℹ️ ${token.name} 今日空投挑战次数已用完（${alreadyAttacked}/${AIRDROP_MAX_TIMES}），跳过`, type: "info" });
-            return;
-          }
-          addLog({ time: new Date().toLocaleTimeString(), message: `📊 ${token.name} 今日空投已挑战 ${alreadyAttacked}/${AIRDROP_MAX_TIMES} 次，继续挑战 ${remaining} 次`, type: "info" });
+          addLog({ time: new Date().toLocaleTimeString(), message: `📊 ${token.name} 开始营地空投挑战（每日上限 ${AIRDROP_MAX_TIMES} 次，不占用真人挑战次数）`, type: "info" });
 
           await safeDelay(_getModuleDelay('hangup'));
 
@@ -1225,7 +1227,7 @@ export function createTasksHangUp(deps) {
               addLog({ time: new Date().toLocaleTimeString(), message: `🛑 ${token.name} 已手动停止，剩余挑战中断`, type: "warning" });
               break;
             }
-            if (successCnt + alreadyAttacked >= AIRDROP_MAX_TIMES) break;
+            if (successCnt >= AIRDROP_MAX_TIMES) break;
 
             await safeDelay(_getModuleDelay('hangup'));
             let resp;
@@ -1257,7 +1259,7 @@ export function createTasksHangUp(deps) {
 
             addLog({
               time: new Date().toLocaleTimeString(),
-              message: `✅ ${token.name} 第 ${successCnt + alreadyAttacked}/${AIRDROP_MAX_TIMES} 次空投挑战完成${winText}${addScore ? `（+${addScore}分）` : ""}`,
+              message: `✅ ${token.name} 第 ${successCnt}/${AIRDROP_MAX_TIMES} 次空投挑战完成${winText}${addScore ? `（+${addScore}分）` : ""}`,
               type: "success",
             });
           }

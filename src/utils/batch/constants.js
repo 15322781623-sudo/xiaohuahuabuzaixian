@@ -2,6 +2,13 @@
  * 批量日常任务常量配置
  */
 
+/**
+ * 赛车玩法总开关
+ * 游戏内赛车（发车 / 收车 / 改装）已关闭，界面上相关的「智能发车条件」配置全部隐藏。
+ * 后续若赛车重新开放，把这里改回 true 即可一次性恢复所有入口（无需改各页面）。
+ */
+export const CAR_FEATURE_ENABLED = false;
+
 // 宝箱类型选项
 export const boxTypeOptions = [
   { label: "木质宝箱", value: 2001 },
@@ -131,10 +138,12 @@ export const availableTasks = [
   { label: "邮箱领取与清理", value: "batch_mail_claim_and_cleanup" },
   { label: "消耗活动", value: "batchConsumeActivity" },
   { label: "领取消耗活动道具", value: "batchClaimConsumeRewards" },
-  { label: "挥鼓助威消耗", value: "batchAutumnUseItem" },
+  { label: "消耗助威道具", value: "batchAutumnUseItem" },
   { label: "使用消耗活动道具", value: "batchUseActivityItem" },
   { label: "兑换码领取", value: "batchClaimCdkReward" },
   { label: "消耗活动兑换购买", value: "batchActivityExchange" },
+  { label: "玄武活动奖励领取", value: "batchXuanwuClaim" },
+  { label: "玄武商店多选购买", value: "batchXuanwuShopBuy" },
   { label: "领取竞技大厅道具", value: "batchClaimApexRewards" },
   { label: "比赛竞猜", value: "batchSaltCupBet" },
   { label: "逐鹿盐山竞猜", value: "batchApexGuess" },

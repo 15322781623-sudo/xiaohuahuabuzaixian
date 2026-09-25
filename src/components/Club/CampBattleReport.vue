@@ -447,6 +447,8 @@ import { useTokenStore } from "@/stores/tokenStore";
 import { clubDayScore, memberWeekScore, todayOppo } from "@/utils/campScore";
 import { resolveMemberToday } from "@/utils/campDailySnapshot";
 import html2canvas from "html2canvas";
+import { downloadCanvasAsImage } from "@/utils/imageExport";
+import { getCurrentTimeByFormat } from "@/utils/DateTimeUtils";
 
 const tokenStore = useTokenStore();
 const message = useMessage();
@@ -578,10 +580,13 @@ const myClubScore = computed(() => clubDayScore(reportData.value?.club));
 const todayClass = (v) => (v > 0 ? "up" : v < 0 ? "down" : "flat");
 const todayCellHint = (m) => {
   if (m.today === null) {
-    return "今日值需要一天快照才能推算：本工具需在昨天（或当天更早）抓取过一次，之后自动可用";
+    return "今日值需要「今天之前」的成员累计快照做基线：同俱乐部任一账号在昨天（或当天更早）抓取过一次即可自动推算";
   }
   const r = memberToday.value;
-  const base = r?.baselineDate ? `基线快照 ${r.baselineDate}` : "本期首个战斗日，基线按 0";
+  const shared = r?.baselineFrom && r.baselineFrom !== tokenStore.selectedTokenId;
+  const base = r?.baselineDate
+    ? `基线快照 ${r.baselineDate}${shared ? `（借用账号 ${r.baselineFrom} 的快照）` : ""}`
+    : "本期首个战斗日，基线按 0";
   return `今日新增 = 当前累计 ${m.score} − ${base}；负值表示今天被掠夺/失守掉分`;
 };
 // 敌方俱乐部信息：只取真实参战（dayScore 非 0）的对手联盟
@@ -809,14 +814,15 @@ async function handleExportImage() {
       useCORS: true,
       logging: false,
     });
-    const dataUrl = canvas.toDataURL("image/png");
-    const link = document.createElement("a");
-    link.href = dataUrl;
-    link.download = `营地战报_${Date.now()}.png`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    message.success("营地战报已导出");
+    // 使用通用导出函数：APK 环境走 Capacitor Filesystem + Share 分享，Web/EXE 走普通下载
+    const filename = `营地战报_${getCurrentTimeByFormat("yyyyMMdd_HHmmss")}.png`;
+    const ok = await downloadCanvasAsImage(canvas, filename);
+    const isInApk = window.Capacitor !== undefined;
+    if (ok === false) {
+      message.error("导出图片失败，请稍后重试");
+      return;
+    }
+    message.success(isInApk ? "营地战报已导出，请查看分享对话框保存" : "营地战报已导出");
   } catch (err) {
     console.error("导出图片失败:", err);
     message.error("导出图片失败，请稍后重试");

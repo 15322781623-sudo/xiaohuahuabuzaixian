@@ -56,6 +56,8 @@ const errorCodeMap = {
   7100020: "房间状态异常或成员已在此房间",
   7100022: "当前账号已加入其他房间",
   7100140: "限流中，等待恢复即可",
+  12800030: "当前时间无法竞猜",
+  12800040: "已参与竞猜，无需重复参与",
   3200010: "档位未达标无法领取",
   3200020: "已领取消耗道具",
   [-10006]: "当前未满足无法领取",
@@ -224,6 +226,13 @@ export function registerDefaultCommands(reg) {
     .register("apex_buy", { shopId: 1, buyCnt: 1 }) // 逐鹿商店购买
     .register("activity_claimtaskreward")
     .register("activity_commonbuygoods", { goodsId: 26061941, num: 1 }) // 领取消耗活动免费道具
+    // 玄武活动（战令）相关：
+    // activity_commonbuygoods 已注册，玄武免费抽奖只是 goodsId 不同（26091941），由调用方传参，不覆盖默认体
+    .register("activity_claimsignreward", { activityId: 2609195, patchDay: 0 }) // 玄武活动-领取7天奖励
+    .register("activity_lottery", { times: 1 }) // 玄武赐福抽奖（重复抽取直到报错停止）
+    .register("activity_warordertaskclaim", { actId: 2609191 }) // 玄武活动-领取每日/本期任务奖励
+    .register("activity_warorderrewardclaim", { actId: 2609191 }) // 玄武活动-领取通行证奖励（最后一步）
+    .register("activity_claimlotterycumulative", { id: 1 }) // 玄武活动-领取累抽奖励（累计抽奖次数达标奖励，档位 id 1~20，由 xuanwuActivity 逐档领取）
     .register("activity_claimweekactreward") // 宝箱周任务达标奖励
     .register("activity_claimweekactreward", { typ: 2, selectRewardsMap: { "0": 1 } }) // 万能红将碎片
     .register("activity_claimweekactreward", { typ: 2, selectRewardsMap: { "1": 1 } }) // 梦魇晶石
@@ -351,6 +360,12 @@ export function registerDefaultCommands(reg) {
     .register("club_draw") // 篝火抽奖（营地抽奖；body 空，请求一次抽一次；每日次数用尽/活动未开放时服务端报错，循环抽到报错即停）仅由「营地奖励领取」勾选「篝火抽奖」时执行
     .register("legion_buypayloaditem") // 蟠桃提交铃铛
     .register("legion_payloadsignup") // 蟠桃报名
+    // 蟠桃战场（Payload bf）操作：抓包字段见 _tmp_pantao2
+    // 未注册时 registry.build 会抛 Unknown cmd，报文根本发不出去；用户改用手工裸发
+    // 容易出现字段/编码不规范，被服务端判「客户端数据异常」，故按抓包补齐注册
+    .register("payload_enterbf") // 进场：{ bfId }
+    .register("payload_setbattleteam", { battleTeam: {}, lordWeaponId: 0, petUId: "" }) // 布阵
+    .register("payload_startmarch") // 行军：{ bfId, carId, path:[{x,y}] }
 
     // 钓鱼
     .register("artifact_lottery", { lotteryNumber: 1, newFree: true, type: 1 })
@@ -1570,6 +1585,11 @@ export class XyzwWebSocketClient {
       rank_getserverrankresp: "rank_getserverrank",
       legion_claimpayloadtaskresp: "legion_claimpayloadtask",
       legion_claimpayloadtaskprogressresp: "legion_claimpayloadtaskprogress",
+      // 蟠桃战场响应（大小写与抓包一致：Payload_XxxResp）
+      payload_enterbfresp: "payload_enterbf",
+      payload_setbattleteamresp: "payload_setbattleteam",
+      payload_startmarchresp: "payload_startmarch",
+      payload_startbattleresp: "payload_startbattle",
       saltroad_getwartyperesp: "saltroad_getwartype",
       saltroad_getsaltroadwartotalrankresp: "saltroad_getsaltroadwartotalrank",
       saltroad_getoutopponentresp: "saltroad_getoutopponent",
@@ -1635,6 +1655,11 @@ export class XyzwWebSocketClient {
       apex_buyresp: "apex_buy",
       activity_commonbuygoodsresp: "activity_commonbuygoods",
       activity_notify: "activity_commonbuygoods",
+      activity_claimsignrewardresp: "activity_claimsignreward",
+      activity_lotteryresp: "activity_lottery",
+      activity_warordertaskclaimresp: "activity_warordertaskclaim",
+      activity_warorderrewardclaimresp: "activity_warorderrewardclaim",
+      activity_claimlotterycumulativeresp: "activity_claimlotterycumulative",
       autumn_useitemresp: "autumn_useitem",
       activity_exchangeresp: "activity_exchange",
       activity_claimmilestoneresp: "activity_claimmilestone",

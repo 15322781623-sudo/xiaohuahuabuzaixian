@@ -268,6 +268,8 @@ import {
 } from "@/utils/campScore";
 import { resolveMemberToday } from "@/utils/campDailySnapshot";
 import html2canvas from "html2canvas";
+import { downloadCanvasAsImage } from "@/utils/imageExport";
+import { getCurrentTimeByFormat } from "@/utils/DateTimeUtils";
 
 const tokenStore = useTokenStore();
 const message = useMessage();
@@ -456,10 +458,13 @@ const todayColumnHint =
   "今日 = 成员当前累计 − 昨天收盘快照。服务端只发本期累计，今日值由本工具按天快照推算（被掠夺会掉分，故可为负）";
 const todayCellHint = (row) => {
   if (row.today === null) {
-    return "今日值需要一天快照才能推算：本工具需在昨天（或当天更早）抓取过一次，之后自动可用";
+    return "今日值需要「今天之前」的成员累计快照做基线：同俱乐部任一账号在昨天（或当天更早）抓取过一次即可自动推算";
   }
   const r = memberToday.value;
-  const base = r?.baselineDate ? `基线快照 ${r.baselineDate}` : "本期首个战斗日，基线按 0";
+  const shared = r?.baselineFrom && r.baselineFrom !== tokenStore.selectedTokenId;
+  const base = r?.baselineDate
+    ? `基线快照 ${r.baselineDate}${shared ? `（借用账号 ${r.baselineFrom} 的快照）` : ""}`
+    : "本期首个战斗日，基线按 0";
   return `今日新增 = 当前累计 ${row.score} − ${base}；负值表示今天被掠夺/失守掉分`;
 };
 
@@ -533,14 +538,18 @@ async function handleExportImage() {
       useCORS: true,
       logging: false,
     });
-    const dataUrl = canvas.toDataURL("image/png");
-    const link = document.createElement("a");
-    link.href = dataUrl;
-    link.download = `烽火进攻统计_${Date.now()}.png`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    message.success("烽火进攻统计已导出");
+    // 使用通用导出函数：APK 环境走 Capacitor Filesystem + Share 分享，Web/EXE 走普通下载
+    const filename = `烽火进攻统计_${getCurrentTimeByFormat("yyyyMMdd_HHmmss")}.png`;
+    const ok = await downloadCanvasAsImage(canvas, filename);
+    if (ok === false) {
+      message.error("导出图片失败，请稍后重试");
+      return;
+    }
+    message.success(
+      window.Capacitor !== undefined
+        ? "烽火进攻统计已导出，请查看分享对话框保存"
+        : "烽火进攻统计已导出",
+    );
   } catch (err) {
     console.error("导出图片失败:", err);
     message.error("导出图片失败，请稍后重试");

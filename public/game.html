@@ -106,6 +106,106 @@
   })();
   </script>
 
+  <!-- ===== -0.9. EXE(Tauri) 下的 /api/manifest 代理 ===== -->
+  <!-- 网页版由 Vite dev proxy / Cloudflare Worker 提供同源 /api/manifest，APK 由
+       NativeHttpBridge 在 WebViewClient 层拦截；EXE 里两者都没有：同源路径会被 Tauri
+       当静态资源（404/回退 index.html），直连又受 CORS 限制。而 main.2a00e.js 的
+       window.boot() 在 manifest 失败时会直接抛错中止启动 → 游戏窗口卡在 0% splash（白屏）。
+       这里在 Tauri 环境下把 /api/manifest 的 fetch / XHR 请求改走 Rust 命令
+       fetch_game_manifest（服务端到服务端请求，无 CORS）。非 Tauri 环境完全不介入。 -->
+  <script>
+  (function () {
+    try {
+      var internals = window.__TAURI_INTERNALS__;
+      if (!internals || typeof internals.invoke !== 'function') return;
+      var invoke = internals.invoke;
+      var API_PATH = '/api/manifest';
+      // Rust 侧失败时的兜底：服务器对该接口 CORS:*，可尝试直连
+      var REMOTE_BASE = 'https://xxz-xyzw.hortorgames.com/login/manifest';
+      var TAG = '[TauriManifest]';
+
+      function queryOf(url) {
+        var i = String(url).indexOf('?');
+        return i === -1 ? '' : String(url).slice(i + 1);
+      }
+      function isManifestUrl(url) {
+        try {
+          if (typeof url !== 'string' || url.indexOf(API_PATH) === -1) return false;
+          // 只接管同源的 /api/manifest，第三方站点的同名接口不碰
+          return url.charAt(0) === '/' || url.indexOf(window.location.origin + API_PATH) === 0;
+        } catch (e) { return false; }
+      }
+
+      // ---- fetch 补丁 ----
+      var origFetch = typeof window.fetch === 'function' ? window.fetch.bind(window) : null;
+      if (origFetch) {
+        window.fetch = function (input, init) {
+          var url = typeof input === 'string' ? input : (input && input.url) || '';
+          if (!isManifestUrl(url)) return origFetch(input, init);
+          console.log(TAG, '走 Rust 代理:', String(url));
+          return invoke('fetch_game_manifest', { query: queryOf(url) }).then(function (text) {
+            return new Response(text, {
+              status: 200,
+              headers: { 'Content-Type': 'application/json;charset=UTF-8' }
+            });
+          }).catch(function (err) {
+            console.error(TAG, 'Rust 代理失败，回退直连:', err);
+            return origFetch(REMOTE_BASE + '?' + queryOf(url), init);
+          });
+        };
+      }
+
+      // ---- XHR 补丁（boot.js / resource-debug.js 走 XHR） ----
+      var XHRProto = window.XMLHttpRequest && window.XMLHttpRequest.prototype;
+      if (XHRProto && typeof XHRProto.open === 'function') {
+        var origOpen = XHRProto.open;
+        var origSend = XHRProto.send;
+
+        XHRProto.open = function (method, url) {
+          try {
+            var u = String(url);
+            this.__manifestQuery = isManifestUrl(u) ? queryOf(u) : null;
+          } catch (e) { this.__manifestQuery = null; }
+          return origOpen.apply(this, arguments);
+        };
+
+        XHRProto.send = function (body) {
+          var self = this;
+          var q = this.__manifestQuery;
+          if (q === null || q === undefined) return origSend.apply(this, arguments);
+
+          invoke('fetch_game_manifest', { query: q }).then(function (text) {
+            try {
+              Object.defineProperty(self, 'responseText', { configurable: true, get: function () { return text; } });
+              Object.defineProperty(self, 'response', { configurable: true, get: function () { return text; } });
+              Object.defineProperty(self, 'status', { configurable: true, get: function () { return 200; } });
+              Object.defineProperty(self, 'statusText', { configurable: true, get: function () { return 'OK'; } });
+              Object.defineProperty(self, 'readyState', { configurable: true, get: function () { return 4; } });
+            } catch (e) {}
+            try { if (typeof self.onreadystatechange === 'function') self.onreadystatechange(); } catch (e) {}
+            try { if (typeof self.onload === 'function') self.onload(); } catch (e) {}
+            try {
+              self.dispatchEvent(new Event('load'));
+              self.dispatchEvent(new Event('loadend'));
+            } catch (e) {}
+          }).catch(function (err) {
+            console.error(TAG, 'XHR 代理失败:', err);
+            try { if (typeof self.onerror === 'function') self.onerror(err); } catch (e) {}
+            try {
+              self.dispatchEvent(new Event('error'));
+              self.dispatchEvent(new Event('loadend'));
+            } catch (e) {}
+          });
+        };
+
+        console.log(TAG, '已接管同源 /api/manifest（fetch + XHR）');
+      }
+    } catch (e) {
+      console.error('[TauriManifest] 初始化失败:', e && e.message);
+    }
+  })();
+  </script>
+
   <!-- ===== 0. 登录数据初始化 (必须在所有其他脚本之前) ===== -->
   <script>
   (function() {
@@ -613,31 +713,92 @@
     });
     window.addEventListener('focus', function () { _wxFireShow(); });
 
+    // ★ 设备/环境基线数据必须与 UA + Origin 自报的身份一致：
+    //   wx_mini_1 策略 = Windows PC 微信小程序（UA: WindowsWechat/WMPF）。
+    //   旧实现在伪装微信时返回 iOS/iPhone 13 Pro，与 Windows PC 微信 UA 自相矛盾，
+    //   蟠桃(MD)活动进战场时服务端校验环境数据不一致 → 弹「客户端数据异常，请使用官方最新客户端」。
+    function buildSysInfo() {
+      var dpr = window.devicePixelRatio || 1;
+      if (isWeChatMini) {
+        return {
+          platform: 'windows',
+          system: 'Windows 10',
+          version: '8.0.5',
+          SDKVersion: '3.5.0',
+          wechatVersion: '8.0.5',
+          brand: 'pc',
+          model: 'windows',
+          language: 'zh_CN',
+          screenWidth: 1280,
+          screenHeight: 720,
+          windowWidth: window.innerWidth || 1280,
+          windowHeight: window.innerHeight || 720,
+          pixelRatio: dpr,
+          devicePixelRatio: dpr,
+          benchmarkLevel: 50,
+          memorySize: 4096,
+        };
+      }
+      return {
+        platform: 'android',
+        system: 'Android 12',
+        version: '8.0.5',
+        SDKVersion: '3.5.0',
+        brand: 'Android',
+        model: 'Android',
+        language: 'zh_CN',
+        screenWidth: 1080,
+        screenHeight: 1920,
+        windowWidth: window.innerWidth || 1080,
+        windowHeight: window.innerHeight || 1920,
+        pixelRatio: dpr,
+        devicePixelRatio: dpr,
+        benchmarkLevel: 50,
+        memorySize: 4096,
+      };
+    }
+    // 同步返回对象 + 兼容 success/complete 回调两种调用形式
+    function withOpts(opts, info) {
+      if (opts) {
+        if (opts.success) opts.success(info);
+        if (opts.complete) opts.complete(info);
+      }
+      return info;
+    }
+
     window.wx = window.wx || {
-      getSystemInfo: function() { 
-        if (isWeChatMini) {
-          // ★ 微信小程序潘桃园专用 UA
-          return {
-            system: 'iOS',
-            platform: 'wechat',
-            model: 'iPhone 13 Pro',
-            screenWidth: 390,
-            screenHeight: 844,
-            pixelRatio: 3,
-            SDKVersion: '3.3.0',
-            language: 'zh_CN',
-            version: '8.0.3',
-            systemVersion: '15.6',
-            brand: 'iPhone',
-            wechatVersion: '8.0.3',
-            devicePixelRatio: 3
-          };
-        } else {
-          // ★ 通用 Android 环境
-          return { platform: 'android', brand: 'Android', system: 'Android 12', model: 'Android' }; 
-        }
+      // ★ 环境信息三件套：PlatformWX.init() 与 MD(魔哒/蟠桃)环境校验依赖这些 API，
+      //   缺失会让客户端走 H5 回退分支、上报数据不全 → 被判「客户端数据异常」
+      getSystemInfoSync: buildSysInfo,
+      getSystemInfo: function(opts) { return withOpts(opts, buildSysInfo()); },
+      getDeviceInfo: function() {
+        var i = buildSysInfo();
+        return { platform: i.platform, model: i.model, system: i.system, benchmarkLevel: i.benchmarkLevel, memorySize: i.memorySize };
       },
-      getStorageInfo: function() { return { keys: [] }; },
+      getWindowInfo: function() {
+        var i = buildSysInfo();
+        return { pixelRatio: i.pixelRatio, screenWidth: i.screenWidth, screenHeight: i.screenHeight, windowWidth: i.windowWidth, windowHeight: i.windowHeight };
+      },
+      getAppBaseInfo: function() {
+        var i = buildSysInfo();
+        return { SDKVersion: i.SDKVersion, language: i.language, version: i.version, platform: i.platform };
+      },
+      getSystemSetting: function() { return { bluetoothEnabled: true, locationEnabled: true, wifiEnabled: true }; },
+      getLaunchOptionsSync: function() { return { scene: 1001, query: {}, shareTicket: '' }; },
+      getEnterOptionsSync: function() { return { scene: 1001, query: {}, shareTicket: '' }; },
+      getAccountInfoSync: function() {
+        return { miniProgram: { appId: 'wx0840558555a454ed', envVersion: 'release', version: (globalThis.GAME_VERSION || '').replace('-wx', '') } };
+      },
+      getStorageInfo: function(opts) { return withOpts(opts, { keys: [], currentSize: 0, limitSize: 10240 }); },
+      getStorageInfoSync: function() { return { keys: [], currentSize: 0, limitSize: 10240 }; },
+      clearStorage: function(opts) { return withOpts(opts, {}); },
+      setKeepScreenOn: function(opts) { return withOpts(opts, {}); },
+      triggerGC: function() {},
+      getRealtimeLogManager: function() { return null; },
+      getOpenDataContext: function() { return null; },
+      createRewardedVideoAd: function() { return null; },
+      onError: function() {},
+      offError: function() {},
       onShow: function(cb) {
         if (!cb) return;
         _wxShowCbs.push(cb);
@@ -670,7 +831,9 @@
       saveImageToPhotosAlbum: function() {},
       createInnerAudioContext: function() { return { play:function(){}, pause:function(){}, stop:function(){}, destroy:function(){} }; },
       getNetworkType: function(opts) { if (opts && opts.success) opts.success({ networkType: 'wifi' }); },
+      getNetworkTypeSync: function() { return { networkType: 'wifi' }; },
       onNetworkStatusChange: function() {},
+      offNetworkStatusChange: function() {},
       exitMiniProgram: function() {},
       navigateToMiniProgram: function(opts) { if (opts && opts.success) opts.success(); },
     };

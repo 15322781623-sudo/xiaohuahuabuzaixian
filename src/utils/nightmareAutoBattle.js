@@ -73,6 +73,7 @@ export class NightmareAutoBattleService {
     // 解析预设队伍成员 roleId 列表（用于队长变更检测）
     this._presetMemberRoleIds = [];
     const memberTokenIds = (this._presetData?.memberTokenIds || []);
+    this._presetMemberTokenIds = memberTokenIds.slice(); // 用于枕头缓存扣减
     for (const tid of memberTokenIds) {
       const token = this._tokenStore.gameTokens.find(t => t.id === tid);
       if (token?.roleId) {
@@ -1059,6 +1060,29 @@ export class NightmareAutoBattleService {
     return this._members.length > 0 && this._members.every(m => m.isAllHeroesDead);
   }
 
+  // ====== 枕头缓存扣减 ======
+  // 开房成功即全员各消耗 1 个枕头：直接写 localStorage（v2 格式 { cnt, ts }）并通知 UI 重新读取。
+  // 卡片组件监听 nightmare-pillow-cache-updated 事件同步 ref；组件卸载期间重新挂载时也会从 localStorage 重读。
+  _decrementPillowCache() {
+    try {
+      const raw = JSON.parse(localStorage.getItem('nightmare-pillow-cache') || '{}');
+      const tokenIds = [...(this._presetMemberTokenIds || []), this._captainTokenId].filter(Boolean);
+      let changed = false;
+      for (const tid of tokenIds) {
+        const entry = raw[tid];
+        if (entry && typeof entry.cnt === 'number' && entry.cnt > 0) {
+          entry.cnt -= 1;
+          entry.ts = Date.now();
+          changed = true;
+        }
+      }
+      if (changed) {
+        localStorage.setItem('nightmare-pillow-cache', JSON.stringify(raw));
+        window.dispatchEvent(new CustomEvent('nightmare-pillow-cache-updated'));
+      }
+    } catch { /* ignore */ }
+  }
+
   // ====== 重新开启战斗房间（保留队伍） ======
   async _reopenRoom() {
     try {
@@ -1068,7 +1092,10 @@ export class NightmareAutoBattleService {
       );
       let roomId = openResp?.roomId || openResp?.roomid || openResp?.roomInfo?.roomId || null;
       // ✅ BUG修复：返回数字类型（原先返回 String，重建后 nightmare_fight/getroominfo 等会把字符串 roomId 发给服务器，与其他 Number(this._roomId) 调用口径不一致）
-      if (roomId) return Number(roomId);
+      if (roomId) {
+        this._decrementPillowCache(); // 重建房间即全员再消耗 1 个枕头
+        return Number(roomId);
+      }
       this._onLog(`[debug] _reopenRoom: 无法从响应中提取 roomId，原始响应：${JSON.stringify(openResp || null)}`, 'warning');
         
       // ✅ 不再轮询重试，直接返回 null

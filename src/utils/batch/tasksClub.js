@@ -38,6 +38,9 @@ const campBaseScore = (node) =>
 const campDiffBonus = (wins) => (wins === 4 ? 2 : wins === 3 ? 1 : 0);
 const campDiffLabel = (wins) =>
   wins >= 5 ? "已击倒" : wins === 4 ? "炼狱" : wins === 3 ? "困难" : "普通";
+// 空投挑战（club_attackmonster，挑战虚拟对手）每日上限 3 次：
+// 空投不占用每日真人挑战次数（attackCnt 10/15 次），仅成功后计入成功击败次数（aSuccessCnt）
+const CAMP_AIRDROP_MAX = 3;
 
 export const CAMP_SETTINGS_KEY = "camp-challenge-settings";
 export const DEFAULT_CAMP_CHALLENGE_SETTINGS = {
@@ -48,7 +51,7 @@ export const DEFAULT_CAMP_CHALLENGE_SETTINGS = {
   powerRatio: 1.0, // 对手战力是自己 N 倍时退缩（0.8~2.0）
   quenchRatio: 1.0, // 对手总红淬炼是自己 N 倍时退缩（0.8~2.0）
   formation: "peach", // peach盐场蟠桃预设（账号"盐场蟠桃"配置的预设槽，0=跟随当前不切换）| arena竞技场阵容 | current不切换
-  behavior: "airdrop", // airdrop无失败余地转空投 | pause暂停 | useAll次数直接用完
+  behavior: "airdrop", // airdrop真人无把握时收手、收尾空投补足 | pause收手且不空投 | useAll次数全部用于真人（收尾同样空投补足）
   maxConsecutiveFail: 2, // 同一对手连续失败上限 1~10（默认2：失败2次就换打其他成员）
   regionFirst: "auto", // 清空区域优先时优先清空的区域: auto自动(剩余最少) | top上区 | middle中区 | bottom下区
 };
@@ -2526,14 +2529,14 @@ export function createTasksClub(deps) {
           campDownedMap.set(downedKey, downedNodes);
         }
 
-        if (Object.keys(defendersRaw).length === 0) {
+        // 今日是否没有真人守军可挑战（不影响空投：空投打的是虚拟对手）
+        const noDefenders = Object.keys(defendersRaw).length === 0;
+        if (noDefenders) {
           addLog({
             time: new Date().toLocaleTimeString(),
-            message: `${token.name} 今日营地没有可挑战对手`,
+            message: `${token.name} 今日营地没有可挑战的真人对手`,
             type: "warning",
           });
-          tokenStatus.value[tokenId] = "completed";
-          return;
         }
 
         // 今日已用次数与营地任务进度
@@ -2542,9 +2545,10 @@ export function createTasksClub(deps) {
         let attackCnt = Number(siegeToday.attackCnt || 0);
         let killCnt = Number(siegeToday.aSuccessCnt || 0);
         // 挑战目标 = 通行证对应的击败上限（无通行证 3 杀 / 有效通行证 5 杀）。
-        // 开局检测：今日击败已达目标上限、或攻击次数已用完，
-        // 则无需真人挑战直接领奖（「击败3名敌人」等营地任务奖励在领奖阶段一并领取）
-        if (killCnt >= maxKill || attackCnt >= maxAttack) {
+        // 开局检测：今日击败已达上限 → 无需挑战直接领奖；
+        // 仅挑战次数（10/15 次）用尽但击败未达标 → 跳过真人挑战，
+        // 收尾阶段用空投补足击败数（空投不占用挑战次数，仅成功后计入成功击败次数）
+        if (killCnt >= maxKill) {
           addLog({
             time: new Date().toLocaleTimeString(),
             message: `${token.name} 开局检测：今日已击败 ${killCnt}/${maxKill}、攻击 ${attackCnt}/${maxAttack}，跳过挑战直接领奖`,
@@ -2553,6 +2557,13 @@ export function createTasksClub(deps) {
           await claimCampTaskRewards(clubInfo);
           tokenStatus.value[tokenId] = "completed";
           return;
+        }
+        if (attackCnt >= maxAttack) {
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `${token.name} 开局检测：今日挑战次数已用完（攻击 ${attackCnt}/${maxAttack}），但击败仍未达标（${killCnt}/${maxKill}），跳过真人挑战，收尾转空投补足（最多 ${CAMP_AIRDROP_MAX} 次，不占用挑战次数）`,
+            type: "warning",
+          });
         }
 
         // ---------- 出战阵容（与竞技场战斗相同的切换/还原逻辑） ----------
@@ -3134,6 +3145,13 @@ export function createTasksClub(deps) {
             if (t.aSuccessCnt != null) killCnt = Number(t.aSuccessCnt);
           }
         };
+        // 空投专用：空投不占用挑战次数（attackCnt 不变），
+        // 仅成功后由服务端累加「成功击败次数」（aSuccessCnt）
+        const syncCountsAirdrop = (resp) => {
+          const am = resp?.siege?.attackMap || {};
+          const t = am[todayKey] || am[todayKeyFull];
+          if (t && t.aSuccessCnt != null) killCnt = Number(t.aSuccessCnt);
+        };
         const syncDefender = (resp, nodeId) => {
           const upd =
             resp?.club?.oppoMap?.[dayKey]?.defenders?.[String(nodeId)];
@@ -3157,14 +3175,35 @@ export function createTasksClub(deps) {
           return false;
         };
 
-        // 空投（挑战虚拟对手，保底必胜）
-        const doAirdrop = async () => {
+        // 本账号今日已发起的空投次数（每日上限 3 次，与真人挑战次数互不影响）
+        let airdropUsed = 0;
+
+        // 空投（挑战虚拟对手，保底必胜）：
+        //  - 不占用每日挑战次数（10/15 次的 attackCnt），仅成功后计入成功击败次数
+        //  - 每日上限 3 次，作为真人挑战（守卫）打不满击败数时的收尾补足手段
+        const doAirdrop = async (reason) => {
+          if (killCnt >= maxKill) return;
+          if (airdropUsed >= CAMP_AIRDROP_MAX) {
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `${token.name} 今日空投挑战次数已用完（${airdropUsed}/${CAMP_AIRDROP_MAX}），跳过`,
+              type: "info",
+            });
+            return;
+          }
+          if (reason) {
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `${token.name} ${reason}，转空投挑战虚拟对手（最多 ${CAMP_AIRDROP_MAX} 次，不占用挑战次数）`,
+              type: "warning",
+            });
+          }
           let guard = 0;
           while (
             !shouldStop.value &&
             killCnt < maxKill &&
-            attackCnt < maxAttack &&
-            guard < 30
+            airdropUsed < CAMP_AIRDROP_MAX &&
+            guard < 10
           ) {
             guard++;
             try {
@@ -3176,10 +3215,12 @@ export function createTasksClub(deps) {
                 ),
               );
               await delay();
-              syncCounts(resp);
+              airdropUsed += 1;
+              // 空投不占挑战次数：只同步成功击败次数（成功后服务端才 +1）
+              syncCountsAirdrop(resp);
               addLog({
                 time: new Date().toLocaleTimeString(),
-                message: `${token.name} 空投挑战虚拟对手 胜利（击败 ${killCnt}/${maxKill}，攻击 ${attackCnt}/${maxAttack}）`,
+                message: `${token.name} 空投挑战 ${airdropUsed}/${CAMP_AIRDROP_MAX} 完成（击败 ${killCnt}/${maxKill}，挑战次数 ${attackCnt}/${maxAttack} 不变）`,
                 type: "success",
               });
             } catch (e) {
@@ -3189,6 +3230,25 @@ export function createTasksClub(deps) {
                 throw new Error(
                   "当前营地未报名，无法挑战，请先执行「营地报名」（13000030）",
                 );
+              }
+              // 2600040=挑战次数已用完：空投每日上限 3 次已打满（服务端计数为准）
+              if (String(e?.message || "").includes("2600040")) {
+                airdropUsed = CAMP_AIRDROP_MAX;
+                addLog({
+                  time: new Date().toLocaleTimeString(),
+                  message: `${token.name} 今日空投挑战次数已用完（2600040）`,
+                  type: "info",
+                });
+                break;
+              }
+              // 2300280=活动未开放/暂不可挑战，重试无意义
+              if (String(e?.message || "").includes("2300280")) {
+                addLog({
+                  time: new Date().toLocaleTimeString(),
+                  message: `${token.name} 空投挑战未开放或暂不可挑战（2300280）`,
+                  type: "info",
+                });
+                break;
               }
               addLog({
                 time: new Date().toLocaleTimeString(),
@@ -3203,8 +3263,10 @@ export function createTasksClub(deps) {
         // 「挑战奖励优先」专用分阶段保底流程（畏首畏尾/屡战屡败/无失败余地判定均不参与）：
         //  阶段A 按挑战奖励积分从高到低强制挑战真人（不限对手强弱），每次失败即放弃该守军
         //        换下一个，累计真人失败达到 maxAttack-6（无通行证10次→4、有通行证15次→9）后停止硬打；
-        //  阶段B 改挑全营红淬炼/战力最低的守军，最多挑战 3 次冲击杀（最容易赢的补击败数）；
-        //  阶段C 仍未打满击败则剩余次数全部空投补足——杜绝"次数还很多就提前空投"。
+        //  阶段B 改挑全营红淬炼/战力最低的守军冲击杀（最容易赢的补击败数），
+        //        名额用尽但仍有挑战次数时继续挑下一个最弱守军，直到次数打满；
+        //  收尾 真人挑战次数用尽/提前收手后仍未打满击败 → 空投补足
+        //        （空投不占用挑战次数，仅成功后计入成功击败次数，上限 3 次）。
         const runRewardFirstFlow = async () => {
           const forceFailLimit = Math.max(1, maxAttack - 6);
           let phase = "force"; // force硬打高分真人 | weakest挑最弱守军
@@ -3421,14 +3483,16 @@ export function createTasksClub(deps) {
                 type: "success",
               });
               if (killCnt >= maxKill) break;
-              // 保底阶段名额用尽仍未打满 → 退出由下方阶段C空投补足
+              // 保底名额用尽仍未打满：仍有挑战次数就继续挑下一个最弱守军
+              // （空投不占挑战次数，收尾统一空投补足，无需提前空投）
               if (phase === "weakest" && weakestLeft <= 0) {
+                if (attackCnt >= maxAttack) break;
+                weakestLeft = 3;
                 addLog({
                   time: new Date().toLocaleTimeString(),
-                  message: `${token.name} 最弱守军挑战 3 次仍未打满击败，剩余次数转空投补足`,
+                  message: `${token.name} 保底 3 次仍未打满击败，继续挑下一个最弱守军（挑战次数 ${attackCnt}/${maxAttack}）`,
                   type: "warning",
                 });
-                break;
               }
               // 未打满继续挑战（高分目标可能再次入选，直到被击败至阵亡）
             } else {
@@ -3457,26 +3521,21 @@ export function createTasksClub(deps) {
                   type: "error",
                 });
                 if (weakestLeft <= 0) {
+                  if (attackCnt >= maxAttack) break;
+                  weakestLeft = 3;
                   addLog({
                     time: new Date().toLocaleTimeString(),
-                    message: `${token.name} 最弱守军挑战 3 次仍未打满击败，剩余次数转空投补足`,
+                    message: `${token.name} 保底 3 次仍未打满击败，继续挑下一个最弱守军（挑战次数 ${attackCnt}/${maxAttack}）`,
                     type: "warning",
                   });
-                  break;
                 }
               }
             }
           }
 
-          // 阶段C：仍缺击败数且还有攻击次数 → 空投（必胜）补足，收尾阶段统一领奖
-          if (!shouldStop.value && killCnt < maxKill && attackCnt < maxAttack) {
-            addLog({
-              time: new Date().toLocaleTimeString(),
-              message: `${token.name} 转入空投补足剩余击败次数`,
-              type: "warning",
-            });
-            await doAirdrop();
-          }
+          // 阶段C（空投补足）已改为全流程收尾统一处理：
+          // 真人挑战次数用尽/提前收手后仍未打满击败数，再用最多 3 次空投补足
+          // （空投不占用挑战次数，仅成功后计入成功击败次数）
         };
 
         addLog({
@@ -3492,19 +3551,24 @@ export function createTasksClub(deps) {
             type: "info",
           });
           await doAirdrop();
-        } else if (killCnt >= maxKill || attackCnt >= maxAttack) {
+        } else if (killCnt >= maxKill || attackCnt >= maxAttack || noDefenders) {
           addLog({
             time: new Date().toLocaleTimeString(),
-            message: `${token.name} 已达今日上限，跳过真人挑战`,
+            message: `${token.name} ${
+              noDefenders
+                ? "今日无可挑战的真人守军"
+                : "已达今日挑战次数上限"
+            }，跳过真人挑战`,
             type: "info",
           });
         } else if (settings.strategy === "rewardFirst") {
           // 「挑战奖励优先」走上方 runRewardFirstFlow 分阶段保底：
           // 阶段A 硬打高分真人（不畏首畏尾），累计真人失败达到上限后停打；
-          // 阶段B 改挑全营红淬/战力最低守军最多 3 次；阶段C 剩余次数空投补足。
+          // 阶段B 改挑全营红淬/战力最低守军（名额用尽且仍有挑战次数则继续挑下一个）；
+          // 收尾 仍未打满击败数则用最多 3 次空投补足（空投不占用挑战次数）。
           addLog({
             time: new Date().toLocaleTimeString(),
-            message: `${token.name} 策略：挑战奖励优先（先硬打真人，累计失败 ${Math.max(1, maxAttack - 6)} 次后转最弱守军≤3次，最后空投补足）`,
+            message: `${token.name} 策略：挑战奖励优先（先硬打真人，累计失败 ${Math.max(1, maxAttack - 6)} 次后转最弱守军，收尾空投补足）`,
             type: "info",
           });
           await runRewardFirstFlow();
@@ -3520,6 +3584,7 @@ export function createTasksClub(deps) {
 
           let guard = 0;
           let current = null; // 当前目标（失败未达上限时保持连续挑战同一对手）
+          let noMarginNotified = false; // 「无失败余地」提示只打一次，避免刷屏
           while (
             !shouldStop.value &&
             attackCnt < maxAttack &&
@@ -3541,9 +3606,6 @@ export function createTasksClub(deps) {
                   message: `${token.name} 没有可挑战的真人对手`,
                   type: "warning",
                 });
-                if (settings.behavior === "airdrop") {
-                  await doAirdrop();
-                }
                 break;
               }
               if (
@@ -3709,9 +3771,10 @@ export function createTasksClub(deps) {
                 type: "error",
               });
               // 最弱守军（纸面已高于畏首畏尾阈值）连败到上限仍赢不了 → 说明营地
-              // 可挑战真人都没把握：直接按行为设置收尾（airdrop 空投补击败数 /
+              // 可挑战真人都没把握：按行为设置收手（airdrop 收尾空投补击败数 /
               // pause 暂停领奖），不再换一个同样打不过的目标反复白送攻击次数；
-              // useAll 跳过该收尾，按原逻辑把次数打完
+              // useAll 跳过该收尾，按原逻辑把次数打完。
+              // 空投已不占用挑战次数，故不再在此处提前空投，统一由收尾阶段补足
               if (
                 current?.weakestTooStrong &&
                 settings.behavior !== "useAll" &&
@@ -3721,13 +3784,10 @@ export function createTasksClub(deps) {
                   time: new Date().toLocaleTimeString(),
                   message:
                     settings.behavior === "airdrop"
-                      ? `${token.name} 最弱守军 ${def.name} 连败 ${failStreak[def.nodeId]} 次仍打不过，真人守军均无把握，转空投完成剩余次数`
+                      ? `${token.name} 最弱守军 ${def.name} 连败 ${failStreak[def.nodeId]} 次仍打不过，真人守军均无把握，停止真人挑战，收尾由空投补足击败数（不占挑战次数）`
                       : `${token.name} 最弱守军 ${def.name} 连败 ${failStreak[def.nodeId]} 次仍打不过，真人守军均无把握，按设置暂停真人挑战直接领奖`,
                   type: "warning",
                 });
-                if (settings.behavior === "airdrop") {
-                  await doAirdrop();
-                }
                 break;
               }
               if (
@@ -3759,21 +3819,17 @@ export function createTasksClub(deps) {
               // 未达上限（或唯一守军继续挑战）：保持 current，继续挑战同一对手
             }
 
-            // 无失败余地判定
+            // 无失败余地判定：剩余次数刚好只够凑满击败数（再输一次就打不满）。
+            // 空投不占用挑战次数且收尾必然补足，故不再提前转空投：
+            // airdrop/useAll 继续打完真人挑战（只赚不亏），pause 按设置停手领奖
             const remainingAttacks = maxAttack - attackCnt;
             if (
+              !noMarginNotified &&
               killCnt < maxKill &&
               remainingAttacks + killCnt <= maxKill
             ) {
-              if (settings.behavior === "airdrop") {
-                addLog({
-                  time: new Date().toLocaleTimeString(),
-                  message: `${token.name} 剩余攻击已无失败余地（剩余${remainingAttacks}次/还需击败${maxKill - killCnt}人），转空投保底`,
-                  type: "warning",
-                });
-                await doAirdrop();
-                break;
-              } else if (settings.behavior === "pause") {
+              if (settings.behavior === "pause") {
+                noMarginNotified = true;
                 addLog({
                   time: new Date().toLocaleTimeString(),
                   message: `${token.name} 剩余攻击已无失败余地，按设置暂停真人挑战，直接领奖`,
@@ -3781,14 +3837,33 @@ export function createTasksClub(deps) {
                 });
                 break;
               }
-              // useAll：继续真人挑战直到次数用完
+              noMarginNotified = true;
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `${token.name} 剩余攻击已无失败余地（剩余${remainingAttacks}次/还需击败${maxKill - killCnt}人），空投不占挑战次数，继续打完真人挑战，收尾由空投补足`,
+                type: "info",
+              });
             }
           }
         }
 
+        // ---------- 收尾保底：真人挑战（守卫）用尽/提前收手后仍未打满击败数 → 空投补足 ----------
+        // 空投不占用挑战次数（10/15 次），仅成功后计入成功击败次数，每日上限 3 次；
+        // 行为设置 = pause 时按用户设置停手，不空投
+        if (
+          !shouldStop.value &&
+          killCnt < maxKill &&
+          airdropUsed < CAMP_AIRDROP_MAX &&
+          settings.behavior !== "pause"
+        ) {
+          await doAirdrop(
+            `真人挑战结束但击败未达标（击败 ${killCnt}/${maxKill}，挑战次数 ${attackCnt}/${maxAttack}）`,
+          );
+        }
+
         addLog({
           time: new Date().toLocaleTimeString(),
-          message: `${token.name} 营地挑战结束：击败 ${killCnt}/${maxKill}，攻击 ${attackCnt}/${maxAttack}，开始领奖`,
+          message: `${token.name} 营地挑战结束：击败 ${killCnt}/${maxKill}，攻击 ${attackCnt}/${maxAttack}，空投 ${airdropUsed}/${CAMP_AIRDROP_MAX}，开始领奖`,
           type: "info",
         });
 

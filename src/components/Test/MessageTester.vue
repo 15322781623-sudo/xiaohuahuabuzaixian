@@ -398,6 +398,7 @@ import { computed, ref, watch } from "vue";
 import { selectedTokenId, useTokenStore } from "@/stores/tokenStore";
 import { useMessage } from "naive-ui";
 import { AlertCircleOutline } from "@vicons/ionicons5";
+import { downloadFile } from "@/utils/imageExport";
 
 const tokenStore = useTokenStore();
 const message = useMessage();
@@ -849,7 +850,7 @@ const clearHistory = () => {
 };
 
 // 导出历史
-const exportHistory = () => {
+const exportHistory = async () => {
   try {
     const exportData = {
       exportTime: new Date().toISOString(),
@@ -859,17 +860,20 @@ const exportHistory = () => {
 
     const dataStr = JSON.stringify(exportData, null, 2);
     const blob = new Blob([dataStr], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
 
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `message-history-${new Date().toISOString().slice(0, 19).replace(/:/g, "-")}.json`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    // 使用通用下载函数：APK 环境走 Capacitor Filesystem + Share 分享，Web/EXE 走普通下载
+    const filename = `message-history-${new Date().toISOString().slice(0, 19).replace(/:/g, "-")}.json`;
+    const ok = await downloadFile(blob, filename);
+    if (ok === false) {
+      message.error("导出失败");
+      return;
+    }
 
-    message.success("消息历史已导出");
+    message.success(
+      window.Capacitor !== undefined
+        ? "消息历史已导出，请查看分享对话框保存"
+        : "消息历史已导出",
+    );
   } catch (error) {
     message.error(`导出失败: ${error.message}`);
   }

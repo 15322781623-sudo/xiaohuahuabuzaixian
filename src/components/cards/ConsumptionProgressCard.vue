@@ -272,7 +272,7 @@ const memberProgressColumns = [
     render: (row) => h('span', { style: 'color:#722ed1;font-weight:600' }, String(row.ordinaryItem || 0)),
   },
   {
-    title: '黄金大枣',
+    title: '活动金道具',
     key: 'goldItem',
     width: 90,
     render: (row) => h('span', { style: 'color:#fa8c16;font-weight:600' }, String(row.goldItem || 0)),
@@ -343,7 +343,7 @@ const scanMemberProgress = async (token) => {
   // 提取道具数量（直接使用响应值）
   const items = roleBody?.role?.items || {};
   const ordinaryItem = manager.getItemCount(items, 5279); // 消耗活动道具（item_openpack调用）
-  const goldItem = manager.getItemCount(items, 5280);     // 黄金大枣
+  const goldItem = manager.getItemCount(items, 5280);     // 活动金道具
 
   return {
     id: tokenId,

@@ -46,6 +46,7 @@ export const MODULE_DELAY_GROUP_MAP = {
   hero: 'normal',    // 英雄/鱼灵/宠物升级
   legacy: 'normal',  // 功法残卷
   apex: 'normal',    // 竞技大厅道具领取（apex_taskclaim）
+  xuanwu: 'normal',  // 玄武活动奖励领取
   default: 'normal', // 默认回退
 
   // === 战斗操作 (battle) ===
@@ -84,7 +85,7 @@ export const DELAY_GROUP_DESCRIPTIONS = {
 /** 延迟分组中涵盖的功能模块（用于UI提示） */
 export const DELAY_GROUP_MODULES = {
   fast: ['黑市商店', '罐子', '挂机/签到/答题'],
-  normal: ['日常任务', '英雄/鱼灵/宠物升级', '功法残卷'],
+  normal: ['日常任务', '英雄/鱼灵/宠物升级', '功法残卷', '玄武活动领取'],
   battle: ['竞技场', '爬塔/怪塔', '宝库/梦境', '俱乐部', '智能发车'],
   heavy: ['消耗活动', '十殿抽奖'],
 };
@@ -190,6 +191,39 @@ export const getModuleDelayCompat = (moduleName, batchSettings) => {
 };
 
 /**
+ * 批次间等待（统一走「定时任务设置 → 批次间等待(秒)」batchSettings.batchIntervalWait）
+ *
+ * 背景：批量推图加速重构时，定时任务执行器中央化的批次间等待被移除，
+ * 各任务模块改为内部自行分批，但多数模块未补回等待逻辑，
+ * 导致该设置除竞技场外全部失效。各模块的批次循环末尾调用本函数即可恢复
+ * 「每完成一批账号后等待 N 秒再执行下一批」的行为（最后一批 / 0 秒不等待）。
+ *
+ * @param {object} batchSettings - 批量设置对象（读取 batchIntervalWait，单位秒）
+ * @param {Function} [addLog] - 日志函数
+ * @param {object} [opts] - { batchNum, totalBatches, shouldStop } 当前批号/总批数（用于日志与末批判断）、停止标记 ref
+ * @returns {Promise<void>}
+ */
+export const awaitBatchInterval = async (batchSettings, addLog, opts = {}) => {
+  const seconds = Number(batchSettings?.batchIntervalWait) || 0;
+  if (seconds <= 0) return;
+  if (opts.shouldStop?.value) return;
+  const { batchNum, totalBatches } = opts;
+  // 最后一批不等待
+  if (batchNum != null && totalBatches != null && batchNum >= totalBatches) return;
+  if (typeof addLog === 'function') {
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message:
+        batchNum != null && totalBatches != null
+          ? `⏳ 第 ${batchNum}/${totalBatches} 批完成，等待${seconds}秒后执行下一批...`
+          : `⏳ 批次间等待${seconds}秒...`,
+      type: 'info',
+    });
+  }
+  await new Promise((r) => setTimeout(r, seconds * 1000));
+};
+
+/**
  * 重置延迟分组为默认值
  * @returns {object} 默认的延迟分组配置
  */
@@ -211,5 +245,6 @@ export default {
   saveDelayGroups,
   getModuleDelay,
   getModuleDelayCompat,
+  awaitBatchInterval,
   resetDelayGroups,
 };

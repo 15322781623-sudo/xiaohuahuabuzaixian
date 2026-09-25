@@ -207,7 +207,8 @@ const handleDownload = (roleInfo: any) => {
   try {
     const newData = { ...originalBinData.value };
     newData.serverId = roleInfo.serverId; // 确保类型一致
-    const newBinBuffer = g_utils.encode(newData) as ArrayBuffer;
+    // 使用游戏原生 lx 格式（"pl" 文件头 + lz4），保证游戏客户端能识别
+    const newBinBuffer = g_utils.encode(newData, "lx") as ArrayBuffer;
 
     // 构造文件名: bin-{server}-0-{roleId}-{name}.bin
     let sid = Number(roleInfo.serverId);

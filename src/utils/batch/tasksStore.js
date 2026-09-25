@@ -4,7 +4,7 @@
  */
 
 import { getActivityStatus } from "./connectionManager.js";
-import { getModuleDelayCompat } from "@/utils/batch/delayManager";
+import { getModuleDelayCompat, awaitBatchInterval } from "@/utils/batch/delayManager";
 import { getFirstSaturdayOfMonth, getLastSaturday } from "@/utils/clubBattleUtils";
 import {
   STAR_CHALLENGE_LEVEL_TOTAL_LIMIT,
@@ -2286,12 +2286,12 @@ const apexShopConfig = ref([
 
       addLog({ time: new Date().toLocaleTimeString(), message: `第 ${batchIndex} 批执行完毕`, type: "info" });
 
-      // 批次间等待（最后一批不等待）
-      if (i + maxConcurrent < allTokenIds.length && !shouldStop.value) {
-        const batchWait = _getModuleDelay('nightmare');
-        addLog({ time: new Date().toLocaleTimeString(), message: `等待 ${batchWait/1000}秒 后执行下一批...`, type: "info" });
-        await new Promise((r) => setTimeout(r, batchWait));
-      }
+      // 批次间等待（最后一批不等待），统一走「批次间等待(秒)」设置
+      await awaitBatchInterval(batchSettings, addLog, {
+        batchNum: batchIndex,
+        totalBatches,
+        shouldStop,
+      });
     }
 
     // ==================== 400340/200750/11800010 重试逻辑 ====================
@@ -2783,6 +2783,8 @@ const apexShopConfig = ref([
 
         let successCount = 0;
         let failCount = 0;
+        // 12800030 = 当前时间无法竞猜（属时间窗口限制，非账号故障，不计入失败）
+        let timeSkipCount = 0;
         for (const teamId of teamIds) {
           if (shouldStop.value) break;
 
@@ -2793,6 +2795,9 @@ const apexShopConfig = ref([
               if (errMsg.includes('12800040')) {
                 successCount++;
                 addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} ⚠️ 已参与竞猜(${teamId})，无需重复参与`, type: "warning" });
+              } else if (errMsg.includes('12800030')) {
+                timeSkipCount++;
+                addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} ⚠️ 当前时间无法竞猜(${teamId})`, type: "warning" });
               } else {
                 failCount++;
                 addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 竞猜失败(${teamId}): ${result.error}`, type: "error" });

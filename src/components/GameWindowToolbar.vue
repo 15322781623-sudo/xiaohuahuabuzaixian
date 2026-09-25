@@ -117,10 +117,10 @@ try {
   Object.assign(enhancementState, saved);
 } catch(e) {}
 ENHANCEMENTS.forEach(e => { if (enhancementState[e.key] === undefined) enhancementState[e.key] = DEFAULT_ENABLED.has(e.key); });
-// 旧配置迁移：断线重连(wsReconnect)已合并入自动重连，清理残留键并写回
-const hadLegacyReconnect = 'wsReconnect' in enhancementState;
+// 旧配置迁移：断线重连(wsReconnect)已合并入自动重连 / 升星助手改版等，清理残留键并写回
+const _enhStateBefore = JSON.stringify(enhancementState);
 migrateEnhancementConfig(enhancementState);
-if (hadLegacyReconnect) localStorage.setItem(ENHANCE_KEY, JSON.stringify(enhancementState));
+if (_enhStateBefore !== JSON.stringify(enhancementState)) localStorage.setItem(ENHANCE_KEY, JSON.stringify(enhancementState));
 
 const enabledCount = computed(() => ENHANCEMENTS.filter(e => enhancementState[e.key]).length);
 

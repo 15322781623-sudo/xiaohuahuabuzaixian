@@ -21,12 +21,15 @@
     //  ★ wx API Mock — 浏览器无wx对象, PLATFORM='wx'时PlatformWX.init()需要
     //    模拟微信小游戏环境, 防止 getSystemInfoSync/getDeviceInfo 等调用崩溃
     // ══════════════════════════════════════════
+    // ★ 宿主页面（game.html / APK WebView）可能已定义过一套 wx mock。
+    //   旧逻辑「已定义就整体 return」，导致 getSystemInfoSync/getDeviceInfo 等关键 API 缺失，
+    //   蟠桃(MD)活动的环境校验拿不到完整设备数据 → 服务端弹「客户端数据异常，请使用官方最新客户端」。
+    //   改为「缺什么补什么」：已有实现保持原样，只回填缺失项。
     (function setupWxMock() {
-        if (typeof wx !== 'undefined') return;
         var winW = window.innerWidth || 1920;
         var winH = window.innerHeight || 1080;
         var dpr = window.devicePixelRatio || 1;
-        window.wx = {
+        var mock = {
             getSystemInfoSync: function() {
                 return { screenWidth: winW, screenHeight: winH, windowWidth: winW, windowHeight: winH,
                     pixelRatio: dpr, platform: 'windows', system: 'Windows 10', version: '8.0.5',
@@ -61,9 +64,28 @@
             getOpenDataContext: function() { return null; },
             getSetting: function(opts) {
                 if (opts) { if (opts.success) opts.success({ authSetting: {} }); if (opts.complete) opts.complete({ authSetting: {} }); }
-            }
+            },
+            getWindowInfo: function() {
+                return { pixelRatio: dpr, screenWidth: winW, screenHeight: winH, windowWidth: winW, windowHeight: winH };
+            },
+            getAppBaseInfo: function() {
+                return { SDKVersion: '3.5.0', language: 'zh_CN', version: '8.0.5', platform: 'windows' };
+            },
+            getSystemSetting: function() { return { bluetoothEnabled: true, locationEnabled: true, wifiEnabled: true }; },
+            getLaunchOptionsSync: function() { return { scene: 1001, query: {}, shareTicket: '' }; },
+            getEnterOptionsSync: function() { return { scene: 1001, query: {}, shareTicket: '' }; },
+            getAccountInfoSync: function() {
+                return { miniProgram: { appId: 'wx0840558555a454ed', envVersion: 'release', version: (globalThis.GAME_VERSION || '').replace('-wx', '') } };
+            },
+            getNetworkTypeSync: function() { return { networkType: 'wifi' }; },
+            onError: function() {},
+            offError: function() {}
         };
-        console.log('[Patch ' + PATCH_VERSION + '] ✅ wx API Mock 安装 (PlatformWX兼容)');
+        var wxTarget = (typeof wx !== 'undefined' && wx) ? wx : (window.wx = {});
+        Object.keys(mock).forEach(function(k) {
+            if (typeof wxTarget[k] !== 'function') wxTarget[k] = mock[k];
+        });
+        console.log('[Patch ' + PATCH_VERSION + '] ✅ wx API Mock 安装 (PlatformWX兼容, 回填模式)');
     })();
 
     // ══════════════════════════════════════════

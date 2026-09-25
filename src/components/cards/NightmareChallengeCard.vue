@@ -1022,16 +1022,75 @@ const isCreating = ref(false);
 // ====== 队伍队员信息 ======
 const teamMembers = ref([]);
 
-// 枕头缓存（localStorage 持久化，用于 API 无数据时的回退显示）
+// 枕头缓存（localStorage 持久化，v2 格式 { [tokenId]: { cnt, ts } }）
+// 数据来源：各成员自己连接查 role_getroleinfo → role.items[5054].quantity（真实背包数量）
+const PILLOW_ITEM_ID = 5054;
 const pillowCache = ref({});
 try {
-  pillowCache.value = JSON.parse(localStorage.getItem('nightmare-pillow-cache') || '{}');
+  const raw = JSON.parse(localStorage.getItem('nightmare-pillow-cache') || '{}');
+  const migrated = {};
+  // 旧格式存的是服务器快照的纯数字，正是数量对不上的根源，直接丢弃
+  for (const [k, v] of Object.entries(raw)) {
+    if (v && typeof v === 'object' && typeof v.cnt === 'number') migrated[k] = v;
+  }
+  pillowCache.value = migrated;
+  localStorage.setItem('nightmare-pillow-cache', JSON.stringify(migrated));
 } catch { pillowCache.value = {}; }
 
+const readPillowEntry = (tokenId) => {
+  const entry = pillowCache.value[tokenId];
+  return entry && typeof entry.cnt === 'number' ? entry : null;
+};
+
+const writePillowCache = (entries) => {
+  const tokenIds = Object.keys(entries);
+  if (tokenIds.length === 0) return;
+  try {
+    const existing = JSON.parse(localStorage.getItem('nightmare-pillow-cache') || '{}');
+    const now = Date.now();
+    for (const tokenId of tokenIds) {
+      existing[tokenId] = { cnt: Number(entries[tokenId]), ts: now };
+    }
+    pillowCache.value = { ...existing };
+    localStorage.setItem('nightmare-pillow-cache', JSON.stringify(existing));
+  } catch { /* ignore */ }
+};
+
 const getPillowFromCache = (tokenId) => {
-  const raw = pillowCache.value[tokenId];
-  if (raw == null) return null;
-  return Number(raw);
+  const entry = readPillowEntry(tokenId);
+  return entry ? entry.cnt : null;
+};
+
+// 后台战斗实例会直接写 localStorage（组件卸载时 ref 不在），收到通知后重新读取保持 UI 一致
+const onPillowCacheExternalUpdate = () => {
+  try {
+    pillowCache.value = JSON.parse(localStorage.getItem('nightmare-pillow-cache') || '{}');
+  } catch { /* ignore */ }
+};
+
+// 查询账号自己的背包枕头数并写入缓存，需在已连接的 WebSocket 内调用
+const fetchBagPillow = async (tokenId, name) => {
+  try {
+    const resp = await tokenStore.sendMessageWithPromise(tokenId, "role_getroleinfo", {}, 10000);
+    const quantity = Number(resp?.role?.items?.[PILLOW_ITEM_ID]?.quantity ?? 0);
+    writePillowCache({ [tokenId]: quantity });
+    addLog(`[${name}] 背包枕头: ${quantity}`, quantity > 0 ? "info" : "warning");
+    return quantity;
+  } catch {
+    // 枕头数仅用于展示，失败不影响主流程
+    return null;
+  }
+};
+
+// 开房成功即每个参战成员消耗 1 个枕头：同步扣减本地背包缓存，避免显示虚高
+const decrementPillowCacheForTeam = () => {
+  const updates = {};
+  for (const member of teamMembersWithTokens.value) {
+    if (!member.matchedTokenId) continue;
+    const cur = getPillowFromCache(member.matchedTokenId);
+    if (cur != null) updates[member.matchedTokenId] = Math.max(0, cur - 1);
+  }
+  writePillowCache(updates);
 };
 
 // 规范化名称
@@ -1071,13 +1130,13 @@ const teamMembersWithTokens = computed(() => {
       });
     }
 
-    let pillowCnt;
-    if (member.extParam?.itemCnt != null) {
+    // 优先显示背包真实数量（成员自己连接查的 role.items[5054]），其次服务器快照（仅入队时刷新，可能过期）
+    let pillowCnt = null;
+    const bagCnt = matchedToken ? getPillowFromCache(matchedToken.id) : null;
+    if (bagCnt != null) {
+      pillowCnt = bagCnt;
+    } else if (member.extParam?.itemCnt != null) {
       pillowCnt = Number(member.extParam.itemCnt);
-    } else if (matchedToken && getPillowFromCache(matchedToken.id) != null) {
-      pillowCnt = getPillowFromCache(matchedToken.id);
-    } else {
-      pillowCnt = null;
     }
     const presetSlot = matchedToken ? (activePresetTeamSlots.value[matchedToken.id] || 0) : 0;
     return {
@@ -1279,7 +1338,8 @@ const disconnectTeammate = async (tid) => {
 onMounted(async () => {
   // 🆕 加载预设完成记录
   loadCompletedPresets();
-  
+  window.addEventListener('nightmare-pillow-cache-updated', onPillowCacheExternalUpdate);
+
   // 清理当前标签页的残留预设运行标记（防止页面刷新后残留标记阻止执行）
   cleanupStalePresetMarkers();
 
@@ -1501,6 +1561,7 @@ onMounted(async () => {
 
 // 组件卸载前持久化后台战斗实例（跨导航保留）
 onBeforeUnmount(() => {
+  window.removeEventListener('nightmare-pillow-cache-updated', onPillowCacheExternalUpdate);
   persistActiveBattles();
 });
 
@@ -1616,9 +1677,10 @@ const refreshTeamMembers = async () => {
   return true;
 };
 
-// 主动获取缺少枕头数据的成员的真实枕头数量
+// 获取缺少枕头数据的成员的真实枕头数量：背包只能查自己账号，
+// 所以逐个用成员自己的连接查 role_getroleinfo → role.items[5054].quantity
 const fetchMissingPillowCounts = async (fightRoleBase) => {
-  if (!captainTokenId.value || !Array.isArray(fightRoleBase)) return;
+  if (!Array.isArray(fightRoleBase)) return;
   const membersNeedingPillow = fightRoleBase.filter(
     (m) => m.extParam?.itemCnt == null && m.roleId
   );
@@ -1626,52 +1688,28 @@ const fetchMissingPillowCounts = async (fightRoleBase) => {
     // 所有成员都有枕头数据，无需额外获取
     return;
   }
-  addLog(`主动获取 ${membersNeedingPillow.length} 名成员的枕头数据...`, "info");
-  const newPillowData = {};
+  // 匹配本地 token（saveRoleIdsToTokens 已先执行，roleId 基本已回填）
+  const targets = [];
   for (const member of membersNeedingPillow) {
-    const memberRoleId = Number(member.roleId);
-    try {
-      const resp = await tokenStore.sendMessageWithPromise(
-        captainTokenId.value,
-        'nightmare_getroleinfo',
-        { roleId: memberRoleId },
-        5000
-      );
-      const nightMareData = resp?.nightMareData || resp?.nightmareData || resp;
-      // 尝试从多个可能的字段中提取枕头数量
-      const pillow = nightMareData?.pillowCnt
-        ?? nightMareData?.itemCnt
-        ?? nightMareData?.extParam?.itemCnt
-        ?? resp?.pillowCnt
-        ?? resp?.extParam?.itemCnt
-        ?? null;
-      if (pillow != null) {
-        // 查找该成员对应的本地 token
-        const tokenIdx = tokenStore.gameTokens.findIndex(
-          (t) => t.roleId && String(t.roleId) === String(memberRoleId)
-        );
-        if (tokenIdx !== -1) {
-          newPillowData[tokenStore.gameTokens[tokenIdx].id] = Number(pillow);
-          addLog(`${member.name || memberRoleId} 枕头: ${pillow}`, "success");
-        }
-      } else {
-        // 记录响应结构以便调试
-        console.debug('[枕头获取] nightmare_getroleinfo 响应:', member.name, memberRoleId, JSON.stringify(resp).slice(0, 500));
-      }
-    } catch (err) {
-      console.debug(`[枕头获取] ${member.name || memberRoleId} 获取失败:`, err.message);
+    const token = tokenStore.gameTokens.find(
+      (t) => t.roleId && String(t.roleId) === String(member.roleId)
+    );
+    if (token) {
+      targets.push({ tokenId: token.id, name: token.name || member.name });
     }
+  }
+  if (targets.length === 0) return;
+  addLog(`主动获取 ${targets.length} 名成员的背包枕头数据...`, "info");
+  const newPillowData = {};
+  for (const item of targets) {
+    await connectAndDo(item.tokenId, item.name, async (tokenId) => {
+      const quantity = await fetchBagPillow(tokenId, item.name);
+      if (quantity != null) newPillowData[tokenId] = quantity;
+    });
+    if (tokenStore.getWebSocketStatus(item.tokenId) === "connected") await disconnectTeammate(item.tokenId);
     await delay(300); // 避免过快请求
   }
-  // 合并到响应式 pillowCache ref 和 localStorage
-  if (Object.keys(newPillowData).length > 0) {
-    try {
-      const existing = JSON.parse(localStorage.getItem('nightmare-pillow-cache') || '{}');
-      Object.assign(existing, newPillowData);
-      pillowCache.value = { ...existing };
-      localStorage.setItem('nightmare-pillow-cache', JSON.stringify(existing));
-    } catch { /* ignore */ }
-  }
+  writePillowCache(newPillowData);
 };
 
 // ====== 核心操作 ======
@@ -1801,6 +1839,7 @@ const joinRoom = async () => {
         tokenId, "matchteam_join",
         { teamId: Number(teamId.value) }, 10000
       );
+      await fetchBagPillow(tokenId, name);
     });
 
     if (success) addLog(`[${name}] 加入房间成功！`, "success");
@@ -1885,6 +1924,7 @@ const joinAndReady = async (explicitMembers) => {
           tokenId, "matchteam_memberprepare",
           { teamId: Number(teamId.value) }, 10000
         );
+        await fetchBagPillow(tokenId, name);
       });
 
       if (success) {
@@ -2038,6 +2078,7 @@ const prepareSelected = async () => {
         tokenId, "matchteam_memberprepare",
         { teamId: Number(teamId.value) }, 10000
       );
+      await fetchBagPillow(tokenId, item.name);
     });
     if (success) addLog(`[${item.name}] 准备就绪！`, "success");
     if (tokenStore.getWebSocketStatus(item.tokenId) === "connected") await disconnectTeammate(item.tokenId);
@@ -2104,6 +2145,7 @@ const prepareAll = async () => {
         tokenId, "matchteam_memberprepare",
         { teamId: Number(teamId.value) }, 10000
       );
+      await fetchBagPillow(tokenId, item.name);
     });
     if (success) addLog(`[${item.name}] 准备就绪！`, "success");
     if (tokenStore.getWebSocketStatus(item.tokenId) === "connected") await disconnectTeammate(item.tokenId);
@@ -2391,6 +2433,8 @@ const openTeamAndGetRoomId = async (isRetry = false) => {
       10000
     );
     addLog("战斗开始成功！", "success");
+    // openteam 即每个参战成员消耗 1 个枕头，本地背包缓存同步 -1
+    decrementPillowCacheForTeam();
     pageState.value = "fighting";
 
     let roomId = openResp?.roomId || openResp?.roomid || openResp?.roomInfo?.roomId || null;

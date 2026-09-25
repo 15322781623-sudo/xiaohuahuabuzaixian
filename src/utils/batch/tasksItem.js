@@ -3,7 +3,21 @@ import { PEACH_TASKS } from "@/utils/PeachTaskIds";
 import ConsumeActivityManager from "@/utils/consumeActivityManager";
 import { SKIN_DICT } from "@/utils/skinMap";
 import { createPushMapRunner } from "@/utils/batch/pushMapRunner";
-import { getModuleDelayCompat } from "@/utils/batch/delayManager";
+import { getModuleDelayCompat, awaitBatchInterval } from "@/utils/batch/delayManager";
+
+/**
+ * 读取消耗活动卡片里手动设置的道具ID（localStorage），实现单账号界面配置自动同步到批量任务
+ * @param {string} key - localStorage 键名
+ * @param {number} fallback - 未设置/无效时的回退默认值
+ */
+const getLocalItemId = (key, fallback) => {
+  try {
+    const v = Number(localStorage.getItem(key));
+    return Number.isFinite(v) && v > 0 ? v : fallback;
+  } catch (_) {
+    return fallback;
+  }
+};
 
 /**
  * 开箱、钓鱼、招募类任务
@@ -301,6 +315,7 @@ export function createTasksItem(deps) {
         type: "info",
       });
       await Promise.all(batch.map(tokenId => processHeroUpgrade(tokenId)));
+      await awaitBatchInterval(batchSettings, addLog, { batchNum, totalBatches, shouldStop });
     }
 
     // 批量重试失败账号
@@ -317,6 +332,11 @@ export function createTasksItem(deps) {
         if (shouldStop.value) break;
         const batch = cur.slice(i, i + maxConcurrent);
         await Promise.all(batch.map(tokenId => processHeroUpgrade(tokenId)));
+        await awaitBatchInterval(batchSettings, addLog, {
+          batchNum: Math.floor(i / maxConcurrent) + 1,
+          totalBatches: Math.ceil(cur.length / maxConcurrent),
+          shouldStop,
+        });
       }
       cur.forEach(id => { if (tokenStatus.value[id] === "failed") failed.push(id); });
     }
@@ -772,6 +792,7 @@ export function createTasksItem(deps) {
         type: "info",
       });
       await Promise.all(batch.map(tokenId => processFishUpgrade(tokenId)));
+      await awaitBatchInterval(batchSettings, addLog, { batchNum, totalBatches, shouldStop });
     }
 
     // 批量重试失败账号
@@ -787,6 +808,11 @@ export function createTasksItem(deps) {
         if (shouldStop.value) break;
         const batch = cur.slice(i, i + maxConcurrent);
         await Promise.all(batch.map(tokenId => processFishUpgrade(tokenId)));
+        await awaitBatchInterval(batchSettings, addLog, {
+          batchNum: Math.floor(i / maxConcurrent) + 1,
+          totalBatches: Math.ceil(cur.length / maxConcurrent),
+          shouldStop,
+        });
       }
       cur.forEach(id => { if (tokenStatus.value[id] === "failed") failed.push(id); });
     }
@@ -3629,7 +3655,7 @@ export function createTasksItem(deps) {
           `招募令x${formatNum(rc.recruit?.[1001] || 0)}`,
           `鱼竿x${formatNum(rc.fishing?.[1011] || 0)}`,
           `火把x${formatNum(rc.torch?.[1008] || 0)}`,
-          `大枣x${formatNum(rc.consumeItems?.[5280] || 0)}`
+          `金道具x${formatNum(rc.consumeItems?.[5280] || 0)}`
         ].join(', ');
         addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 资源库存: ${chestSummary || '无宝箱'} | ${otherSummary}`, type: "info" });
 
@@ -4000,7 +4026,7 @@ export function createTasksItem(deps) {
   };
 
   /**
-   * 批量挥鼓助威消耗
+   * 批量消耗助威道具
    * autumn_useitem 命令，itemNum 最大3000
    * 助威一次后需等待10分钟冷却
    * @param {Object|boolean} cheerQtyRef - 数量 ref 对象，value=0时使用全部数量，>0时使用指定数量
@@ -4013,6 +4039,8 @@ export function createTasksItem(deps) {
       cheerQtyRef = null;
     }
     const inputQty = cheerQtyRef?.value || 0;
+    // 道具ID自动同步消耗活动卡片里手动设置的「消耗助威道具ID」（未设置时回退默认 5278）
+    const CHEER_ITEM_ID = getLocalItemId('consume_cheer_item_id', 5278);
     if (selectedTokens.value.length === 0) return;
 
     isRunning.value = true;
@@ -4030,13 +4058,13 @@ export function createTasksItem(deps) {
       currentRunningTokenId.value = tokenId;
 
       try {
-        addLog({ time: new Date().toLocaleTimeString(), message: `=== 开始挥鼓助威消耗: ${token.name} ===`, type: "info" });
+        addLog({ time: new Date().toLocaleTimeString(), message: `=== 开始消耗助威道具: ${token.name} ===`, type: "info" });
         await ensureConnection(tokenId);
 
-        // 1. 获取背包中助威道具(ID:5278)的剩余数量
+        // 1. 获取背包中助威道具(自动同步ID)的剩余数量
         const roleInfoRes = await tokenStore.sendMessageWithPromise(tokenId, 'role_getroleinfo', {}, 8000);
         const role = roleInfoRes?.role || roleInfoRes?.data?.role || {};
-        const cheerItemCount = role.items?.[5278]?.quantity || 0;
+        const cheerItemCount = Number(role.items?.[CHEER_ITEM_ID]?.quantity || 0);
 
         if (cheerItemCount <= 0) {
           addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 助威道具不足，跳过`, type: "warning" });
@@ -4052,13 +4080,13 @@ export function createTasksItem(deps) {
 
         try {
           const result = await tokenStore.sendMessageWithPromise(tokenId, 'autumn_useitem', { itemNum: useNum }, 10000);
-          addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 挥鼓助威消耗成功 (itemNum: ${useNum})`, type: "success" });
+          addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 消耗助威道具成功 (itemNum: ${useNum})`, type: "success" });
         } catch (e) {
           const errMsg = e.message || '';
           if (errMsg.includes('冷却') || errMsg.includes('cool') || errMsg.includes('wait')) {
             addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 助威冷却中，需等待10分钟后重试`, type: "warning" });
           } else {
-            addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 挥鼓助威消耗失败: ${errMsg}`, type: "warning" });
+            addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 消耗助威道具失败: ${errMsg}`, type: "warning" });
           }
         }
 
@@ -4068,13 +4096,13 @@ export function createTasksItem(deps) {
         } catch (e) {}
 
         tokenStatus.value[tokenId] = "completed";
-        addLog({ time: new Date().toLocaleTimeString(), message: `=== ${token.name} 挥鼓助威消耗完成 ===`, type: "success" });
+        addLog({ time: new Date().toLocaleTimeString(), message: `=== ${token.name} 消耗助威道具完成 ===`, type: "success" });
       } catch (e) {
         if (e.message === '用户停止') {
           tokenStatus.value[tokenId] = "stopped";
           return;
         }
-        addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 挥鼓助威消耗失败: ${e.message}`, type: "error" });
+        addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 消耗助威道具失败: ${e.message}`, type: "error" });
         tokenStatus.value[tokenId] = "failed";
       } finally {
         tokenStore.closeWebSocketConnection(tokenId);
@@ -4113,7 +4141,7 @@ export function createTasksItem(deps) {
     isRunning.value = false;
     currentRunningTokenId.value = null;
     if (!isScheduledTask) {
-      message.success("挥鼓助威消耗完毕（下次助威需等待10分钟冷却）");
+      message.success("消耗助威道具完毕（下次助威需等待10分钟冷却）");
     }
   };
 
@@ -4217,7 +4245,7 @@ export function createTasksItem(deps) {
 
   /**
    * 批量使用消耗活动道具
-   * item_openpack 命令，itemId: 5279，数量: 全部
+   * item_openpack 命令，itemId 自动同步消耗活动卡片设置（默认 5279），数量: 全部
    */
   const batchUseActivityItem = async (isScheduledTask = false) => {
     if (selectedTokens.value.length === 0) return;
@@ -4229,7 +4257,8 @@ export function createTasksItem(deps) {
       tokenStatus.value[id] = "waiting";
     });
 
-    const ACTIVITY_ITEM_ID = 5279;
+    // 道具ID自动同步消耗活动卡片里手动设置的「消耗道具ID」（未设置时回退默认 5279）
+    const ACTIVITY_ITEM_ID = getLocalItemId('consume_activity_item_id', 5279);
 
     const processToken = async (tokenId) => {
       if (shouldStop.value) return;
@@ -4735,6 +4764,7 @@ export function createTasksItem(deps) {
         type: "info",
       });
       await Promise.all(batch.map(tokenId => processToken(tokenId)));
+      await awaitBatchInterval(batchSettings, addLog, { batchNum, totalBatches, shouldStop });
     }
 
     // 批量重试失败账号
@@ -4751,6 +4781,11 @@ export function createTasksItem(deps) {
         if (shouldStop.value) break;
         const batch = cur.slice(i, i + maxConcurrent);
         await Promise.all(batch.map(tokenId => processToken(tokenId)));
+        await awaitBatchInterval(batchSettings, addLog, {
+          batchNum: Math.floor(i / maxConcurrent) + 1,
+          totalBatches: Math.ceil(cur.length / maxConcurrent),
+          shouldStop,
+        });
       }
       cur.forEach(id => { if (tokenStatus.value[id] === "failed") failed.push(id); });
     }

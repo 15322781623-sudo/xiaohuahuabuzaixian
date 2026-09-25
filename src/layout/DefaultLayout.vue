@@ -17,6 +17,7 @@
           <router-link
             active-class="active"
             class="nav-item"
+            title="首页"
             to="/admin/dashboard"
           >
             <n-icon>
@@ -27,6 +28,7 @@
           <router-link
             active-class="active"
             class="nav-item"
+            title="游戏功能"
             to="/admin/game-features"
           >
             <n-icon>
@@ -34,7 +36,7 @@
             </n-icon>
             <span>游戏功能</span>
           </router-link>
-          <router-link active-class="active" class="nav-item" to="/tokens">
+          <router-link active-class="active" class="nav-item" title="Token管理" to="/tokens">
             <n-icon>
               <PersonCircle></PersonCircle>
             </n-icon>
@@ -43,6 +45,7 @@
           <router-link
             active-class="active"
             class="nav-item"
+            title="批量日常"
             to="/admin/batch-daily-tasks"
           >
             <n-icon>
@@ -53,6 +56,7 @@
           <router-link
             active-class="active"
             class="nav-item"
+            title="游戏登录"
             to="/admin/game-login"
           >
             <n-icon>
@@ -63,6 +67,7 @@
           <router-link
             active-class="active"
             class="nav-item"
+            title="消息测试"
             to="/admin/message-test"
           >
             <n-icon>
@@ -73,6 +78,7 @@
           <router-link
             active-class="active"
             class="nav-item"
+            title="更新日志"
             to="/admin/changelog"
           >
             <n-icon>
@@ -80,25 +86,28 @@
             </n-icon>
             <span>更新日志</span>
           </router-link>
-          <router-link v-if="isNowInLegionWarTime()" active-class="active" class="nav-item" to="/admin/legion-war">
+          <router-link v-if="isNowInLegionWarTime()" active-class="active" class="nav-item" title="实时盐场" to="/admin/legion-war">
             <n-icon>
               <LockOpen></LockOpen>
             </n-icon>
             <span>实时盐场</span>
           </router-link>
-          <router-link
-            active-class="active"
-            class="nav-item"
-            to="/admin/profile"
-          >
-            <n-icon>
-              <Settings></Settings>
-            </n-icon>
-            <span>个人设置</span>
-          </router-link>
         </div>
 
         <div class="nav-user">
+          <!-- 个人设置入口（与云端/自动跳转一致的小图标按钮） -->
+          <n-button
+            quaternary
+            circle
+            size="small"
+            title="个人设置"
+            :type="isProfileActive ? 'primary' : 'default'"
+            @click="router.push('/admin/profile')"
+          >
+            <template #icon>
+              <n-icon><Settings /></n-icon>
+            </template>
+          </n-button>
           <!-- 云端同步入口 -->
           <n-button quaternary circle size="small" title="云端配置同步" @click="showCloudSync = true">
             <template #icon>
@@ -303,19 +312,23 @@ import {
   CloudOutline,
 } from "@vicons/ionicons5";
 
-import { useRouter } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import { useDialog, useMessage } from "naive-ui";
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import { isNowInLegionWarTime } from "@/utils/clubBattleUtils";
 import { useAutoRedirectSettings, DEFAULT_START_PAGES } from "@/composables/useAutoRedirect";
 
 const tokenStore = useTokenStore();
 const router = useRouter();
+const route = useRoute();
 const message = useMessage();
 const dialog = useDialog();
 
 const isMobileMenuOpen = ref(false);
 const showCloudSync = ref(false);
+
+// 个人设置页：小图标按钮的高亮态（等同原导航项的 active）
+const isProfileActive = computed(() => route.path.startsWith("/admin/profile"));
 
 // 自动跳转设置（各页面独立，默认仅首页开启，与 Token 管理页/个人设置页共用同一配置）
 const { pageStates: redirectPageStates, seconds: autoRedirectSeconds, startPage: defaultStartPage, togglePage: toggleRedirectPage, saveSeconds: saveRedirectSeconds, saveStartPage: saveDefaultStartPage } = useAutoRedirectSettings();
@@ -380,7 +393,7 @@ const handleUserAction = async (key) => {
 }
 
 .brand-text {
-  font-size: clamp(14px, 3.5vw, 20px);
+  font-size: 20px;
   font-weight: var(--font-weight-semibold);
   color: var(--text-primary);
   white-space: nowrap;
@@ -415,9 +428,8 @@ const handleUserAction = async (key) => {
 .nav-item {
   display: flex;
   align-items: center;
-  /* ★ 头部字号随窗口宽度自适应缩放，避免文字被挤换行 */
-  gap: clamp(2px, 0.4vw, var(--spacing-xs));
-  padding: var(--spacing-sm) clamp(6px, 1.1vw, var(--spacing-md));
+  gap: var(--spacing-xs);
+  padding: var(--spacing-sm) var(--spacing-md);
   border-radius: var(--border-radius-medium);
   color: var(--text-secondary);
   text-decoration: none;
@@ -437,14 +449,13 @@ const handleUserAction = async (key) => {
 }
 
 .nav-item span {
-  /* ★ 头部导航文字：宽屏14px → 窄屏12px 平滑过渡 */
-  font-size: clamp(12px, 1.4vw, 14px);
+  /* ★ 头部导航文字固定字号，不再随窗口宽度缩放（空间不足时导航区横向滚动） */
+  font-size: 14px;
   line-height: 1.2;
 }
 
 .nav-item .n-icon {
-  /* 图标随文字一起缩小 */
-  font-size: clamp(16px, 2vw, 20px);
+  font-size: 20px;
 }
 
 .nav-user {
@@ -471,6 +482,32 @@ const handleUserAction = async (key) => {
 .username {
   font-weight: var(--font-weight-medium);
   color: var(--text-primary);
+}
+
+/* 窗口变窄时的自适应：先收紧间距、缩小文字，再退化为纯图标（图标本身保持 20px 不缩放） */
+@media (max-width: 1366px) {
+  .nav-menu {
+    gap: var(--spacing-sm);
+  }
+
+  .nav-item {
+    gap: 4px;
+    padding: var(--spacing-sm) var(--spacing-sm);
+  }
+
+  .nav-item span {
+    font-size: 13px;
+  }
+}
+
+@media (max-width: 1120px) {
+  .nav-item span {
+    display: none;
+  }
+
+  .nav-item {
+    padding: var(--spacing-sm);
+  }
 }
 
 @media (max-width: 768px) {

@@ -8,6 +8,7 @@
  * @returns {string} 格式化的日期字符串 YYYY/MM/DD
  */
 import * as XLSX from "xlsx";
+import { downloadFile } from "@/utils/imageExport";
 
 export function getLastSaturday() {
   const today = new Date();
@@ -512,8 +513,12 @@ export function formatBattleRecordsForExport(roleDetailsList, queryDate) {
   // 生成文件名
   const fileName = `俱乐部战绩_${queryDate.replace(/\//g, "-")}.xlsx`;
 
-  // 触发下载
-  XLSX.writeFile(workbook, fileName);
+  // 触发下载：使用通用下载函数，APK 环境走 Capacitor Filesystem + Share 分享，Web/EXE 走普通下载
+  const wbout = XLSX.write(workbook, { bookType: "xlsx", type: "array" });
+  const blob = new Blob([wbout], {
+    type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  });
+  downloadFile(blob, fileName);
   return lines.join("\n");
 }
 /**

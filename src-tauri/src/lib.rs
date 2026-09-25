@@ -26,13 +26,103 @@ const GAME_WINDOW_UA: &str = concat!(
   "UnifiedPCWindowsWechat(0xf2541937) XWEB/19823",
 );
 
+/// 游戏窗口诊断日志（写入 app_data/game-window.log）
+///
+/// EXE 下游戏窗口白屏且 DevTools 无任何输出时，用这份日志定位：
+/// 页面导航是否发生、页内 console 输出、脚本错误等全部落盘。
+fn diag_log(app: &tauri::AppHandle, label: &str, message: &str) {
+  let secs = std::time::SystemTime::now()
+    .duration_since(std::time::UNIX_EPOCH)
+    .map(|d| d.as_secs())
+    .unwrap_or(0);
+  let line = format!("[{}s] [{}] {}\n", secs, label, message);
+  print!("{}", line);
+  if let Ok(dir) = app.path().app_data_dir() {
+    if std::fs::create_dir_all(&dir).is_ok() {
+      use std::io::Write as _;
+      if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("game-window.log"))
+      {
+        let _ = f.write_all(line.as_bytes());
+      }
+    }
+  }
+}
+
+/// 前端诊断上报（初始化脚本里最早注入，先于页面所有脚本执行）
+#[tauri::command]
+fn game_window_diag(app: tauri::AppHandle, label: String, message: String) {
+  diag_log(&app, &label, &message);
+}
+
+/// 游戏窗口注入的早期诊断脚本（initialization_script，先于页面 HTML 解析执行）
+///
+/// 捕获并落盘：console 全部输出、window error/unhandledrejection、
+/// DOMContentLoaded / load 时的关键状态（location.href、cc/boot 是否定义）。
+fn game_diag_script(label: &str) -> String {
+  format!(
+    r#"(function() {{
+  var L = '{label}';
+  var buf = [];
+  var send = function(msg) {{
+    try {{
+      var inv = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke;
+      if (inv) {{ inv('game_window_diag', {{ label: L, message: String(msg) }}); return; }}
+    }} catch (e) {{}}
+    buf.push(String(msg));
+  }};
+  var fmt = function(args) {{
+    try {{
+      return Array.prototype.map.call(args, function(a) {{
+        try {{ return typeof a === 'object' ? JSON.stringify(a) : String(a); }}
+        catch (e) {{ return String(a); }}
+      }}).join(' ');
+    }} catch (e) {{ return ''; }}
+  }};
+  ['log', 'info', 'warn', 'error'].forEach(function(k) {{
+    var orig = console[k];
+    console[k] = function() {{ send('[console.' + k + '] ' + fmt(arguments)); try {{ orig.apply(console, arguments); }} catch (e) {{}} }};
+  }});
+  window.addEventListener('error', function(e) {{
+    send('[PAGE_ERROR] ' + e.message + ' @ ' + (e.filename || '') + ':' + (e.lineno || 0) + ':' + (e.colno || 0));
+  }});
+  window.addEventListener('unhandledrejection', function(e) {{
+    send('[UNHANDLED_REJECTION] ' + ((e.reason && e.reason.message) || e.reason));
+  }});
+  document.addEventListener('DOMContentLoaded', function() {{
+    send('[DOM_READY] url=' + location.href + ' scripts=' + document.scripts.length);
+  }});
+  window.addEventListener('load', function() {{
+    send('[WINDOW_LOAD] url=' + location.href
+      + ' cc=' + (typeof cc)
+      + ' boot=' + (typeof window.boot)
+      + ' gameCanvas=' + !!document.getElementById('GameCanvas'));
+  }});
+  setInterval(function() {{
+    try {{
+      var inv = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke;
+      if (inv && buf.length) {{ while (buf.length) {{ inv('game_window_diag', {{ label: L, message: buf.shift() }}); }} }}
+    }} catch (e) {{}}
+  }}, 200);
+}})();"#,
+    label = label
+  )
+}
+
 /// 打开游戏窗口（Rust 侧创建）
 ///
 /// 为什么不让前端直接 new WebviewWindow()：
 /// 1. tauri.conf.json 的 userAgent 只作用于初始 main 窗口，新建窗口需显式指定；
 /// 2. 需要 UA 在页面第一条请求发出前生效，前端 eval 注入则为时已晚。
+///
+/// ★ 必须是 async command：Tauri 已知问题——Windows 上在同步 command 里
+///   WebviewWindowBuilder::build() 会死锁，窗口建出来后 WebView 永远不开始
+///   加载页面（白屏、无 page_load、页内脚本一行不执行）。async command 会在
+///   异步运行时上执行，避开主线程死锁。诊断日志见 diag_log / game-window.log。
 #[tauri::command]
-fn open_game_window(
+async fn open_game_window(
   app: tauri::AppHandle,
   label: String,
   url: String,
@@ -68,12 +158,31 @@ fn open_game_window(
     tauri::WebviewUrl::External(parsed)
   };
 
+  diag_log(
+    &app,
+    &label,
+    &format!(
+      "创建窗口: url={} app_origin={} win_url={:?}",
+      url, is_app_origin, win_url
+    ),
+  );
+
+  let diag_app = app.clone();
+  let diag_label = label.clone();
   let builder = WebviewWindowBuilder::new(&app, &label, win_url)
     .title(title)
     .inner_size(width, height)
     .resizable(true)
     .center()
-    .user_agent(GAME_WINDOW_UA);
+    .user_agent(GAME_WINDOW_UA)
+    .initialization_script(game_diag_script(&label))
+    .on_page_load(move |_wv, payload| {
+      diag_log(
+        &diag_app,
+        &diag_label,
+        &format!("page_load: {:?} {}", payload.event(), payload.url()),
+      );
+    });
 
   let win = builder
     .build()
@@ -86,6 +195,51 @@ fn open_game_window(
   }
 
   Ok(())
+}
+
+/// 游戏 manifest 代理（EXE 专用）
+///
+/// 三端里已有两条通路：网页版由 Vite dev proxy / Cloudflare Worker 提供同源
+/// `/api/manifest`，APK 由 NativeHttpBridge 在 WebViewClient 层拦截。
+/// EXE 里两者都没有 —— Tauri 会把 `/api/manifest` 当静态资源（404 / 回退 index.html），
+/// 直连 `https://xxz-xyzw.hortorgames.com/login/manifest` 又会被 CORS 拦下；
+/// 而 public/game/main.2a00e.js 的 window.boot() 在 manifest 失败时会直接抛错中止启动，
+/// 表现就是游戏窗口卡在 0% 的 splash（白屏）。
+/// 这里改由 Rust 侧发请求（服务端到服务端，无 CORS），前端 shim 见 public/game.html。
+#[tauri::command]
+async fn fetch_game_manifest(query: String) -> Result<String, String> {
+  let url = format!(
+    "https://xxz-xyzw.hortorgames.com/login/manifest?{}",
+    query
+  );
+
+  let client = tauri_plugin_http::reqwest::Client::builder()
+    .timeout(std::time::Duration::from_secs(10))
+    .build()
+    .map_err(|e| format!("创建 HTTP 客户端失败: {}", e))?;
+
+  // 服务器只认「空 JSON 对象 body + 可识别的客户端版本号」，body 为空会返回
+  // code:-1「指令解析错误」
+  let res = client
+    .post(&url)
+    .header("Accept", "application/json,text/plain,*/*")
+    .header("Content-Type", "application/json;charset=UTF-8")
+    .body("{}")
+    .send()
+    .await
+    .map_err(|e| format!("manifest 请求失败: {}", e))?;
+
+  let status = res.status();
+  let text = res
+    .text()
+    .await
+    .map_err(|e| format!("manifest 响应读取失败: {}", e))?;
+
+  if !status.is_success() {
+    return Err(format!("manifest HTTP {}", status));
+  }
+
+  Ok(text)
 }
 
 /// 阻止系统休眠
@@ -419,7 +573,9 @@ pub fn run() {
       get_yyb_autostart,
       set_devtools_enabled,
       get_devtools_enabled,
-      open_game_window
+      open_game_window,
+      fetch_game_manifest,
+      game_window_diag
     ])
     .build(tauri::generate_context!())
     .expect("error while building tauri application");

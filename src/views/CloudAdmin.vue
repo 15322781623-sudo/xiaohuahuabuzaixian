@@ -159,6 +159,7 @@ import { h, ref, computed, onMounted } from "vue";
 import { NButton, NTag, NSwitch, useDialog, useMessage } from "naive-ui";
 import { CloudOutline, SearchOutline, RefreshOutline } from "@vicons/ionicons5";
 import { CLOUD_API_BASE } from "@/utils/cloudSync";
+import { downloadFile } from "@/utils/imageExport";
 
 const message = useMessage();
 const dialog = useDialog();
@@ -385,13 +386,10 @@ const copyConfig = async () => {
   }
 };
 
-const downloadConfig = () => {
+// 使用通用下载函数：APK 环境走 Capacitor Filesystem + Share 分享，Web/EXE 走普通下载
+const downloadConfig = async () => {
   const blob = new Blob([JSON.stringify(viewingConfig.value, null, 2)], { type: "application/json" });
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = `cloud-config-${viewingUser.value}.json`;
-  a.click();
-  URL.revokeObjectURL(a.href);
+  await downloadFile(blob, `cloud-config-${viewingUser.value}.json`);
 };
 
 

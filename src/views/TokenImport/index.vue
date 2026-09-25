@@ -667,6 +667,7 @@ import {
   Add,
   Copy,
   Create,
+  DownloadOutline,
   EllipsisHorizontal,
   Home,
   List,
@@ -684,8 +685,10 @@ import { useRouter } from "vue-router";
 import { transformToken } from "@/utils/token";
 import useIndexedDB from "@/hooks/useIndexedDB";
 import { getBinBackupWithFallback, saveBinBackup } from "@/utils/binBackup";
+import { g_utils } from "@/utils/bonProtocol";
 import { useAutoRedirect, useAutoRedirectSettings, DEFAULT_START_PAGES } from "@/composables/useAutoRedirect";
 import CloudSyncModal from "@/components/Common/CloudSyncModal.vue";
+import { downloadFile } from "@/utils/imageExport";
 
 // 接收路由参数
 const props = defineProps({
@@ -895,6 +898,7 @@ const bulkOptions = [
   { label: "刷新所有Token", key: "refreshAll" },
   { label: "更新token信息", key: "updateInfo" },
   { label: "导出所有Token", key: "export" },
+  { label: "导出选中账号BIN", key: "exportSelectedBins" },
   { label: "导入Token文件", key: "import" },
   { label: "清理过期Token", key: "clean" },
   { label: "断开所有连接", key: "disconnect" },
@@ -1275,6 +1279,11 @@ const getTokenActions = (token) => {
       key: "copy",
       icon: () => h(NIcon, null, { default: () => h(Copy) }),
     },
+    {
+      label: "导出BIN",
+      key: "export-bin",
+      icon: () => h(NIcon, null, { default: () => h(DownloadOutline) }),
+    },
   ];
 
   // 根据Token类型添加刷新选项
@@ -1313,6 +1322,9 @@ const handleTokenAction = async (key, token) => {
     case "copy":
       copyToken(token);
       break;
+    case "export-bin":
+      exportTokenBin(token);
+      break;
     case "refresh":
       // 重新获取Token
       refreshToken(token);
@@ -1324,6 +1336,140 @@ const handleTokenAction = async (key, token) => {
     case "delete":
       deleteToken(token);
       break;
+  }
+};
+
+// 读取账号的 BIN 原始数据（localStorage 备份 → IndexedDB）
+const loadTokenBinData = async (token) => {
+  let binData = await getBinBackupWithFallback(token.id, token.name);
+  if (!binData) {
+    try {
+      binData = await getArrayBuffer(token.id);
+    } catch (e) {
+      console.warn("IndexedDB 读取 BIN 失败:", e);
+    }
+  }
+  return binData;
+};
+
+// 与 bin 导入流程保持一致：把原始字节按 bon 协议解析后再重新 encode，
+// 统一输出游戏原生的 lx 格式（"pl" 文件头 + lz4），保证游戏客户端能识别；
+// 解析失败则返回 null（说明数据损坏或不是 bin）
+const normalizeBinData = (binData) => {
+  try {
+    const binMsg = g_utils.parse(binData);
+    let data = binMsg.getData();
+    if (!data && binMsg._raw) {
+      data = { ...binMsg._raw };
+    }
+    if (!data) {
+      console.warn("[exportBin] bon 解析结果为空");
+      return null;
+    }
+    return g_utils.encode(data, "lx");
+  } catch (e) {
+    console.warn("[exportBin] BIN 数据 bon 解析失败:", e);
+    return null;
+  }
+};
+
+// 构造 BIN 导出文件名：{区服}_{角色名}.bin（如 6837服_奔波儿灞.bin），过滤非法字符
+const buildBinFileName = (token) => {
+  const sanitize = (s) => String(s || "").replace(/[\\/:*?"<>|]/g, "_").trim();
+  return `${sanitize(token.server) || "未知服"}_${sanitize(token.name) || token.id}.bin`;
+};
+
+// 导出单个账号的 BIN 文件
+const exportTokenBin = async (token) => {
+  try {
+    const rawBin = await loadTokenBinData(token);
+    if (!rawBin) {
+      message.warning("未找到该账号的 BIN 数据（可能不是 Bin 导入或备份已丢失）");
+      return;
+    }
+
+    const binData = normalizeBinData(rawBin);
+    if (!binData) {
+      message.error("该账号的 BIN 数据已损坏，无法导出（建议重新导入 Bin）");
+      return;
+    }
+
+    const fileName = buildBinFileName(token);
+    const blob = new Blob([new Uint8Array(binData)], {
+      type: "application/octet-stream",
+    });
+    const ok = await downloadFile(blob, fileName);
+    if (ok === false) {
+      message.error("导出失败");
+      return;
+    }
+
+    message.success(
+      window.Capacitor !== undefined
+        ? "BIN 文件已导出，请查看分享对话框保存"
+        : `已导出: ${fileName}`,
+    );
+  } catch (error) {
+    message.error(`导出 BIN 失败: ${error.message}`);
+  }
+};
+
+// 批量导出勾选账号的 BIN 文件（每个账号一个 {区服}_{角色名}.bin）
+const exportSelectedBins = async () => {
+  if (selectedTokenIds.value.size === 0) {
+    message.warning("请先勾选要导出 BIN 的账号");
+    return;
+  }
+
+  const ids = [...selectedTokenIds.value];
+  let exported = 0;
+  const skipped = [];
+
+  for (const id of ids) {
+    const token = tokenStore.gameTokens.find((t) => t.id === id);
+    if (!token) {
+      skipped.push(id);
+      continue;
+    }
+
+    try {
+      const rawBin = await loadTokenBinData(token);
+      if (!rawBin) {
+        skipped.push(token.name || token.id);
+        continue;
+      }
+
+      const binData = normalizeBinData(rawBin);
+      if (!binData) {
+        skipped.push(`${token.name || token.id}(BIN损坏)`);
+        continue;
+      }
+
+      const fileName = buildBinFileName(token);
+      const blob = new Blob([new Uint8Array(binData)], {
+        type: "application/octet-stream",
+      });
+      const ok = await downloadFile(blob, fileName);
+      if (ok !== false) {
+        exported++;
+      } else {
+        skipped.push(token.name || token.id);
+      }
+
+      // 稍作间隔，避免浏览器拦截连续下载
+      await new Promise((r) => setTimeout(r, 300));
+    } catch (error) {
+      console.error(`导出 ${token.name} 的 BIN 失败:`, error);
+      skipped.push(token.name || token.id);
+    }
+  }
+
+  if (exported > 0 && skipped.length === 0) {
+    message.success(`已导出 ${exported} 个 BIN 文件`);
+  } else if (exported > 0) {
+    message.warning(`已导出 ${exported} 个 BIN 文件，${skipped.length} 个账号未找到 BIN 数据已跳过`);
+  } else {
+    message.warning("未能导出任何 BIN 文件（账号可能不是 Bin 导入或备份已丢失）");
   }
 };
 
@@ -1533,6 +1679,9 @@ const handleBulkAction = (key) => {
     case "export":
       exportTokens();
       break;
+    case "exportSelectedBins":
+      exportSelectedBins();
+      break;
     case "import":
       importTokenFile();
       break;
@@ -1598,18 +1747,24 @@ const deleteSelectedTokens = () => {
   });
 };
 
-const exportTokens = () => {
+const exportTokens = async () => {
   try {
     const data = tokenStore.exportTokens();
     const dataStr = JSON.stringify(data, null, 2);
     const dataBlob = new Blob([dataStr], { type: "application/json" });
 
-    const link = document.createElement("a");
-    link.href = URL.createObjectURL(dataBlob);
-    link.download = `tokens_backup_${new Date().toISOString().split("T")[0]}.json`;
-    link.click();
+    // 使用通用下载函数：APK 环境走 Capacitor Filesystem + Share 分享，Web/EXE 走普通下载
+    const ok = await downloadFile(dataBlob, `tokens_backup_${new Date().toISOString().split("T")[0]}.json`);
+    if (ok === false) {
+      message.error("导出失败");
+      return;
+    }
 
-    message.success("Token数据已导出");
+    message.success(
+      window.Capacitor !== undefined
+        ? "Token数据已导出，请查看分享对话框保存"
+        : "Token数据已导出",
+    );
   } catch (error) {
     message.error("导出失败");
   }

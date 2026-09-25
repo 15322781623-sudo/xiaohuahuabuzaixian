@@ -384,7 +384,7 @@ export class DailyTaskRunner {
     
     return isBattleCommand
       ? (this.batchSettings.battleCommandTimeout || 15000)
-      : (this.batchSettings.defaultCommandTimeout || 5000);
+      : (this.batchSettings.defaultCommandTimeout || 8000);
   }
 
   // ==================== 连接管理 ====================

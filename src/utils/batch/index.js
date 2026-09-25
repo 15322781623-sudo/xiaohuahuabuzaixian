@@ -25,3 +25,4 @@ export { createTasksLegacy } from "./tasksLegacy.js";
 export { createTasksSaltField } from "./tasksSaltField.js";
 export { createTasksStore } from "./tasksStore.js";
 export { createTasksTower } from "./tasksTower.js";
+export { createTasksXuanwu } from "./tasksXuanwu.js";

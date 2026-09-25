@@ -59,7 +59,9 @@ export const ENHANCEMENTS = [
   { key: 'saltFieldZoom', name: '盐场视距', desc: '盐场无限视距缩放', file: 'enhance-scripts/salt_field_zoom.js', group: '辅助' },
   { key: 'gameEnhancePanel', name: '增强面板', desc: '游戏内增强浮动面板', file: 'enhance-scripts/game_enhance_panel.js', group: '辅助' },
   { key: 'achievementReward', name: '成就奖励', desc: '自动领取成就奖励', file: 'enhance-scripts/achievement_reward.js', group: '辅助' },
-  { key: 'fishHeroStar', name: '升星助手', desc: '武将升星+图鉴升级+鱼灵升星', file: 'enhance-scripts/fish_hero_star.js', group: '升级' },
+  // ★ 旧版 fish_hero_star.js 已删除（见 changelog v2.51.x「升星助手整体升级」），
+  //   改指向游戏同款新版 star_upgrade.js；旧配置键 fishHeroStar 在 migrateEnhancementConfig 中迁移
+  { key: 'starUpgrade', name: '升星助手', desc: '武将/图鉴/鱼灵自动升星（新版）', file: 'enhance-scripts/star_upgrade.js', group: '升级' },
   { key: 'petMerge', name: '宠物合成', desc: '游戏内宠物合成增强', file: 'enhance-scripts/pet_merge.js', group: '升级' },
   { key: 'itemUse', name: '道具使用', desc: '批量使用道具/宝箱', file: 'enhance-scripts/item_use.js', group: '辅助' },
   { key: 'opponentWash', name: '对手洗练', desc: '自动查询对手洗练+历史记录', file: 'enhance-scripts/opponent_wash.js', group: '洗炼' },
@@ -96,6 +98,11 @@ export function migrateEnhancementConfig(state) {
     }
     delete state.wsReconnect;
   }
+  // 旧配置迁移：升星助手 fishHeroStar（旧脚本已删除）→ starUpgrade（新版 star_upgrade.js）
+  if ('fishHeroStar' in state) {
+    if (state.starUpgrade === undefined) state.starUpgrade = state.fishHeroStar === true;
+    delete state.fishHeroStar;
+  }
   return state;
 }
 
@@ -105,6 +112,11 @@ export async function loadScriptFile(filePath) {
     const resp = await fetch('/' + filePath);
     if (!resp.ok) throw new Error('HTTP ' + resp.status);
     const code = await resp.text();
+    // ★ 404/路由回退时服务端会返回 index.html（200），拿去 new Function 就是
+    //   「Unexpected token '<'」，这里直接判定为加载失败，避免脏代码被缓存与注入
+    if (!code || /^\s*</.test(code)) {
+      throw new Error('返回内容不是脚本（HTML?）');
+    }
     _scriptFileCache.set(filePath, code);
     return code;
   } catch(e) {
@@ -169,7 +181,10 @@ export async function ensureEnhanceCodesCached() {
         const hasLegacy = parsed.some(c => c && c.name === '断线重连');
         // 本地资源开关与缓存中的「本地资源」条目需一致，否则重建
         const hasLocalRes = parsed.some(c => c && c.name === '本地资源');
-        if (!hasLegacy && hasLocalRes === isLocalResEnabled()) return; // 已有缓存且无过期条目
+        // 旧缓存里可能残留把 HTML 报错页当脚本存进去的脏条目（执行时报 Unexpected token '<'）
+        const hasDirty = parsed.some(c => c && typeof c.code === 'string' && /^\s*</.test(c.code));
+        const hasOldStar = parsed.some(c => c && c.name === '升星助手' && /fish_hero_star/.test(c.code || ''));
+        if (!hasLegacy && !hasDirty && !hasOldStar && hasLocalRes === isLocalResEnabled()) return; // 已有缓存且无过期条目
       }
     }
   } catch(e) {}

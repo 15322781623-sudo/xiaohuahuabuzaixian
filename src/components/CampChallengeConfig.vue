@@ -36,25 +36,26 @@ const formationOptions = [
   { label: '不切换（使用当前阵容）', value: 'current' },
 ];
 const behaviorOptions = [
-  { label: '无失败余地时转空投', value: 'airdrop' },
-  { label: '无失败余地时暂停', value: 'pause' },
-  { label: '挑战次数直接用完', value: 'useAll' },
+  { label: '打不动就收手，收尾空投补足', value: 'airdrop' },
+  { label: '打不动就停手（不空投）', value: 'pause' },
+  { label: '挑战次数全部打真人', value: 'useAll' },
 ];
 // 行为管理说明：随「策略 + 畏首畏尾 + 当前行为」联动展示
 const behaviorHint = computed(() => {
   const { strategy, behavior, cowardEnabled } = form.value;
-  if (strategy === 'rewardFirst') return '挑战奖励优先固定：最后剩余次数空投补足';
-  if (strategy === 'airdropOnly') return '仅空投（挑战虚拟对手）不涉及真人挑战，本项不生效';
+  // 空投不占用挑战次数（10/15次），仅成功后计入成功击败次数，每日上限 3 次
+  if (strategy === 'rewardFirst') return '挑战奖励优先：真人守军打完/打不动后，收尾用最多 3 次空投补足击败数（空投不占挑战次数）';
+  if (strategy === 'airdropOnly') return '仅空投（挑战虚拟对手）：每日最多 3 次，不占用真人挑战次数，本项不生效';
   const cowardOn = cowardEnabled !== false;
   if (behavior === 'airdrop') {
     return cowardOn
-      ? '营内真人守军全过强时不再提前空投，按「挑战奖励优先」式保底：轮流硬打→挑最弱≤3次→最后空投补足；常规「无失败余地」判断仍生效'
-      : '出现无失败余地（剩余次数+已击败数≤上限）或营内无可挑战真人时，转空投补击败数后领奖';
+      ? '空投不占挑战次数：畏首畏尾范围内无合适真人时，按「挑战奖励优先」式保底（轮流硬打→挑最弱），仍打不过则收手，收尾用最多 3 次空投补足击败数'
+      : '营内无可挑战真人、或最弱守军连败到上限仍打不过时收手，收尾用最多 3 次空投补足击败数后领奖';
   }
   if (behavior === 'pause') {
-    return '出现无失败余地或营内无可挑战真人时暂停，不消耗剩余次数，直接领奖收场';
+    return '出现无失败余地或营内无可挑战真人时停手，不使用空投，直接领奖收场';
   }
-  return '不设失败保护：剩余挑战次数全部用于真人挑战，不打空投（可能亏损败）';
+  return '不设失败保护：挑战次数全部用于真人守军（打完 10/15 次），结束后若击败未达标仍用最多 3 次空投补足';
 });
 // 「清空区域优先」时可指定优先清空的区域（上/中/下），否则按剩余最少自动
 const regionFirstOptions = [

@@ -12,6 +12,14 @@ import useIndexedDB from "@/hooks/useIndexedDB";
 import { generateRandomSeed } from "@/utils/randomSeed";
 import { transformToken } from "@/utils/token";
 import { saveBinBackup, getBinBackup, getBinBackupWithFallback, verifyAllBinBackups } from "@/utils/binBackup";
+import {
+  wrapWithProxyTunnel,
+  releaseProxyFor,
+  reportProxyFailure,
+  fetchTunnelError,
+  markProxySuccess,
+  switchRouteFor400340,
+} from "@/utils/proxyPool.js";
 import { emitPlus } from "./events/index.js";
 import router from "@/router";
 
@@ -93,6 +101,10 @@ export const useTokenStore = defineStore("tokens", () => {
   const wsConnections = ref<WebCtx>({}); // WebSocket 连接状态
   const connectionLocks = ref<LockCtx>({}); // 连接操作锁，防止竞态条件
   const intentionallyDisconnected = new Set<string>(); // 主动断开的连接，禁止自动重连
+  /** 代理建连失败后的换代理重试次数（tokenId → 已重试次数），连接成功即清零 */
+  const proxySwitchCount = new Map<string, number>();
+  /** 单个账号最多换几次代理（用尽后回退直连 / 走原失败逻辑） */
+  const MAX_PROXY_SWITCH = 2;
   
   // ✅ 新增：竞技场运行状态标记（用于并发控制）
   const arenaRunningMark = ref<Record<string, boolean>>({});
@@ -1470,7 +1482,23 @@ export const useTokenStore = defineStore("tokens", () => {
       // 6. 构建WebSocket URL
       const baseWsUrl = `wss://xxz-xyzw.hortorgames.com/agent?p=${encodeURIComponent(actualToken)}&e=x&lang=chinese`;
 
-      const wsUrl = customWsUrl || baseWsUrl;
+      let wsUrl: string = customWsUrl || baseWsUrl;
+
+      // 6.5 代理池：启用且本地隧道服务可用时，经「本地隧道 + 分配的代理」建连。
+      //     批量任务 / 定时任务 / 手动连接均走此入口，统一生效。
+      //     未启用、隧道不可用、无可用代理时自动回退直连。
+      // 本次建连实际使用的代理（用于握手失败时定位坏代理）
+      let usedProxyUrl: string | null = null;
+      try {
+        const wrapped = await wrapWithProxyTunnel(tokenId, wsUrl);
+        if (wrapped) {
+          wsLogger.info(`[代理池] ${tokenId} 经代理连接: ${wrapped.proxyUrl}`);
+          wsUrl = wrapped.tunnelUrl;
+          usedProxyUrl = wrapped.proxyUrl;
+        }
+      } catch (e: any) {
+        wsLogger.warn(`[代理池] 包装失败，回退直连: ${e?.message || e}`);
+      }
 
       wsLogger.debug(
         `Token: ${actualToken.substring(0, 10)}...${actualToken.slice(-4)}`,
@@ -1504,6 +1532,11 @@ export const useTokenStore = defineStore("tokens", () => {
       // 9. 设置事件监听（增强版）
       wsClient.onConnect = () => {
         wsLogger.wsConnect(tokenId);
+        // 建连成功：清零换代理重试计数与该代理的失败累计
+        proxySwitchCount.delete(tokenId);
+        try {
+          markProxySuccess(tokenId);
+        } catch (_e) { /* 代理池未启用时忽略 */ }
         if (wsConnections.value[tokenId]) {
           wsConnections.value[tokenId].status = "connected";
           wsConnections.value[tokenId].connectedAt = new Date().toISOString();
@@ -1563,8 +1596,35 @@ export const useTokenStore = defineStore("tokens", () => {
             && !refreshingTokenIds.value.has(tokenId)
             && refreshCount < MAX_DISCONNECT_REFRESH;
 
+          // 情况A-0: 经代理建连握手失败（隧道 502：代理不可达 / 上游拒绝该出口 IP）
+          //          → 淘汰坏代理并换下一个代理重试；重试次数用尽后回退原逻辑（直连 / 刷新 Token）
+          let proxyRetried = false;
+          const switched = proxySwitchCount.get(tokenId) || 0;
+          if (usedProxyUrl && event.code === 1006 && !conn.connectedAt && switched < MAX_PROXY_SWITCH) {
+            proxySwitchCount.set(tokenId, switched + 1);
+            const failedProxy = usedProxyUrl;
+            usedProxyUrl = null;
+            // 先查一次隧道侧失败原因（本地回环，超时上限 700ms，正常 <10ms）：
+            // 上游 5xx（如游戏服偶发 HTTP 500）属服务器侧错误，不计入代理失败，
+            // 避免一次服务器抖动把整池代理逐个判死；其余原因按原口径累计/判死
+            const reason = await fetchTunnelError(tokenId);
+            const r = reportProxyFailure(tokenId, reason);
+            wsLogger.warn(
+              `[代理池] 经代理 ${failedProxy} 建连失败${reason ? `（${reason}）` : ""}` +
+                `${r?.disabled ? "，已标记该代理不可用" : `，累计失败 ${r?.fails || 1} 次`}` +
+                `，换代理重试 (${switched + 1}/${MAX_PROXY_SWITCH}) [${tokenId}]`,
+            );
+            proxyRetried = true;
+            releaseConnectionLock(tokenId, "connect");
+            createWebSocketConnection(tokenId, base64Token, customWsUrl, onConnect).catch(
+              () => { /* 重试失败由下一次断开逻辑处理 */ },
+            );
+          }
+
           // 情况A: _sys/fatal 导致的断开（服务端拒绝连接，如Token无效）
-          if (client?.fatalError && canRefresh) {
+          if (proxyRetried) {
+            // 已触发换代理重试，本次不再刷新 Token（账号本身可能正常，是代理的问题）
+          } else if (client?.fatalError && canRefresh) {
             disconnectRefreshCount.value[tokenId] = refreshCount + 1;
             wsLogger.warn(`[WS] 服务端拒绝连接(_sys/fatal): ${client.fatalReason || '未知原因'}，触发Token刷新 (${refreshCount + 1}/${MAX_DISCONNECT_REFRESH}) [${tokenId}]`);
             await attemptTokenRefresh(tokenId, true);
@@ -1667,6 +1727,10 @@ export const useTokenStore = defineStore("tokens", () => {
         });
 
         delete wsConnections.value[tokenId];
+        // 归还代理池配额（若该连接分配过代理）
+        try {
+          releaseProxyFor(tokenId);
+        } catch (_e) { /* 代理池未启用时忽略 */ }
         updateCrossTabConnectionState(tokenId, "disconnected");
         wsLogger.info(`连接已优雅关闭: ${tokenId}`);
       }
@@ -1747,6 +1811,23 @@ export const useTokenStore = defineStore("tokens", () => {
   };
 
   // Promise版发送消息
+  // ✅ 各账号最近一次「命令级请求超时」记录（Map<tokenId, {cmd, message, at}>）。
+  //    批量任务模块普遍在回调内部 catch 吞掉异常（只置 tokenStatus=failed 不向外抛），
+  //    页面级补跑队列（runStreaming）因此拿不到失败原因；这里按 tokenId 暂存
+  //    最近一次请求超时，供补跑逻辑判定「该账号是否因超时失败、值得进轮跑队列」。
+  //    任何一次命令成功都会清除对应记录（见 sendMessageWithPromise 成功分支）。
+  const lastTimeoutErrors = new Map<string, { cmd: string; message: string; at: number }>();
+  /** 取某账号最近一次请求超时记录；超过 30 分钟视为陈旧数据返回 null（顺带清理） */
+  const getLastTimeoutError = (tokenId: string) => {
+    const rec = lastTimeoutErrors.get(tokenId);
+    if (!rec) return null;
+    if (Date.now() - rec.at > 30 * 60 * 1000) {
+      lastTimeoutErrors.delete(tokenId);
+      return null;
+    }
+    return rec;
+  };
+
   const sendMessageWithPromise = async (
     tokenId: string,
     cmd: string,
@@ -1772,6 +1853,23 @@ export const useTokenStore = defineStore("tokens", () => {
       "fight_startlegionboss",
       "fight_startdungeon",
     ];
+    // ★ 蟠桃战场（Payload bf）战斗类命令：官方客户端登录后即上报 randomSeed，
+    //   未同步种子就进战场/布阵/行军，服务端算出的战斗数据与客户端预期不一致，
+    //   会被判「客户端数据异常」。这里只补种子同步，不注入 battleVersion
+    //   （抓包显示 payload_* 命令本身不带 battleVersion 字段）。
+    const seedOnlyCommands = [
+      "payload_enterbf",
+      "payload_setbattleteam",
+      "payload_startmarch",
+    ];
+    if (seedOnlyCommands.includes(cmd) && !connection.randomSeedSynced) {
+      try {
+        await client.sendWithPromise("role_getroleinfo", {}, 8000);
+        wsLogger.info(`🍑 [蟠桃战场] 已按需同步随机种子 [${tokenId}]`);
+      } catch (e: any) {
+        wsLogger.warn(`🍑 [蟠桃战场] 随机种子同步失败 [${tokenId}]: ${e.message}`);
+      }
+    }
     if (battleCommands.includes(cmd)) {
       // ✅ 按需初始化1：随机种子未同步时，先拉取角色信息触发 syncRandomSeedFromStatistics
       if (!connection.randomSeedSynced) {
@@ -1809,8 +1907,32 @@ export const useTokenStore = defineStore("tokens", () => {
         wsLogger.info(`🗼 [咸将塔] 收到爬塔响应 [${tokenId}]:`, result);
       }
 
+      // ✅ 命令成功：清除该账号的「最近一次请求超时」记录（供批量补跑队列判定用）
+      lastTimeoutErrors.delete(tokenId);
       return result;
     } catch (error) {
+      // ✅ 命令级请求超时：记录下来。批量任务模块大多在内部 catch 吞掉异常（只置 failed 不抛出），
+      //    runStreaming 拿不到错误信息；这里按 tokenId 暂存最近一次超时，
+      //    BatchDailyTasks 的补跑逻辑据此把「请求超时」账号也登记进轮跑队列。
+      const errMsg = String((error as any)?.message || "");
+      if (/请求超时|timeout/i.test(errMsg)) {
+        lastTimeoutErrors.set(tokenId, { cmd, message: errMsg, at: Date.now() });
+      }
+      // ✅ 400340（服务器限流/内部错误）→ 切换链路：直连→代理 / 代理→换 IP，
+      //    下次建连生效（任务重试均先关旧连接再重连，届时自动套用新链路）。
+      //    直连优先模式下仅被标记的账号走代理；全部走代理模式下换一个出口 IP 重试。
+      if (/400340/.test(String((error as any)?.message || ""))) {
+        try {
+          const r = switchRouteFor400340(tokenId);
+          if (r) {
+            wsLogger.warn(
+              r.mode === "to-proxy"
+                ? `🔀 [400340] 服务器限流，账号切换为经代理执行（下次建连生效） [${tokenId}]`
+                : `🔀 [400340] 服务器限流，更换代理出口 IP（避开 ${r.proxy}，下次建连生效） [${tokenId}]`,
+            );
+          }
+        } catch (_e) { /* 代理池未启用/无可用代理时忽略 */ }
+      }
       // 特殊日志：fight_starttower 错误
       if (cmd === "fight_starttower") {
         wsLogger.error(`🗼 [咸将塔] 爬塔请求失败 [${tokenId}]:`, error.message);
@@ -2618,6 +2740,7 @@ export const useTokenStore = defineStore("tokens", () => {
     getWebSocketClient,
     sendMessage,
     sendMessageWithPromise,
+    getLastTimeoutError, // ✅ 最近一次命令级请求超时（批量补跑队列登记用）
     setMessageListener,
     setShowMsg,
     sendHeartbeat,

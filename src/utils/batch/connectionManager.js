@@ -5,7 +5,7 @@
 import { WebSocketPool } from "@/utils/WebSocketPool";
 
 // 全局连接池实例（供 connectionManager 使用）
-const globalPool = new WebSocketPool({ poolSize: 20, connectionInterval: 300 });
+const globalPool = new WebSocketPool({ poolSize: 24, connectionInterval: 50 });
 
 // 兼容性导出
 export const connectionQueue = {

@@ -36,6 +36,58 @@ export function createTasksBottle(deps) {
   };
 
   /**
+   * 罐子专用：发送命令并对「请求超时」类瞬时错误自动重试。
+   * 业务错误（如已重置过 / 状态不对）原样抛出；只对网络超时（WS 包未回 / 服务器慢）
+   * 做最多 N 次退避重试，避免大批量账号因偶发抖动被整体判失败。
+   * @param {string} tokenId
+   * @param {string} command  命令名（如 bottlehelper_stop / start / claim）
+   * @param {object} params   命令参数
+   * @param {number} timeoutMs 单次超时
+   * @param {number} maxRetries 重试次数（不含首次），默认 2
+   * @param {string} [tokenName] 仅用于日志展示
+   */
+  const callBottleWithRetry = async (
+    tokenId,
+    command,
+    params,
+    timeoutMs,
+    maxRetries = 2,
+    tokenName = "",
+  ) => {
+    const RETRYABLE = /超时|超時|timeout|10000ms|3000ms|not received|未收到|无响应/i;
+    let lastErr = null;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      if (shouldStop.value) throw new Error('任务已停止');
+      try {
+        return await tokenStore.sendMessageWithPromise(
+          tokenId,
+          command,
+          params,
+          timeoutMs,
+        );
+      } catch (err) {
+        lastErr = err;
+        const msg = err?.message || '';
+        const isLast = attempt === maxRetries;
+        // 仅对「请求超时」类瞬时错误重试；业务错误立刻终止（重试也是同样的业务结果）
+        if (!RETRYABLE.test(msg) || isLast) throw err;
+        const delayMs = 1500 + attempt * 700; // 1.5s → 2.2s → 2.9s
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `⏳ ${command} 请求超时${tokenName ? `(${tokenName})` : ""}，${(delayMs / 1000).toFixed(1)}s 后重试 (${attempt + 1}/${maxRetries})`,
+          type: 'warning',
+        });
+        // 分段睡眠以便及时响应 shouldStop
+        const step = 200;
+        for (let waited = 0; waited < delayMs && !shouldStop.value; waited += step) {
+          await new Promise((r) => setTimeout(r, step));
+        }
+      }
+    }
+    throw lastErr;
+  };
+
+  /**
    * 重置罐子
    */
   const resetBottles = async () => {
@@ -72,11 +124,14 @@ export function createTasksBottle(deps) {
           message: `${token.name} 停止计时...`,
           type: "info",
         });
-        await tokenStore.sendMessageWithPromise(
+        // ✅ 超时自动重试：免费代理或偶发抖动导致 WS 包未回时，不再整账号判失败
+        await callBottleWithRetry(
           tokenId,
           "bottlehelper_stop",
           {},
           10000,
+          2,
+          token.name,
         );
 
         await new Promise((r) => setTimeout(r, _getModuleDelay('bottle')));
@@ -86,11 +141,13 @@ export function createTasksBottle(deps) {
           message: `${token.name} 开始计时...`,
           type: "info",
         });
-        await tokenStore.sendMessageWithPromise(
+        await callBottleWithRetry(
           tokenId,
           "bottlehelper_start",
           {},
           10000,
+          2,
+          token.name,
         );
 
         tokenStatus.value[tokenId] = "completed";
@@ -150,11 +207,14 @@ export function createTasksBottle(deps) {
         await ensureConnection(tokenId);
         if (shouldStop.value)
           return;
-        await tokenStore.sendMessageWithPromise(
+        // ✅ claim 接口 3000ms 较短，免费代理场景更容易超时，同样加重试
+        await callBottleWithRetry(
           tokenId,
           "bottlehelper_claim",
           {},
           3000,
+          2,
+          token.name,
         );
         await new Promise((r) => setTimeout(r, _getModuleDelay('bottle')));
         tokenStatus.value[tokenId] = "completed";

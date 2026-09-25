@@ -121,7 +121,7 @@
               <span v-if="goldTierTarget > 0" class="stock-item" style="color: #1890ff;">差<b>{{ formatNum(goldTierGap) }}</b></span>
             </div>
             <div class="col-ctrl">
-              <n-select v-model:value="goldTierTarget" :options="[{label:'选择档位',value:0}, ...goldTierOptions]" size="tiny" style="width: 130px" />
+              <n-select v-model:value="goldTierTarget" :options="[{label:'选择档位',value:0}, ...goldTierOptions]" size="tiny" style="width: 120px" />
               <n-input-number v-model:value="goldBuyQty" :min="1" :max="99999" :step="1" size="tiny" style="width: 55px" :show-button="false" />
               <span class="gold-cost" :class="{ 'over-budget': goldBuyCost > goldBrickCount }">
                 {{ formatNum(goldBuyCost) }}💎
@@ -129,22 +129,43 @@
               <n-button size="tiny" type="primary" :disabled="isRunning || goldBuyQty <= 0" :loading="runningType==='goldBuyRod'" @click="executeGoldBuy('store_rod')">鱼竿</n-button>
             </div>
           </div>
-          <!-- 黄金大枣 -->
+          <!-- 活动金道具 -->
           <div class="ca-table-row">
-            <span class="col-type">🟡 黄金大枣</span>
+            <span class="col-type">🟡 活动金道具</span>
             <div class="col-stock">
-              <span class="stock-item">大枣<b>{{ formatNum(resourceCounts.consumeItems?.[5280] || 0) }}</b></span>
+              <span class="stock-item">金道具<b>{{ formatNum(resourceCounts.consumeItems?.[goldItemId] || 0) }}</b></span>
+              <n-input-number v-model:value="goldItemId" :min="1" :max="999999" size="tiny" style="width: 80px" :show-button="false" placeholder="道具ID" />
+              <n-select
+                v-model:value="goldItemId"
+                :options="consumeItemIdOptions"
+                size="tiny"
+                style="width: 96px"
+                placeholder="记录"
+                :disabled="consumeItemIdHistory.length === 0"
+              />
             </div>
             <div class="col-ctrl">
+              <n-button size="tiny" secondary :disabled="isRunning" @click="saveCurrentItemIdToHistory(goldItemId)" title="把当前道具ID保存到记录">存</n-button>
             </div>
           </div>
           <!-- 使用消耗道具 -->
           <div class="ca-table-row">
             <span class="col-type">🎁 消耗道具</span>
             <div class="col-stock">
-              <span class="stock-item">道具<b>{{ formatNum(resourceCounts.consumeItems?.[5279] || 0) }}</b></span>
+              <span class="stock-item">道具<b>{{ formatNum(resourceCounts.consumeItems?.[consumeItemId] || 0) }}</b></span>
+              <n-input-number v-model:value="consumeItemId" :min="1" :max="999999" size="tiny" style="width: 80px" :show-button="false" placeholder="道具ID" />
+              <n-input-number v-model:value="consumeItemQty" :min="0" :max="99999" size="tiny" style="width: 68px" :show-button="false" placeholder="0=全部" />
+              <n-select
+                v-model:value="consumeItemId"
+                :options="consumeItemIdOptions"
+                size="tiny"
+                style="width: 96px"
+                placeholder="记录"
+                :disabled="consumeItemIdHistory.length === 0"
+              />
             </div>
             <div class="col-ctrl">
+              <n-button size="tiny" secondary :disabled="isRunning" @click="saveCurrentItemIdToHistory" title="把当前道具ID保存到记录">存</n-button>
               <n-button size="tiny" type="primary" :disabled="isRunning" :loading="runningType==='useActivityItem'" @click="executeUseActivityItem">使用</n-button>
             </div>
           </div>
@@ -158,14 +179,24 @@
               <n-button size="tiny" type="warning" :disabled="isRunning" :loading="runningType==='claimTaskRewards'" @click="executeClaimTaskRewards">档位奖励</n-button>
             </div>
           </div>
-          <!-- 挥鼓助威 -->
+          <!-- 消耗助威道具 -->
           <div class="ca-table-row">
-            <span class="col-type">🥁 挥鼓助威</span>
+            <span class="col-type">🥁 消耗助威道具</span>
             <div class="col-stock">
-              <span class="stock-item">道具<b>{{ formatNum(resourceCounts.consumeItems?.[5278] || 0) }}</b></span>
+              <span class="stock-item">道具<b>{{ formatNum(resourceCounts.consumeItems?.[cheerItemId] || 0) }}</b></span>
+              <n-input-number v-model:value="cheerItemId" :min="1" :max="999999" size="tiny" style="width: 80px" :show-button="false" placeholder="道具ID" />
               <n-input-number v-model:value="cheerQty" :min="0" :max="99999" :step="100" size="tiny" style="width: 65px" :show-button="false" placeholder="0=全部" />
+              <n-select
+                v-model:value="cheerItemId"
+                :options="consumeItemIdOptions"
+                size="tiny"
+                style="width: 96px"
+                placeholder="记录"
+                :disabled="consumeItemIdHistory.length === 0"
+              />
             </div>
             <div class="col-ctrl">
+              <n-button size="tiny" secondary :disabled="isRunning" @click="saveCurrentItemIdToHistory(cheerItemId)" title="把当前道具ID保存到记录">存</n-button>
               <n-button size="tiny" type="primary" :disabled="isRunning" :loading="runningType==='autumnUseItem'" @click="executeAutumnUseItem">助威</n-button>
             </div>
           </div>
@@ -328,6 +359,38 @@
       </div>
     </n-modal>
 
+    <!-- 玄武商店多选购买弹窗 -->
+    <n-modal v-model:show="showXuanwuShopModal" preset="card" title="玄武商店购买" style="width: 90%; max-width: 480px">
+      <div style="margin-bottom: 12px; font-size: 13px; color: #666;">
+        选择要购买的商品（商店第一层 + 宝库彩玉），限购次数内可自由设置数量：
+      </div>
+      <n-grid :cols="1" :y-gap="6">
+        <n-grid-item v-for="item in xuanwuShopGoods" :key="item.goodsId">
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <n-checkbox v-model:checked="item.checked" size="small">
+              <span style="font-size: 12px;">{{ item.name }} <span style="color:#999;font-size:11px;">限购{{ item.maxCount }}</span></span>
+            </n-checkbox>
+            <n-input-number
+              v-if="item.maxCount > 1"
+              v-model:value="item.quantity"
+              :min="1" :max="item.maxCount"
+              :disabled="!item.checked"
+              size="tiny"
+              style="width: 70px"
+            />
+            <n-tag v-else size="tiny" type="info" :bordered="false" style="font-size: 10px;">x1</n-tag>
+          </div>
+        </n-grid-item>
+      </n-grid>
+      <div style="margin-top: 10px; font-size: 11px; color: #999;">
+        已选 {{ xuanwuShopGoods.filter(i => i.checked).length }} 个商品
+      </div>
+      <div style="margin-top: 14px; text-align: right; display: flex; gap: 8px; justify-content: flex-end;">
+        <n-button size="small" @click="showXuanwuShopModal = false">取消</n-button>
+        <n-button size="small" type="primary" :disabled="isRunning || xuanwuShopGoods.filter(i => i.checked).length === 0" @click="executeXuanwuShopBuy">开始购买</n-button>
+      </div>
+    </n-modal>
+
     <!-- 成员进度弹窗 -->
     <n-modal
       v-model:show="showMemberProgressModal"
@@ -366,6 +429,86 @@ import { useMessage } from 'naive-ui';
 import { useTokenStore } from '@/stores/tokenStore';
 import { gameTokens } from '@/stores/tokenStore';
 import ConsumeActivityManager from '@/utils/consumeActivityManager';
+import {
+  claimXuanwuRewards,
+  buyXuanwuShopGoods,
+  DEFAULT_XUANWU_CLAIM_TYPES,
+  XUANWU_CLAIM_TYPE_LABELS,
+  XUANWU_CLAIM_TYPE_OPTIONS,
+  XUANWU_SHOP_GOODS,
+} from '@/utils/xuanwuActivity';
+import { SINGLE_ACCOUNT_DELAY_MULTIPLIER } from '@/utils/batch/delayManager';
+
+/** 玄武领取步骤间隔的兜底值（卡片未配置「全局延迟」时使用） */
+const XUANWU_STEP_DELAY_FALLBACK = 200;
+
+/**
+ * 玄武领取步骤间隔：跟随卡片「全局延迟」设置，不再写死 200ms；
+ * 卡片天然是单账号场景，因此「⚙️ 高级配置 → 单账号加速」开启时按倍率缩短（与批量路径同一口径）
+ */
+const resolveXuanwuStepDelay = () => {
+  const base = Number(globalDelay.value) > 0 ? Number(globalDelay.value) : XUANWU_STEP_DELAY_FALLBACK;
+  let bs = {};
+  try {
+    bs = JSON.parse(localStorage.getItem('batchSettings') || '{}') || {};
+  } catch (e) {
+    bs = {};
+  }
+  if (bs.singleAccountSpeedUp === false) return base;
+  const mult = Number(bs.singleAccountMultiplier) > 0
+    ? Number(bs.singleAccountMultiplier)
+    : SINGLE_ACCOUNT_DELAY_MULTIPLIER;
+  return Math.max(50, Math.round(base * mult));
+};
+
+// 玄武活动领取项勾选（多选，执行时只跑勾选的项）
+const xuanwuClaimTypes = ref([...DEFAULT_XUANWU_CLAIM_TYPES]);
+const xuanwuClaimOptions = XUANWU_CLAIM_TYPE_OPTIONS;
+
+// ====== 玄武商店购买（商店第一层 + 宝库彩玉，统一走 activity_exchange）======
+const showXuanwuShopModal = ref(false);
+const xuanwuShopGoods = ref(XUANWU_SHOP_GOODS.map((g) => ({
+  goodsId: g.goodsId,
+  name: g.name,
+  maxCount: g.maxCount,
+  checked: false,
+  quantity: g.defaultCount,
+})));
+
+const executeXuanwuShopBuy = async () => {
+  if (!tokenStore.selectedToken) { message.warning('请先选择Token'); return; }
+  const buyItems = xuanwuShopGoods.value
+    .filter((i) => i.checked)
+    .map((i) => ({ goodsId: i.goodsId, quantity: i.quantity }));
+  if (buyItems.length === 0) { message.warning('请至少选择一个商品'); return; }
+
+  const tokenId = tokenStore.selectedToken.id;
+  showXuanwuShopModal.value = false;
+  isRunning.value = true;
+  runningType.value = 'xuanwuShopBuy';
+
+  try {
+    addLog(`🛒 开始玄武商店购买（${buyItems.length} 个商品）...`, 'info');
+    const stepDelay = resolveXuanwuStepDelay();
+    const stat = await buyXuanwuShopGoods({
+      tokenStore,
+      tokenId,
+      delayMs: stepDelay,
+      goods: buyItems,
+      addLog: (msg, type) => addLog(msg, type || 'info'),
+    });
+    message.success(`玄武商店购买完成: 成功${stat.bought}件，跳过${stat.skipped}件，失败${stat.failed}件`);
+    // 刷新数据
+    await tokenStore.sendMessageWithPromise(tokenId, 'role_getroleinfo', {}, 8000);
+    await tokenStore.sendMessageWithPromise(tokenId, 'activity_get', {}, 5000);
+  } catch (err) {
+    addLog(`❌ 玄武商店购买失败: ${err.message}`, 'error');
+    message.error(`失败: ${err.message}`);
+  } finally {
+    isRunning.value = false;
+    runningType.value = null;
+  }
+};
 
 const props = defineProps({
   activeSection: { type: String, default: '' },
@@ -475,7 +618,7 @@ const fishTargetTypeOptions = [
 const recruitQty = ref(100);
 const torchType = ref(1008);
 const torchQty = ref(100);
-const cheerQty = ref(0); // 挥鼓助威数量，0=全部使用
+const cheerQty = ref(0); // 消耗助威道具数量，0=全部使用
 
 // 金砖购买
 const goldBuyQty = ref(1); // 购买次数
@@ -486,8 +629,51 @@ const GOLD_TIERS = [10000, 20000, 30000, 40000, 50000, 70000, 90000, 110000, 130
 const goldTierOptions = GOLD_TIERS.map((v, i) => ({ label: `档${i + 1} (${v >= 10000 ? (Math.floor(v / 1000) / 10).toFixed(1) + '万' : v})`, value: v }));
 const goldTierTarget = ref(0); // 0=未选择档位（金砖行鱼竿按钮用）
 const autoGoldTierTarget = ref(0); // 自动完成专用金砖档位
-const autoUseActivityItem = ref(loadLS('consume_auto_use_activity_item', true)); // 一键完成是否使用消耗道具
+const autoUseActivityItem = ref(loadLS('consume_auto_use_activity_item', false)); // 一键完成是否使用消耗道具（默认关闭）
 watch(autoUseActivityItem, (v) => saveLS('consume_auto_use_activity_item', v));
+// 手动输入活动道具ID与使用数量（0=全部使用），本地持久化
+const consumeItemId = ref(Number(loadLS('consume_activity_item_id', 5279)) || 5279);
+watch(consumeItemId, (v) => saveLS('consume_activity_item_id', Number(v) || 5279));
+const consumeItemQty = ref(Number(loadLS('consume_activity_item_qty', 0)) || 0);
+watch(consumeItemQty, (v) => saveLS('consume_activity_item_qty', Number(v) || 0));
+// 活动金道具ID（默认5280）、消耗助威道具ID（默认5278），均可手动输入并持久化
+const goldItemId = ref(Number(loadLS('consume_gold_item_id', 5280)) || 5280);
+watch(goldItemId, (v) => saveLS('consume_gold_item_id', Number(v) || 5280));
+const cheerItemId = ref(Number(loadLS('consume_cheer_item_id', 5278)) || 5278);
+watch(cheerItemId, (v) => saveLS('consume_cheer_item_id', Number(v) || 5278));
+
+// 道具ID历史记录（最多保留 10 条，最新在前）
+const CONSUME_ITEM_ID_HISTORY_KEY = 'consume_activity_item_id_history';
+const MAX_ITEM_ID_HISTORY = 10;
+const consumeItemIdHistory = ref(
+  (() => {
+    try {
+      const raw = loadLS(CONSUME_ITEM_ID_HISTORY_KEY, []);
+      const arr = Array.isArray(raw) ? raw : [];
+      return arr.map(Number).filter((n) => Number.isFinite(n) && n > 0).slice(0, MAX_ITEM_ID_HISTORY);
+    } catch (_) {
+      return [];
+    }
+  })(),
+);
+const consumeItemIdOptions = computed(() =>
+  consumeItemIdHistory.value.map((id) => ({ label: `ID ${id}`, value: id })),
+);
+const recordItemIdToHistory = (id) => {
+  const n = Number(id) || 0;
+  if (n <= 0 || consumeItemIdHistory.value.includes(n)) return;
+  const next = [n, ...consumeItemIdHistory.value].slice(0, MAX_ITEM_ID_HISTORY);
+  consumeItemIdHistory.value = next;
+  saveLS(CONSUME_ITEM_ID_HISTORY_KEY, next);
+};
+const saveCurrentItemIdToHistory = (id) => {
+  const cur = Number(id ?? consumeItemId.value) || 0;
+  if (cur <= 0) { message.warning('请先填写有效的道具ID'); return; }
+  const next = [cur, ...consumeItemIdHistory.value.filter((x) => x !== cur)].slice(0, MAX_ITEM_ID_HISTORY);
+  consumeItemIdHistory.value = next;
+  saveLS(CONSUME_ITEM_ID_HISTORY_KEY, next);
+  message.success(`已保存道具ID ${cur} 到记录`);
+};
 // goldBrickCurrent / goldTierGap / calcGoldBuyQty 已移至 progressList、resourceCounts 声明之后
 // 当前选中商品的预估总金砖消耗
 const goldBuyCost = computed(() => {
@@ -1703,11 +1889,11 @@ const executeConsume = async (moduleType) => {
   }
 };
 
-// 使用消耗活动道具（ID: 5279）
+// 使用消耗活动道具（道具ID/数量可在界面手动输入，默认 5279 / 0=全部）
 const executeUseActivityItem = async () => {
   if (!tokenStore.selectedToken) { message.warning('请先选择Token'); return; }
   const tokenId = tokenStore.selectedToken.id;
-  const ACTIVITY_ITEM_ID = 5279;
+  const ACTIVITY_ITEM_ID = Number(consumeItemId.value) || 5279;
 
   isRunning.value = true;
   runningType.value = 'useActivityItem';
@@ -1716,17 +1902,22 @@ const executeUseActivityItem = async () => {
     await tokenStore.sendMessageWithPromise(tokenId, 'role_getroleinfo', {}, 8000);
     await delay(300);
     const role = tokenStore.gameData?.roleInfo?.role;
-    const quantity = Number(role?.items?.[ACTIVITY_ITEM_ID]?.quantity || 0);
-    if (quantity <= 0) {
-      addLog('🎁 无消耗活动道具，跳过', 'warning');
-      message.warning('无消耗活动道具');
+    const owned = Number(role?.items?.[ACTIVITY_ITEM_ID]?.quantity || 0);
+    if (owned <= 0) {
+      addLog(`🎁 无道具(ID:${ACTIVITY_ITEM_ID})，跳过`, 'warning');
+      message.warning(`无道具(ID:${ACTIVITY_ITEM_ID})`);
       return;
     }
-    addLog(`🎁 拥有消耗活动道具 x${quantity}，全部使用`, 'info');
+    const quantity = Number(consumeItemQty.value) > 0
+      ? Math.min(Number(consumeItemQty.value), owned)
+      : owned;
+    addLog(`🎁 道具(ID:${ACTIVITY_ITEM_ID}) 拥有 x${owned}，使用 x${quantity}`, 'info');
     try {
       await tokenStore.sendMessageWithPromise(tokenId, 'item_openpack', { itemId: ACTIVITY_ITEM_ID, number: quantity, index: 0 }, 15000);
-      addLog(`✅ 消耗活动道具 x${quantity} 使用成功`, 'success');
+      addLog(`✅ 道具(ID:${ACTIVITY_ITEM_ID}) x${quantity} 使用成功`, 'success');
       message.success(`使用道具 x${quantity} 成功`);
+      // 使用成功过的道具ID自动记入历史记录，方便下次直接选择
+      recordItemIdToHistory(ACTIVITY_ITEM_ID);
     } catch (e) {
       if ((e.message || '').includes('3200020')) {
         addLog('ℹ️ 消耗活动道具已领取过', 'info');
@@ -1748,7 +1939,7 @@ const executeUseActivityItem = async () => {
   }
 };
 
-// ====== 挥鼓助威 ======
+// ====== 消耗助威道具 ======
 const executeAutumnUseItem = async () => {
   if (!tokenStore.selectedToken) { message.warning('请先选择Token'); return; }
   const tokenId = tokenStore.selectedToken.id;
@@ -1759,10 +1950,11 @@ const executeAutumnUseItem = async () => {
     // 获取背包中助威道具(ID:5278)的剩余数量
     const roleInfoRes = await tokenStore.sendMessageWithPromise(tokenId, 'role_getroleinfo', {}, 8000);
     const role = roleInfoRes?.role || roleInfoRes?.data?.role || {};
-    const cheerItemCount = role.items?.[5278]?.quantity || 0;
+    const CHEER_ITEM_ID = Number(cheerItemId.value) || 5278;
+    const cheerItemCount = Number(role.items?.[CHEER_ITEM_ID]?.quantity || 0);
     if (cheerItemCount <= 0) {
-      addLog('⚠️ 助威道具不足，跳过', 'warning');
-      message.warning('助威道具不足');
+      addLog(`⚠️ 助威道具(ID:${CHEER_ITEM_ID})不足，跳过`, 'warning');
+      message.warning(`助威道具(ID:${CHEER_ITEM_ID})不足`);
       return;
     }
     // 当输入为0时使用全部数量，输入>0时使用指定数量
@@ -1770,10 +1962,12 @@ const executeAutumnUseItem = async () => {
     const useNum = inputQty > 0
       ? Math.min(inputQty, cheerItemCount, 3000)
       : Math.min(cheerItemCount, 3000);
-    addLog(`🥁 使用助威道具 x${useNum} (背包: ${cheerItemCount})`, 'info');
+    addLog(`🥁 使用助威道具(ID:${CHEER_ITEM_ID}) x${useNum} (背包: ${cheerItemCount})`, 'info');
     await tokenStore.sendMessageWithPromise(tokenId, 'autumn_useitem', { itemNum: useNum }, 8000);
-    addLog('✅ 挥鼓助威完成', 'success');
-    message.success(`挥鼓助威完成 (x${useNum})`);
+    addLog('✅ 消耗助威道具完成', 'success');
+    message.success(`消耗助威道具完成 (x${useNum})`);
+    // 使用成功过的道具ID自动记入历史记录
+    recordItemIdToHistory(CHEER_ITEM_ID);
     // 刷新数据
     await tokenStore.sendMessageWithPromise(tokenId, 'role_getroleinfo', {}, 8000);
     await tokenStore.sendMessageWithPromise(tokenId, 'activity_get', {}, 5000);
@@ -1996,6 +2190,41 @@ const executeClaimTaskRewards = async () => {
   }
 };
 
+// 玄武活动奖励一键领取（免费抽奖 → 7天奖励(0~6) → 赐福抽奖(每次只抽1次) → 每日任务 → 本期任务 → 通行证 → 累抽奖励 → 多次赐福抽奖(可选，抽到报错停)）
+const executeXuanwuClaim = async () => {
+  if (!tokenStore.selectedToken) { message.warning('请先选择Token'); return; }
+  if (xuanwuClaimTypes.value.length === 0) { message.warning('请至少选择一项领取内容'); return; }
+  const tokenId = tokenStore.selectedToken.id;
+  const selectedLabels = xuanwuClaimTypes.value.map(t => XUANWU_CLAIM_TYPE_LABELS[t] || t).join('+');
+
+  isRunning.value = true;
+  runningType.value = 'xuanwuClaim';
+  try {
+    await tokenStore.sendMessageWithPromise(tokenId, 'activity_get', {}, 5000);
+    await delay(300);
+    addLog(`🐢 开始领取玄武活动奖励【${selectedLabels}】...`, 'info');
+    const stepDelay = resolveXuanwuStepDelay();
+    addLog(`⚙️ 玄武领取步骤间隔：${stepDelay}ms（跟随延迟设置，单账号自动加速）`, 'info');
+    const stat = await claimXuanwuRewards({
+      tokenStore,
+      tokenId,
+      delayMs: stepDelay,
+      types: [...xuanwuClaimTypes.value],
+      addLog: (msg, type) => addLog(msg, type || 'info'),
+    });
+    message.success(`玄武活动领取完成: 7天奖励${stat.signDays}份，抽奖${stat.lottery}次，每日${stat.daily.claimed}项，本期${stat.phase.claimed}项，通行证${stat.pass ? '已领' : '未领'}，累抽${stat.lotteryCumulative}档`);
+    // 刷新数据
+    await tokenStore.sendMessageWithPromise(tokenId, 'role_getroleinfo', {}, 8000);
+    await tokenStore.sendMessageWithPromise(tokenId, 'activity_get', {}, 5000);
+  } catch (err) {
+    addLog(`❌ 玄武活动领取失败: ${err.message}`, 'error');
+    message.error(`失败: ${err.message}`);
+  } finally {
+    isRunning.value = false;
+    runningType.value = null;
+  }
+};
+
 // 初始化
 onMounted(() => {
   refreshData();
@@ -2123,7 +2352,7 @@ const memberProgressColumns = [
     render: (row) => h('span', { style: 'color:#722ed1;font-weight:600' }, String(row.ordinaryItem || 0)),
   },
   {
-    title: '黄金大枣', key: 'goldItem', width: 90,
+    title: '活动金道具', key: 'goldItem', width: 90,
     render: (row) => h('span', { style: 'color:#fa8c16;font-weight:600' }, String(row.goldItem || 0)),
   },
 ];
@@ -2166,7 +2395,7 @@ const scanMemberProgress = async (token) => {
 
   const items = roleBody?.role?.items || {};
   const ordinaryItem = manager.getItemCount(items, 5279); // 消耗活动道具（item_openpack调用）
-  const goldItem = manager.getItemCount(items, 5280);     // 黄金大枣
+  const goldItem = manager.getItemCount(items, 5280);     // 活动金道具
 
   return {
     id: tokenId, name, error: false,
@@ -2289,20 +2518,41 @@ const queryAllMembersProgress = async () => {
 .ca-table { width: 100%; }
 .ca-table-row {
   display: grid;
-  grid-template-columns: 58px 1fr auto;
-  gap: 6px;
+  /* 两行式布局：第一行「名称 + 操作按钮」，第二行「库存标签 + 输入控件」，
+     控件与库存各自独占一行，互不挤压，不会重叠或错位换行 */
+  grid-template-columns: 86px 1fr;
+  grid-template-areas:
+    "type ctrl"
+    "stock stock";
+  gap: 3px 6px;
   align-items: center;
-  padding: 4px 0;
+  padding: 5px 0;
   border-bottom: 1px dashed var(--border-light);
   &:last-child { border-bottom: none; }
 
-  .col-type { font-weight: 600; color: var(--text-primary); font-size: 11px; white-space: nowrap; }
+  .col-type {
+    grid-area: type;
+    font-weight: 600; color: var(--text-primary); font-size: 11px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
   .col-stock {
-    display: flex; flex-wrap: wrap; gap: 3px; align-items: center;
+    grid-area: stock;
+    display: flex; flex-wrap: wrap; gap: 3px 4px; align-items: center;
+    min-width: 0;
   }
   .col-ctrl {
+    grid-area: ctrl;
     display: flex; align-items: center; gap: 3px; flex-wrap: wrap; justify-content: flex-end;
+    min-width: 0;
   }
+}
+/* 长说明文本：允许换行、不撑破布局（如玄武活动行） */
+.stock-desc {
+  font-size: 10px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+  min-width: 0;
+  word-break: break-all;
 }
 .stock-item {
   font-size: 10px; color: var(--text-secondary);
@@ -2310,6 +2560,7 @@ const queryAllMembersProgress = async () => {
   background: var(--bg-tertiary);
   border-radius: 3px;
   white-space: nowrap;
+  flex-shrink: 0; /* 数量标签不被压缩，空间不足时由弹性控件收缩/换行 */
   b { margin-left: 2px; color: var(--text-primary); font-weight: 600; }
 }
 
@@ -2458,9 +2709,13 @@ const queryAllMembersProgress = async () => {
     grid-template-columns: repeat(2, 1fr);
   }
 
-  /* Table rows: stack vertically */
+  /* Table rows: stack vertically（名称 → 按钮 → 库存/控件 依次单列） */
   .ca-table-row {
     grid-template-columns: 1fr;
+    grid-template-areas:
+      "type"
+      "ctrl"
+      "stock";
     gap: 4px;
     padding: 6px 0;
     .col-type { font-size: 12px; }

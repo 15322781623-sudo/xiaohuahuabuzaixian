@@ -189,11 +189,15 @@ import { NEmpty, NIcon, useDialog, useMessage } from "naive-ui";
 import { selectedTokenId } from "@/stores/tokenStore";
 import { useLocalTokenStore } from "@/stores/localTokenManager";
 import { useGameRolesStore } from "@/stores/gameRoles";
+import { downloadFile } from "@/utils/imageExport";
+import { getBinBackupWithFallback } from "@/utils/binBackup";
+import { useIndexedDB } from "@/hooks/useIndexedDB";
 import {
   AlertCircle,
   CloudUpload,
   CopyOutline,
   Create,
+  DownloadOutline,
   EllipsisHorizontal,
   Refresh,
   SyncCircle,
@@ -207,6 +211,7 @@ const message = useMessage();
 const dialog = useDialog();
 const localTokenStore = useLocalTokenStore();
 const gameRolesStore = useGameRolesStore();
+const { getArrayBuffer: getBinFromIndexedDB } = useIndexedDB();
 
 // 加载状态
 const isLoading = ref(false);
@@ -303,6 +308,11 @@ const getTokenMenuOptions = (tokenData) => {
       key: "copy",
       icon: () => h(NIcon, null, { default: () => h(CopyOutline) }),
     },
+    {
+      label: "导出BIN",
+      key: "export-bin",
+      icon: () => h(NIcon, null, { default: () => h(DownloadOutline) }),
+    },
   ];
 
   // 如果是URL获取的Token，显示刷新选项
@@ -341,6 +351,9 @@ const handleTokenAction = (action, roleId, tokenData) => {
       break;
     case "copy":
       copyToken(tokenData.token);
+      break;
+    case "export-bin":
+      exportTokenBin(roleId, tokenData);
       break;
     case "refresh":
       regenerateToken(roleId);
@@ -584,20 +597,66 @@ const refreshTokenFromUrl = async (roleId, tokenData) => {
   });
 };
 
-const exportTokens = () => {
+const exportTokens = async () => {
   try {
     const tokenData = localTokenStore.exportTokens();
     const dataStr = JSON.stringify(tokenData, null, 2);
     const dataBlob = new Blob([dataStr], { type: "application/json" });
 
-    const link = document.createElement("a");
-    link.href = URL.createObjectURL(dataBlob);
-    link.download = `tokens_backup_${new Date().toISOString().split("T")[0]}.json`;
-    link.click();
+    // 使用通用下载函数：APK 环境走 Capacitor Filesystem + Share 分享，Web/EXE 走普通下载
+    const ok = await downloadFile(dataBlob, `tokens_backup_${new Date().toISOString().split("T")[0]}.json`);
+    if (ok === false) {
+      message.error("导出失败");
+      return;
+    }
 
-    message.success("Token数据已导出");
+    message.success(
+      window.Capacitor !== undefined
+        ? "Token数据已导出，请查看分享对话框保存"
+        : "Token数据已导出",
+    );
   } catch (error) {
     message.error(`导出失败: ${error.message}`);
+  }
+};
+
+// 导出单个账号的 BIN 文件（文件名：{区服}_{角色名}.bin，如 6837服_奔波儿灞.bin）
+const exportTokenBin = async (roleId, tokenData) => {
+  try {
+    // 优先读 localStorage 备份（压缩/原始），再回退 IndexedDB 原始数据
+    let binData = await getBinBackupWithFallback(roleId, tokenData.roleName);
+    if (!binData) {
+      try {
+        binData = await getBinFromIndexedDB(roleId);
+      } catch (e) {
+        console.warn("IndexedDB 读取 BIN 失败:", e);
+      }
+    }
+    if (!binData) {
+      message.warning("未找到该账号的 BIN 数据（可能不是 Bin 导入或备份已丢失）");
+      return;
+    }
+
+    // 去掉文件名中的非法字符
+    const sanitize = (s) => String(s || "").replace(/[\\/:*?"<>|]/g, "_").trim();
+    const fileName = `${sanitize(tokenData.server) || "未知服"}_${sanitize(tokenData.roleName) || roleId}.bin`;
+
+    const blob = new Blob([new Uint8Array(binData)], {
+      type: "application/octet-stream",
+    });
+    const ok = await downloadFile(blob, fileName);
+    if (ok === false) {
+      message.error("导出失败");
+      return;
+    }
+
+    message.success(
+      window.Capacitor !== undefined
+        ? "BIN 文件已导出，请查看分享对话框保存"
+        : `已导出: ${fileName}`,
+    );
+  } catch (error) {
+    message.error(`导出 BIN 失败: ${error.message}`);
   }
 };
 

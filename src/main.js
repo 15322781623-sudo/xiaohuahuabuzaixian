@@ -12,6 +12,7 @@ import router from "./router";
 import App from "./App.vue";
 import { initCloudSync } from "@/utils/cloudSync";
 import { initDeveloperMode } from "@/composables/useDeveloperMode";
+import { startSubscriptionAutoUpdate, startProxyHealthCheck } from "@/utils/proxyPool";
 // import { i18n } from './locales';
 
 // 创建应用实例
@@ -61,6 +62,12 @@ initCloudSync();
 
 // 开发者模式：启动时恢复上次开关状态
 initDeveloperMode();
+
+// 代理订阅自动更新：按配置间隔拉取订阅地址并保留有效 IP
+startSubscriptionAutoUpdate();
+
+// 代理池定时巡检：后台定期测活全部 IP，自动剔除连续失效的 IP
+startProxyHealthCheck();
 
 // 挂载应用
 app.mount("#app");

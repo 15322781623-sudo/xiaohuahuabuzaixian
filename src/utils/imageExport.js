@@ -64,12 +64,15 @@ const downloadBlob = (blob, filename) => {
         link.click();
       }
 
-      // 清理
+      // ★ 延迟释放：click() 只是发起下载，100ms 内浏览器未必已读取 blob: URL，
+      //   提前撤销会报 `GET blob:... net::ERR_FILE_NOT_FOUND`（大图必现）
       setTimeout(() => {
-        document.body.removeChild(link);
-        URL.revokeObjectURL(url);
+        try {
+          if (link.parentNode) link.parentNode.removeChild(link);
+        } catch (e) {}
         resolve(true);
       }, 100);
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
     } catch (e) {
       console.error("下载失败:", e);
       reject(e);
@@ -233,11 +236,14 @@ export const downloadFile = async (blob, filename) => {
           link.click();
         }
 
+        // ★ 同上：延迟释放 blob URL，避免下载尚未取数据时被撤销
         setTimeout(() => {
-          document.body.removeChild(link);
-          URL.revokeObjectURL(url);
+          try {
+            if (link.parentNode) link.parentNode.removeChild(link);
+          } catch (e) {}
           resolve(true);
         }, 100);
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
       } catch (e) {
         console.error("Web下载失败:", e);
         reject(e);

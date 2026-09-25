@@ -748,12 +748,8 @@ async function exportLoginGroups() {
   };
   const encrypted = _lgEncrypt(JSON.stringify(data));
   const blob = new Blob([encrypted], { type: 'application/octet-stream' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `group-${Date.now()}.aiking`;
-  a.click();
-  URL.revokeObjectURL(url);
+  // 使用通用下载函数：APK 环境走 Capacitor Filesystem + Share 分享，Web/EXE 走普通下载
+  await downloadFile(blob, `group-${Date.now()}.aiking`);
   const tokenCount = Object.keys(tokenMap).length;
   addLog(`📤 已导出 ${loginGroups.value.length} 个分组 + ${tokenCount} 个账号（加密）`, 'success');
 }
@@ -864,10 +860,10 @@ try {
 // ★ DEFAULT_ENABLED 已从 gameEnhanceConfig.js 导入
 // 确保所有功能都有默认值
 ENHANCEMENTS.forEach(e => { if (enhancementState[e.key] === undefined) enhancementState[e.key] = DEFAULT_ENABLED.has(e.key); });
-// 旧配置迁移：断线重连(wsReconnect)已合并入自动重连，清理残留键并写回
-const hadLegacyReconnect = 'wsReconnect' in enhancementState;
+// 旧配置迁移：断线重连(wsReconnect)已合并入自动重连 / 升星助手改版等，清理残留键并写回
+const _enhStateBefore = JSON.stringify(enhancementState);
 migrateEnhancementConfig(enhancementState);
-if (hadLegacyReconnect) localStorage.setItem(ENHANCE_KEY, JSON.stringify(enhancementState));
+if (_enhStateBefore !== JSON.stringify(enhancementState)) localStorage.setItem(ENHANCE_KEY, JSON.stringify(enhancementState));
 
 // ★ DEFAULT_ENABLED / ENHANCE_CODES_KEY / PANEL_ENHANCER_FILE / PANEL_ENHANCER_DEPS 已导入
 

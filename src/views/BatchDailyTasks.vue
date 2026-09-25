@@ -248,6 +248,17 @@
               设置
             </n-button>
             <n-button
+              @click="showProxyPoolModal = true"
+              size="medium"
+              style="flex: 1; min-width: 120px; border-radius: 8px; font-weight: 500; background: rgba(255, 255, 255, 0.3); border-color: rgba(255, 255, 255, 0.3); color: white;"
+              title="代理池管理：导入代理IP后，批量任务/定时任务将按「单IP安全连接数」自动轮换代理"
+            >
+              <template #icon>
+                <span class="btn-emoji-icon">🌐</span>
+              </template>
+              代理
+            </n-button>
+            <n-button
               @click="connectSelected"
               :disabled="selectedTokens.length === 0"
               size="medium"
@@ -689,28 +700,6 @@
                   </div>
                 </div>
               </n-modal>
-            </n-tab-pane>
-            <n-tab-pane name="baoku" tab="宝库">
-              <n-space>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('batchbaoku13', '一键宝库前3层', batchbaoku13)"
-                  :disabled="
-                    isRunning || selectedTokens.length === 0 || !isbaokuActivityOpen
-                  "
-                >
-                  一键宝库前3层
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('batchbaoku45', '一键宝库4,5层', batchbaoku45)"
-                  :disabled="
-                    isRunning || selectedTokens.length === 0 || !isbaokuActivityOpen
-                  "
-                >
-                  一键宝库4,5层
-                </n-button>
-              </n-space>
             </n-tab-pane>
             <n-tab-pane name="weirdTower" tab="怪异塔">
               <n-space>
@@ -1363,11 +1352,11 @@
                   @click="openHelperModal('cheer')"
                   :disabled="isRunning || selectedTokens.length === 0"
                 >
-                  挥鼓助威消耗
+                  消耗助威道具
                 </n-button>
                 <n-button
                   size="small"
-                  @click="executeManualTaskWithRecord('batchUseActivityItem', '使用消耗活动道具', batchUseActivityItem)"
+                  @click="requestUseActivityItem"
                   :disabled="isRunning || selectedTokens.length === 0"
                 >
                   使用消耗活动道具
@@ -1378,6 +1367,72 @@
                   :disabled="isRunning || selectedTokens.length === 0"
                 >
                   消耗活动兑换购买
+                </n-button>
+                <n-popover trigger="click" placement="bottom">
+                  <template #trigger>
+                    <n-button
+                      size="small"
+                      :disabled="isRunning || selectedTokens.length === 0"
+                    >
+                      玄武活动奖励领取 ▾
+                    </n-button>
+                  </template>
+                  <div style="padding: 4px; min-width: 160px;">
+                    <div style="margin-bottom: 8px; font-weight: 500;">选择领取项：</div>
+                    <n-checkbox-group v-model:value="xuanwuClaimTypes">
+                      <n-space vertical :size="4">
+                        <n-checkbox
+                          v-for="opt in xuanwuClaimOptions"
+                          :key="opt.value"
+                          :value="opt.value"
+                        >
+                          {{ opt.label }}
+                        </n-checkbox>
+                      </n-space>
+                    </n-checkbox-group>
+                    <div style="margin-top: 6px; font-size: 12px; color: var(--text-tertiary);">
+                      累抽奖励在通行证后领取；多次赐福抽奖默认不勾选
+                    </div>
+                    <n-button
+                      type="primary"
+                      size="small"
+                      block
+                      style="margin-top: 8px;"
+                      :disabled="xuanwuClaimTypes.length === 0"
+                      @click="executeXuanwuClaim"
+                    >
+                      执行
+                    </n-button>
+                  </div>
+                </n-popover>
+                <n-button
+                  size="small"
+                  @click="openXuanwuShopModal"
+                  :disabled="isRunning || selectedTokens.length === 0"
+                >
+                  玄武商店多选购买
+                </n-button>
+              </n-space>
+            </n-tab-pane>
+            <n-tab-pane name="baoku" tab="宝库">
+              <n-space>
+                <n-button
+                  size="small"
+                  @click="executeManualTaskWithRecord('batchbaoku13', '一键宝库前3层', batchbaoku13)"
+                  :disabled="
+                    isRunning || selectedTokens.length === 0 || !isbaokuActivityOpen
+                  "
+                >
+                  一键宝库前3层
+                </n-button>
+                <n-button
+                  size="small"
+                  @click="executeManualTaskWithRecord('batchbaoku45', '一键宝库4,5层', batchbaoku45)"
+                  :disabled="
+                    isRunning || selectedTokens.length === 0 || !isbaokuActivityOpen
+                  "
+                >
+                  一键宝库4,5层
                 </n-button>
               </n-space>
             </n-tab-pane>
@@ -2005,6 +2060,18 @@
       </div>
     </n-modal>
 
+    <!-- 代理池管理弹窗 -->
+    <n-modal
+      v-model:show="showProxyPoolModal"
+      preset="card"
+      title="🌐 IP 代理（代理池管理）"
+      class="proxy-pool-modal"
+      style="width: 92%; max-width: 520px;"
+      :segmented="{ content: true }"
+    >
+      <ProxyPoolPanel plain />
+    </n-modal>
+
     <!-- Settings Modal -->
     <n-modal
       v-model:show="showSettingsModal"
@@ -2023,8 +2090,18 @@
       <div class="st-settings-body">
         <!-- 阵容配置 -->
         <div class="st-section">
-          <div class="st-section-title"><span class="st-section-icon">🎯</span>阵容配置</div>
-          <div class="st-section-grid">
+          <div
+            class="st-section-title st-section-title-collapsible"
+            :class="{ 'is-collapsed': settingsSections.formation }"
+            @click="toggleSettingsSection('formation')"
+          >
+            <div class="st-section-title-left">
+              <span class="st-section-icon">🎯</span>
+              <span>阵容配置</span>
+            </div>
+            <span class="st-section-toggle" :class="{ 'is-collapsed': settingsSections.formation }"></span>
+          </div>
+          <div v-show="!settingsSections.formation" class="st-section-grid">
             <div class="st-field">
               <label class="st-label">竞技场</label>
               <n-select v-model:value="currentSettings.arenaFormation" :options="formationOptions" size="small" />
@@ -2058,8 +2135,18 @@
 
         <!-- 战斗次数 -->
         <div class="st-section">
-          <div class="st-section-title"><span class="st-section-icon">⚔️</span>战斗次数</div>
-          <div class="st-section-grid st-grid-2">
+          <div
+            class="st-section-title st-section-title-collapsible"
+            :class="{ 'is-collapsed': settingsSections.fightCount }"
+            @click="toggleSettingsSection('fightCount')"
+          >
+            <div class="st-section-title-left">
+              <span class="st-section-icon">⚔️</span>
+              <span>战斗次数</span>
+            </div>
+            <span class="st-section-toggle" :class="{ 'is-collapsed': settingsSections.fightCount }"></span>
+          </div>
+          <div v-show="!settingsSections.fightCount" class="st-section-grid st-grid-2">
             <div class="st-field">
               <label class="st-label">竞技场</label>
               <n-input-number v-model:value="currentSettings.arenaFightCount" :min="1" :max="100" :step="1" size="small" style="width: 100%;" />
@@ -2084,8 +2171,18 @@
 
         <!-- 功能开关 -->
         <div class="st-section">
-          <div class="st-section-title"><span class="st-section-icon">🔔</span>功能开关</div>
-          <div class="st-switch-grid">
+          <div
+            class="st-section-title st-section-title-collapsible"
+            :class="{ 'is-collapsed': settingsSections.featureSwitch }"
+            @click="toggleSettingsSection('featureSwitch')"
+          >
+            <div class="st-section-title-left">
+              <span class="st-section-icon">🔔</span>
+              <span>功能开关</span>
+            </div>
+            <span class="st-section-toggle" :class="{ 'is-collapsed': settingsSections.featureSwitch }"></span>
+          </div>
+          <div v-show="!settingsSections.featureSwitch" class="st-switch-grid">
             <div class="st-switch-item">
               <span class="st-switch-text">领罐子</span>
               <n-switch v-model:value="currentSettings.claimBottle" size="small" />
@@ -2121,7 +2218,8 @@
         <div class="st-section">
           <div
             class="st-section-title st-section-title-collapsible"
-            @click="purchaseListCollapsed = !purchaseListCollapsed"
+            :class="{ 'is-collapsed': settingsSections.purchaseList }"
+            @click="toggleSettingsSection('purchaseList')"
           >
             <div class="st-section-title-left">
               <span class="st-section-icon">🛒</span>
@@ -2130,9 +2228,9 @@
                 已选 {{ (currentSettings.purchaseList || []).length }} 项
               </span>
             </div>
-            <span class="st-section-toggle">{{ purchaseListCollapsed ? '▼' : '▲' }}</span>
+            <span class="st-section-toggle" :class="{ 'is-collapsed': settingsSections.purchaseList }"></span>
           </div>
-          <div v-show="!purchaseListCollapsed" class="purchase-list-content">
+          <div v-show="!settingsSections.purchaseList" class="purchase-list-content">
             <div class="purchase-config-bar">
               <div class="purchase-config-field">
                 <label class="st-label">采购次数</label>
@@ -2177,8 +2275,18 @@
 
         <!-- 安全设置 -->
         <div class="st-section">
-          <div class="st-section-title"><span class="st-section-icon">🔐</span>安全设置</div>
-          <div class="st-field st-field-full">
+          <div
+            class="st-section-title st-section-title-collapsible"
+            :class="{ 'is-collapsed': settingsSections.security }"
+            @click="toggleSettingsSection('security')"
+          >
+            <div class="st-section-title-left">
+              <span class="st-section-icon">🔐</span>
+              <span>安全设置</span>
+            </div>
+            <span class="st-section-toggle" :class="{ 'is-collapsed': settingsSections.security }"></span>
+          </div>
+          <div v-show="!settingsSections.security" class="st-field st-field-full">
             <label class="st-label">功法赠送验证密码</label>
             <n-input
               v-model:value="currentSettings.legacyGiftPassword"
@@ -2192,8 +2300,18 @@
 
         <!-- 营地挑战预设 -->
         <div class="st-section">
-          <div class="st-section-title"><span class="st-section-icon">🏕️</span>营地挑战预设</div>
-          <div class="st-field st-field-full">
+          <div
+            class="st-section-title st-section-title-collapsible"
+            :class="{ 'is-collapsed': settingsSections.campChallenge }"
+            @click="toggleSettingsSection('campChallenge')"
+          >
+            <div class="st-section-title-left">
+              <span class="st-section-icon">🏕️</span>
+              <span>营地挑战预设</span>
+            </div>
+            <span class="st-section-toggle" :class="{ 'is-collapsed': settingsSections.campChallenge }"></span>
+          </div>
+          <div v-show="!settingsSections.campChallenge" class="st-field st-field-full">
             <div class="st-hint" style="margin-bottom: 8px;">每个账号独立保存；未单独保存过预设的新账号按应用默认执行（出战阵容默认=盐场蟠桃预设，不再沿用旧全局保存值）。点俱乐部页「营地挑战」时本账号按此预设执行（仅周二~周四生效）；也可用俱乐部页「营地挑战预设」批量设置多个选中账号</div>
             <camp-challenge-config
               v-if="currentCampChallengePreset"
@@ -2204,30 +2322,45 @@
 
         <!-- 智能发车预设护卫成员 -->
         <div class="st-section">
-          <div class="st-section-title"><span class="st-section-icon">🚢</span>智能发车预设护卫</div>
-          <div class="st-helper-bar">
-            <n-button size="tiny" :loading="settingsHelperLoading" @click="loadSettingsHelperMembers">
-              {{ settingsHelperMembers.length > 0 ? '刷新成员' : '加载成员' }}
-            </n-button>
-            <span v-if="settingsHelperMembers.length > 0" class="st-helper-count">
-              已选 {{ (currentSettings.helperPresets || []).length }} / {{ settingsHelperMembers.length }} 人
-            </span>
+          <div
+            class="st-section-title st-section-title-collapsible"
+            :class="{ 'is-collapsed': settingsSections.helperPreset }"
+            @click="toggleSettingsSection('helperPreset')"
+          >
+            <div class="st-section-title-left">
+              <span class="st-section-icon">🚢</span>
+              <span>智能发车预设护卫</span>
+              <span v-if="settingsHelperMembers.length > 0" class="st-section-badge">
+                已选 {{ (currentSettings.helperPresets || []).length }} 人
+              </span>
+            </div>
+            <span class="st-section-toggle" :class="{ 'is-collapsed': settingsSections.helperPreset }"></span>
           </div>
-          <div v-if="settingsHelperMembers.length > 0" class="st-helper-tags">
-            <n-tag
-              v-for="member in settingsHelperMembers"
-              :key="member.id"
-              :type="(currentSettings.helperPresets || []).includes(member.id) ? 'success' : 'default'"
-              :bordered="false"
-              size="small"
-              style="cursor: pointer;"
-              @click="toggleSettingsHelper(member.id)"
-            >
-              {{ member.name }}
-            </n-tag>
-          </div>
-          <div v-else class="st-helper-hint">
-            加载俱乐部成员后勾选预设护卫，智能发车时优先使用
+          <div v-show="!settingsSections.helperPreset">
+            <div class="st-helper-bar">
+              <n-button size="tiny" :loading="settingsHelperLoading" @click="loadSettingsHelperMembers">
+                {{ settingsHelperMembers.length > 0 ? '刷新成员' : '加载成员' }}
+              </n-button>
+              <span v-if="settingsHelperMembers.length > 0" class="st-helper-count">
+                已选 {{ (currentSettings.helperPresets || []).length }} / {{ settingsHelperMembers.length }} 人
+              </span>
+            </div>
+            <div v-if="settingsHelperMembers.length > 0" class="st-helper-tags">
+              <n-tag
+                v-for="member in settingsHelperMembers"
+                :key="member.id"
+                :type="(currentSettings.helperPresets || []).includes(member.id) ? 'success' : 'default'"
+                :bordered="false"
+                size="small"
+                style="cursor: pointer;"
+                @click="toggleSettingsHelper(member.id)"
+              >
+                {{ member.name }}
+              </n-tag>
+            </div>
+            <div v-else class="st-helper-hint">
+              加载俱乐部成员后勾选预设护卫，智能发车时优先使用
+            </div>
           </div>
         </div>
       </div>
@@ -3039,6 +3172,28 @@
             />
           </div>
           <div class="setting-item" v-if="helperType === 'cheer'" style="flex-direction: column; align-items: flex-start;">
+            <label class="setting-label" style="margin-bottom: 8px;">道具ID（必填，可在消耗活动卡片设置后自动带入）</label>
+            <n-space :size="6" align="center" style="width: 100%;">
+              <n-input-number
+                v-model:value="helperSettings.cheerItemId"
+                :min="1"
+                :max="999999"
+                size="small"
+                style="width: 140px"
+                :show-button="false"
+                placeholder="请输入道具ID"
+              />
+              <n-select
+                v-model:value="helperSettings.cheerItemId"
+                :options="activityItemIdHistoryOptions"
+                size="small"
+                style="width: 140px"
+                placeholder="历史记录"
+                :disabled="activityItemIdHistoryOptions.length === 0"
+              />
+            </n-space>
+          </div>
+          <div class="setting-item" v-if="helperType === 'cheer'" style="flex-direction: column; align-items: flex-start;">
             <label class="setting-label" style="margin-bottom: 8px;">助威数量（0 = 使用全部道具，上限3000）</label>
             <n-input-number
               v-model:value="helperSettings.cheerQty"
@@ -3069,6 +3224,43 @@
           <n-button type="primary" @click="executeHelper">开始执行</n-button>
         </div>
       </div>
+    </n-modal>
+
+    <!-- 使用消耗活动道具：道具ID输入（未设置时弹出） -->
+    <n-modal
+      v-model:show="showUseActivityItemModal"
+      preset="card"
+      title="设置消耗活动道具ID"
+      style="width: 90%; max-width: 420px"
+    >
+      <div style="padding: 4px 0;">
+        <div style="margin-bottom: 10px;">请先填写本次消耗活动的道具ID（填写后自动保存，批量任务与定时任务将同步使用）</div>
+        <n-space :size="8" align="center">
+          <n-input-number
+            v-model:value="useActivityItemIdInput"
+            :min="1"
+            :max="999999"
+            size="small"
+            style="width: 150px"
+            :show-button="false"
+            placeholder="请输入道具ID"
+          />
+          <n-select
+            v-model:value="useActivityItemIdInput"
+            :options="activityItemIdHistoryOptions"
+            size="small"
+            style="width: 150px"
+            placeholder="历史记录"
+            :disabled="activityItemIdHistoryOptions.length === 0"
+          />
+        </n-space>
+      </div>
+      <template #footer>
+        <div style="display: flex; justify-content: flex-end; gap: 8px;">
+          <n-button size="small" @click="showUseActivityItemModal = false">取消</n-button>
+          <n-button size="small" type="primary" @click="confirmUseActivityItem">确认并执行</n-button>
+        </div>
+      </template>
     </n-modal>
 
     <!-- 英雄四圣升级 Modal -->
@@ -3617,6 +3809,16 @@
                     </n-tag>
                   </span>
                 </div>
+
+                <!-- 玄武商店购买配置 -->
+                <div class="task-info-item" v-if="task.selectedTasks && task.selectedTasks.includes('batchXuanwuShopBuy') && task.xuanwuShopItems">
+                  <span class="info-label">玄武商店</span>
+                  <span class="info-value">
+                    <n-tag size="small" type="blue" :bordered="false">
+                      {{ Object.values(task.xuanwuShopItems).filter(i => i && i.selected).length }} 件商品
+                    </n-tag>
+                  </span>
+                </div>
                 
                 <!-- 宝箱周奖励配置 -->
                 <div class="task-info-item" v-if="task.selectedTasks && task.selectedTasks.includes('batchClaimBoxWeeklyRewards') && task.boxWeeklyRewards">
@@ -4047,6 +4249,70 @@
                 >
                   {{ count }}次
                 </n-button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 使用消耗活动道具配置 -->
+          <div v-if="taskForm.selectedTasks.includes('batchUseActivityItem')" class="task-config-card">
+            <div class="config-card-header">
+              <span class="config-card-title">🎁 使用消耗活动道具 - 配置活动道具ID</span>
+            </div>
+            <div class="config-card-content">
+              <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
+                <span style="white-space: nowrap; font-size: 13px;">活动道具ID：</span>
+                <n-input-number
+                  v-model:value="taskForm.activityItemId"
+                  :min="1"
+                  :max="999999"
+                  size="small"
+                  style="width: 130px;"
+                  :show-button="false"
+                  placeholder="请输入道具ID"
+                />
+                <n-select
+                  v-model:value="taskForm.activityItemId"
+                  :options="activityItemIdHistoryOptions"
+                  size="small"
+                  style="width: 130px"
+                  placeholder="历史记录"
+                  :disabled="activityItemIdHistoryOptions.length === 0"
+                />
+                <span style="font-size: 12px; color: var(--text-secondary);">
+                  必填；不填则执行时取消耗活动卡片/批量页已保存的ID
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <!-- 消耗助威道具配置 -->
+          <div v-if="taskForm.selectedTasks.includes('batchAutumnUseItem')" class="task-config-card">
+            <div class="config-card-header">
+              <span class="config-card-title">🥁 消耗助威道具 - 配置助威道具ID</span>
+            </div>
+            <div class="config-card-content">
+              <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
+                <span style="white-space: nowrap; font-size: 13px;">助威道具ID：</span>
+                <n-input-number
+                  v-model:value="taskForm.cheerItemId"
+                  :min="1"
+                  :max="999999"
+                  size="small"
+                  style="width: 130px;"
+                  :show-button="false"
+                  placeholder="请输入道具ID"
+                />
+                <n-select
+                  v-model:value="taskForm.cheerItemId"
+                  :options="activityItemIdHistoryOptions"
+                  size="small"
+                  style="width: 130px"
+                  placeholder="历史记录"
+                  :disabled="activityItemIdHistoryOptions.length === 0"
+                />
+                <span style="font-size: 12px; color: var(--text-secondary);">
+                  必填；不填则执行时取消耗活动卡片/批量页已保存的ID
+                </span>
               </div>
             </div>
           </div>
@@ -4500,8 +4766,8 @@
             </div>
           </div>
           
-          <!-- 智能发车条件配置 -->
-          <div v-if="taskForm.selectedTasks.includes('batchSmartSendCar')" class="task-config-card">
+          <!-- 智能发车条件配置（赛车玩法关闭时隐藏） -->
+          <div v-if="CAR_FEATURE_ENABLED && taskForm.selectedTasks.includes('batchSmartSendCar')" class="task-config-card">
             <div class="config-card-header">
               <span class="config-card-title">🚗 智能发车 - 发车条件</span>
               <n-switch v-model:value="taskForm.smartDeparture.enabled" size="small">
@@ -4796,6 +5062,59 @@
               </n-checkbox-group>
             </div>
           </div>
+
+          <!-- 玄武活动奖励领取配置 -->
+          <div v-if="taskForm.selectedTasks.includes('batchXuanwuClaim')" class="task-config-card">
+            <div class="config-card-header">
+              <span class="config-card-title">🐢 玄武活动奖励领取 - 选择领取项</span>
+            </div>
+            <div class="config-card-content">
+              <n-alert type="info" size="small" style="margin-bottom: 12px;">
+                只执行勾选的项；7天奖励每次只领当日那一份（patchDay 0），通行证固定放在最后领取
+              </n-alert>
+              <n-checkbox-group v-model:value="taskForm.xuanwuClaimTypes">
+                <n-space vertical :size="4">
+                  <n-checkbox
+                    v-for="opt in xuanwuClaimOptions"
+                    :key="opt.value"
+                    :value="opt.value"
+                  >
+                    {{ opt.label }}
+                  </n-checkbox>
+                </n-space>
+              </n-checkbox-group>
+            </div>
+          </div>
+
+          <!-- 玄武商店多选购买配置 -->
+          <div v-if="taskForm.selectedTasks.includes('batchXuanwuShopBuy')" class="task-config-card">
+            <div class="config-card-header">
+              <span class="config-card-title">🛒 玄武商店多选购买 - 选择商品</span>
+            </div>
+            <div class="config-card-content">
+              <n-alert type="info" size="small" style="margin-bottom: 12px;">
+                商店第一层 + 宝库彩玉；已达限购或货币不足的账号自动跳过，不算失败
+              </n-alert>
+              <n-grid :cols="2" :x-gap="8" :y-gap="6">
+                <n-grid-item v-for="g in xuanwuShopGoodsCatalog" :key="g.goodsId">
+                  <div style="display: flex; align-items: center; gap: 6px;">
+                    <n-checkbox v-model:checked="taskXuanwuShopItem(g.goodsId).selected">
+                      <span style="font-size: 12px;">{{ g.name }}</span>
+                    </n-checkbox>
+                    <n-input-number
+                      v-if="g.maxCount > 1"
+                      v-model:value="taskXuanwuShopItem(g.goodsId).count"
+                      :min="1" :max="g.maxCount"
+                      :disabled="!taskXuanwuShopItem(g.goodsId).selected"
+                      size="tiny"
+                      style="width: 65px"
+                    />
+                    <n-tag v-else size="tiny" type="info" :bordered="false" style="font-size: 10px;">限购1</n-tag>
+                  </div>
+                </n-grid-item>
+              </n-grid>
+            </div>
+          </div>
         </div>
         
         <!-- 不上线时段开关 -->
@@ -4909,10 +5228,11 @@
         >
           <!-- 左列：批量操作设置 -->
           <n-grid-item>
-            <n-divider title-placement="left" style="margin: 8px 0 12px 0">
+            <n-divider title-placement="left" style="margin: 8px 0 12px 0; cursor: pointer; user-select: none;" @click="toggleSection('batch')">
               <span style="font-size: 14px; font-weight: 600;">📦 批量操作设置</span>
+              <n-icon class="section-caret" :class="{ collapsed: collapsedSections.batch }"><ChevronDown /></n-icon>
             </n-divider>
-            <div class="settings-grid-responsive">
+            <div v-show="!collapsedSections.batch" class="settings-grid-responsive">
               <div class="setting-item-responsive">
                 <label class="setting-label-responsive">开箱数量(10倍)</label>
                 <n-input-number v-model:value="batchSettings.boxCount" :min="10" :max="10000" :step="10" size="small" class="input-responsive" />
@@ -4943,10 +5263,10 @@
               </div>
             </div>
             
-            <n-divider title-placement="left" style="margin: 16px 0 12px 0">
+            <n-divider v-if="CAR_FEATURE_ENABLED" title-placement="left" style="margin: 16px 0 12px 0">
               <span style="font-size: 14px; font-weight: 600;">🚗 智能发车条件(0为不限制)</span>
             </n-divider>
-            <div class="settings-grid-responsive">
+            <div v-if="CAR_FEATURE_ENABLED" class="settings-grid-responsive">
               <div class="setting-item-responsive">
                 <label class="setting-label-responsive" title="总开关，开启后才会检查下方的自定义条件(金砖/招募令/白玉/刷新券)，关闭则只按保底品质判断">启用条件检查</label>
                 <n-switch v-model:value="batchSettings.smartDepartureEnabled" size="small" @update:value="autoSaveBatchSettings">
@@ -5009,22 +5329,23 @@
               </div>
             </div>
 
-            <n-divider title-placement="left" style="margin: 16px 0 12px 0">
+            <n-divider title-placement="left" style="margin: 16px 0 12px 0; cursor: pointer; user-select: none;" @click="toggleSection('saltField')">
               <span style="font-size: 14px; font-weight: 600;">🧂 盐场刨地 / 盐场布阵（轮转 / 并发 / 延迟）</span>
+              <n-icon class="section-caret" :class="{ collapsed: collapsedSections.saltField }"><ChevronDown /></n-icon>
             </n-divider>
-            <div style="font-size: 11px; color: var(--text-color-3); margin-bottom: 8px; line-height: 1.6;">
+            <div v-show="!collapsedSections.saltField" style="font-size: 11px; color: var(--text-color-3); margin-bottom: 8px; line-height: 1.6;">
               开启「轮转模式」后：每批 <strong>{{ batchSettings.saltFieldConcurrency > 0 ? batchSettings.saltFieldConcurrency : batchSettings.maxActive }}</strong> 个账号刨
               <strong>{{ batchSettings.saltFieldRotateMinutes }}</strong> 分钟 → 自动停止并关闭本批账号 → 执行下一批；
               所有勾选账号轮完一轮后{{ batchSettings.saltFieldRotateLoop ? '自动从第一批重新开始' : '即结束' }}，
               到 <strong>{{ batchSettings.saltFieldRotateEndTime }}</strong> 结束并关闭全部账号。关闭开关则维持原有的一次跑完。
             </div>
-            <div style="font-size: 11px; color: var(--text-color-3); margin-bottom: 8px; line-height: 1.6;">
+            <div v-show="!collapsedSections.saltField" style="font-size: 11px; color: var(--text-color-3); margin-bottom: 8px; line-height: 1.6;">
               「盐场布阵」不使用轮转时长，只按上面的「盐场并发数 / 账号启动间隔 / 批次间隔」分批推进：
               一批账号全部布阵完成并关闭连接后，间隔「批次间隔」再切下一批，直到勾选账号全部布阵完成。
               布阵只在盐场活动时间（每周六 20:00-21:00）内生效，手动执行与定时任务同样校验时间窗：
               非活动时间直接提示并跳过，切批时若已走出时间窗则停止并提示剩余未布阵账号。
             </div>
-            <div class="settings-grid-responsive">
+            <div v-show="!collapsedSections.saltField" class="settings-grid-responsive">
               <div class="setting-item-responsive">
                 <label class="setting-label-responsive" title="开启后按批次轮转刨地：每批N个账号刨X分钟→关闭本批→下一批；关闭则一次跑完所有勾选账号">轮转模式</label>
                 <n-switch v-model:value="batchSettings.saltFieldRotateEnabled" size="small" @update:value="autoSaveBatchSettings">
@@ -5069,11 +5390,14 @@
               <n-button size="tiny" quaternary type="primary" @click="resetDelaySettings" style="margin-left: 8px;">
                 恢复默认
               </n-button>
+              <n-button size="tiny" quaternary type="info" @click="applyIPBaseDelayDefaults" style="margin-left: 8px;">
+                IP默认
+              </n-button>
             </n-divider>
             <div style="font-size: 11px; color: var(--text-color-3); margin-bottom: 8px;">
               以下为旧版延迟设置，新功能已统一使用上方「功能模块延迟分组」。仅用于个别未迁移场景的兼容。
             </div>
-            <div class="settings-grid-responsive">
+            <div v-show="!collapsedSections.baseDelay" class="settings-grid-responsive">
               <div class="setting-item-responsive">
                 <label class="setting-label-responsive">命令延迟</label>
                 <n-input-number v-model:value="batchSettings.commandDelay" :min="100" :max="5000" :step="100" size="small" class="input-responsive" />
@@ -5089,6 +5413,9 @@
               <n-button size="tiny" quaternary type="primary" @click="resetModuleDelays" style="margin-left: 8px;">
                 恢复默认
               </n-button>
+              <n-button size="tiny" quaternary type="info" @click="applyIPModuleDelayDefaults" style="margin-left: 8px;">
+                IP默认
+              </n-button>
             </n-divider>
             <div class="settings-grid-responsive">
               <div class="setting-item-responsive" v-for="grp in delayGroupList" :key="grp.key">
@@ -5096,14 +5423,15 @@
                 <n-input-number v-model:value="batchSettings.delayGroups[grp.key]" :min="100" :max="10000" :step="100" size="small" class="input-responsive" />
               </div>
             </div>
-            <div style="font-size: 11px; color: var(--text-color-3); line-height: 1.5; margin-top: 6px;" v-for="grp in delayGroupList" :key="'desc-' + grp.key">
+            <div v-show="!collapsedSections.moduleDelay" style="font-size: 11px; color: var(--text-color-3); line-height: 1.5; margin-top: 6px;" v-for="grp in delayGroupList" :key="'desc-' + grp.key">
               <strong>{{ grp.label }}</strong>: {{ grp.desc }} → 涵盖: {{ grp.modules.join('、') }}
             </div>
 
-            <n-divider title-placement="left" style="margin: 16px 0 12px 0">
+            <n-divider title-placement="left" style="margin: 16px 0 12px 0; cursor: pointer; user-select: none;" @click="toggleSection('subTaskDelay')">
               <span style="font-size: 14px; font-weight: 600;">📝 子任务延迟 / 🎁 奖励领取 / ⭐ 星级挑战 / ⚡ 单账号加速</span>
+              <n-icon class="section-caret" :class="{ collapsed: collapsedSections.subTaskDelay }"><ChevronDown /></n-icon>
             </n-divider>
-            <div style="display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-start;">
+            <div v-show="!collapsedSections.subTaskDelay" style="display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-start;">
               <!-- 子任务间延迟 -->
               <div class="setting-item-responsive" style="flex: 1; min-width: 0; min-width: 140px;">
                 <label class="setting-label-responsive" title="日常任务中同一模块内每个子任务完成后的等待时间(ms)，设为0则子任务间无等待">子任务间(ms)</label>
@@ -5148,7 +5476,7 @@
                 </div>
               </div>
             </div>
-            <div style="font-size: 11px; color: var(--text-color-3); line-height: 1.5; margin-top: 4px;">
+            <div v-show="!collapsedSections.subTaskDelay" style="font-size: 11px; color: var(--text-color-3); line-height: 1.5; margin-top: 4px;">
               子任务间 {{ batchSettings.dailySubtaskDelay }}ms · 奖励领取间 {{ batchSettings.rewardClaimDelay }}ms · 星级挑战 {{ batchSettings.starChallengeCommandDelay }}ms · 
               <template v-if="batchSettings.singleAccountSpeedUp">
                 加速 {{ batchSettings.singleAccountMultiplier }}×（快速 {{ Math.round(batchSettings.delayGroups.fast * batchSettings.singleAccountMultiplier) }}ms，标准 {{ Math.round(batchSettings.delayGroups.normal * batchSettings.singleAccountMultiplier) }}ms，战斗 {{ Math.round(batchSettings.delayGroups.battle * batchSettings.singleAccountMultiplier) }}ms，重度 {{ Math.round(batchSettings.delayGroups.heavy * batchSettings.singleAccountMultiplier) }}ms）
@@ -5162,18 +5490,19 @@
             <div class="settings-grid-responsive">
               <div class="setting-item-responsive">
                 <label class="setting-label-responsive" title="勾选多个功能任务时，每完成一个任务后等待的时间（秒），0为不等待">任务间隔等待(秒)</label>
-                <n-input-number v-model:value="batchSettings.taskIntervalWait" :min="0" :max="600" :step="10" size="small" class="input-responsive" />
+                <n-input-number v-model:value="batchSettings.taskIntervalWait" :min="0" :max="600" :step="10" size="small" class="input-responsive" @update:value="autoSaveBatchSettings" />
               </div>
               <div class="setting-item-responsive">
                 <label class="setting-label-responsive" title="定时任务执行时，每完成一批账号后等待的时间（秒），0为不等待">批次间等待(秒)</label>
-                <n-input-number v-model:value="batchSettings.batchIntervalWait" :min="0" :max="600" :step="1" size="small" class="input-responsive" />
+                <n-input-number v-model:value="batchSettings.batchIntervalWait" :min="0" :max="600" :step="1" size="small" class="input-responsive" @update:value="autoSaveBatchSettings" />
               </div>
             </div>
             
-            <n-divider title-placement="left" style="margin: 16px 0 12px 0">
+            <n-divider title-placement="left" style="margin: 16px 0 12px 0; cursor: pointer; user-select: none;" @click="toggleSection('connection')">
               <span style="font-size: 14px; font-weight: 600;">🔗 连接设置</span>
+              <n-icon class="section-caret" :class="{ collapsed: collapsedSections.connection }"><ChevronDown /></n-icon>
             </n-divider>
-            <div class="settings-grid-responsive">
+            <div v-show="!collapsedSections.connection" class="settings-grid-responsive">
               <div class="setting-item-responsive">
                 <label class="setting-label-responsive">最大并发数</label>
                 <n-input-number v-model:value="batchSettings.maxActive" :min="1" :max="20" :step="1" size="small" class="input-responsive" />
@@ -5183,20 +5512,23 @@
                 <n-input-number v-model:value="batchSettings.connectionTimeout" :min="1000" :max="30000" :step="1000" size="small" class="input-responsive" />
               </div>
               <div class="setting-item-responsive">
+                <label class="setting-label-responsive" title="开启后，本轮跑完会统一冷却一段时间，再自动重跑连接失败的账号；关闭则连接失败直接判失败">失败账号自动补跑</label>
+                <n-switch v-model:value="batchSettings.retryConnectionFailures" size="small" @update:value="autoSaveBatchSettings">
+                  <template #checked>开</template>
+                  <template #unchecked>关</template>
+                </n-switch>
+              </div>
+              <div class="setting-item-responsive">
+                <label class="setting-label-responsive" title="每轮补跑开始前的等待时间（分钟），0 为不等立即补跑">补跑冷却(分钟)</label>
+                <n-input-number v-model:value="batchSettings.connectionRetryDelayMinutes" :min="0" :max="60" :step="1" size="small" class="input-responsive" :disabled="!batchSettings.retryConnectionFailures" />
+              </div>
+              <div class="setting-item-responsive">
+                <label class="setting-label-responsive" title="最多补跑几轮，仍失败才算最终失败；0 为不补跑">最大补跑轮数</label>
+                <n-input-number v-model:value="batchSettings.connectionRetryRounds" :min="0" :max="10" :step="1" size="small" class="input-responsive" :disabled="!batchSettings.retryConnectionFailures" />
+              </div>
+              <div class="setting-item-responsive">
                 <label class="setting-label-responsive">重连等待 (ms)</label>
                 <n-input-number v-model:value="batchSettings.reconnectDelay" :min="100" :max="10000" :step="100" size="small" class="input-responsive" />
-              </div>
-              <div class="setting-item-responsive">
-                <label class="setting-label-responsive" title="本轮账号全部跑完后，把因连接问题未完成的账号统一等待一段时间再自动重跑（限流多为短时窗口，冷却后往往就能连上）">连接失败自动补跑</label>
-                <n-switch v-model:value="batchSettings.retryConnectionFailures" size="small" @update:value="autoSaveBatchSettings" />
-              </div>
-              <div class="setting-item-responsive">
-                <label class="setting-label-responsive" title="补跑前的冷却时间，给服务端限流窗口留出恢复时间">补跑冷却(分钟)</label>
-                <n-input-number v-model:value="batchSettings.connectionRetryDelayMinutes" :min="0" :max="60" :step="1" size="small" class="input-responsive" :disabled="!batchSettings.retryConnectionFailures" @update:value="autoSaveBatchSettings" />
-              </div>
-              <div class="setting-item-responsive">
-                <label class="setting-label-responsive" title="最多补跑几轮（每轮之间再冷却一次），补跑仍失败的账号才最终判为失败">补跑轮数</label>
-                <n-input-number v-model:value="batchSettings.connectionRetryRounds" :min="0" :max="5" :step="1" size="small" class="input-responsive" :disabled="!batchSettings.retryConnectionFailures" @update:value="autoSaveBatchSettings" />
               </div>
             </div>
             
@@ -5204,6 +5536,9 @@
               <span style="font-size: 14px; font-weight: 600;">⚙️ 高级配置</span>
               <n-button size="tiny" quaternary type="primary" @click="resetAdvancedSettings" style="margin-left: 8px;">
                 恢复默认
+              </n-button>
+              <n-button size="tiny" quaternary type="info" @click="applyIPAdvancedDefaults" style="margin-left: 8px;">
+                IP默认
               </n-button>
             </n-divider>
             <div class="settings-grid-responsive">
@@ -5230,10 +5565,11 @@
             </div>
             
             <!-- 换皮闯关设置 + 功法赠送设置 -->
-            <n-divider title-placement="left" style="margin: 16px 0 12px 0">
+            <n-divider title-placement="left" style="margin: 16px 0 12px 0; cursor: pointer; user-select: none;" @click="toggleSection('skinGongfa')">
               <span style="font-size: 14px; font-weight: 600;">⚔️ 换皮闯关设置 | 💻 功法赠送设置</span>
+              <n-icon class="section-caret" :class="{ collapsed: collapsedSections.skinGongfa }"><ChevronDown /></n-icon>
             </n-divider>
-            <div class="settings-grid-responsive-3cols">
+            <div v-show="!collapsedSections.skinGongfa" class="settings-grid-responsive-3cols">
               
               <!-- 换皮闯关设置 -->
               <div class="setting-group-merged">
@@ -5252,10 +5588,11 @@
               </div>
             </div>
             
-            <n-divider title-placement="left" style="margin: 16px 0 12px 0">
+            <n-divider title-placement="left" style="margin: 16px 0 12px 0; cursor: pointer; user-select: none;" @click="toggleSection('pet')">
               <span style="font-size: 14px; font-weight: 600;">🐾 宠物合成设置</span>
+              <n-icon class="section-caret" :class="{ collapsed: collapsedSections.pet }"><ChevronDown /></n-icon>
             </n-divider>
-            <div class="settings-grid-responsive">
+            <div v-show="!collapsedSections.pet" class="settings-grid-responsive">
               <div class="setting-item-responsive">
                 <label class="setting-label-responsive" title="是否启用宠物合成等级限制">启用等级限制</label>
                 <n-switch v-model:value="batchSettings.petMergeMaxLevelEnabled" @update:value="autoSaveBatchSettings" />
@@ -5861,6 +6198,58 @@
             type="primary"
             @click="handleActivityExchangeBuy"
             :disabled="Object.values(activityExchangeSelections).filter(s => s.selected).length === 0 || isRunning"
+          >
+            开始购买
+          </n-button>
+        </div>
+      </div>
+    </n-modal>
+
+    <!-- 玄武商店多选购买弹窗 -->
+    <n-modal
+      v-model:show="showXuanwuShopModal"
+      preset="card"
+      title="玄武商店多选购买"
+      style="width: 90%; max-width: 520px"
+    >
+      <div class="settings-content">
+        <div style="margin-bottom: 16px;">
+          <div style="font-size: 14px; color: #666; margin-bottom: 12px;">
+            选择要购买的商品（可多选，商店第一层 + 宝库彩玉）：
+          </div>
+          <n-space vertical>
+            <div v-for="item in xuanwuShopSelections" :key="item.goodsId" style="display: flex; align-items: center; gap: 12px;">
+              <n-checkbox v-model:checked="item.selected">
+                <span>{{ item.name }} - 限购{{ item.maxCount }}次</span>
+              </n-checkbox>
+              <n-input-number
+                v-if="item.maxCount > 1"
+                v-model:value="item.count"
+                :min="1"
+                :max="item.maxCount"
+                :disabled="!item.selected"
+                size="small"
+                style="width: 100px"
+                placeholder="数量"
+                @update:value="handleXuanwuShopCountChange(item)"
+              />
+              <n-tag v-else size="small" type="info" :bordered="false" style="font-size: 11px;">限购1</n-tag>
+            </div>
+          </n-space>
+        </div>
+
+        <div style="margin-top: 16px; padding: 12px; background: #f5f5f5; border-radius: 4px;">
+          <div style="font-size: 12px; color: #999;">
+            已选 {{ xuanwuShopSelections.filter(s => s.selected).length }} 个商品
+          </div>
+        </div>
+
+        <div class="modal-actions" style="margin-top: 20px; text-align: right; display: flex; gap: 12px; justify-content: flex-end;">
+          <n-button @click="showXuanwuShopModal = false">取消</n-button>
+          <n-button
+            type="primary"
+            @click="handleXuanwuShopBuy"
+            :disabled="xuanwuShopSelections.filter(s => s.selected).length === 0 || isRunning"
           >
             开始购买
           </n-button>
@@ -6791,6 +7180,7 @@ import {
   boxTypeOptions,
   fishTypeOptions,
   formationOptions,
+  CAR_FEATURE_ENABLED,
   bossTimesOptions,
   dailyBossTimesOptions,
   availableTasks,
@@ -6838,6 +7228,7 @@ import {
   createTasksArena,
   createTasksStore,
   createTasksLegacy,
+  createTasksXuanwu,
 } from "@/utils/batch";
 import {
   DEFAULT_CAMP_CHALLENGE_SETTINGS,
@@ -6854,11 +7245,17 @@ import {
   CAMP_CLAIM_TYPE_OPTIONS,
   DEFAULT_CAMP_CLAIM_TYPES,
 } from "@/utils/batch/tasksHangUp.js";
+import {
+  DEFAULT_XUANWU_CLAIM_TYPES,
+  XUANWU_CLAIM_TYPE_OPTIONS,
+  XUANWU_SHOP_GOODS,
+} from "@/utils/xuanwuActivity";
 import CampChallengeConfig from "@/components/CampChallengeConfig.vue";
 import LazyMount from "@/components/LazyMount.vue";
 import BatchTaskCountdown from "@/components/BatchTaskCountdown.vue";
 import BatchNextTaskCountdown from "@/components/BatchNextTaskCountdown.vue";
-import { getModuleDelay, loadDelayGroups, saveDelayGroups, DELAY_GROUPS, DELAY_GROUP_LABELS, DELAY_GROUP_DESCRIPTIONS, DELAY_GROUP_MODULES, MODULE_DELAY_GROUP_MAP } from "@/utils/batch/delayManager";
+import ProxyPoolPanel from "@/components/Proxy/ProxyPoolPanel.vue";
+import { getModuleDelay, loadDelayGroups, saveDelayGroups, DELAY_GROUPS, DELAY_GROUP_LABELS, DELAY_GROUP_DESCRIPTIONS, DELAY_GROUP_MODULES, MODULE_DELAY_GROUP_MAP, awaitBatchInterval } from "@/utils/batch/delayManager";
 
 
 import { downloadFile } from "@/utils/imageExport";
@@ -7628,6 +8025,42 @@ const activityExchangeSelections = ref({
 
 const openActivityExchangeModal = () => {
   showActivityExchangeModal.value = true;
+};
+
+// ====== 玄武商店多选购买（商店第一层 + 宝库彩玉，统一走 activity_exchange）======
+const showXuanwuShopModal = ref(false);
+const xuanwuShopSelections = ref(XUANWU_SHOP_GOODS.map((g) => ({
+  goodsId: g.goodsId,
+  name: g.name,
+  maxCount: g.maxCount,
+  selected: g.defaultSelected ?? true,
+  count: g.defaultCount,
+})));
+
+const openXuanwuShopModal = () => {
+  showXuanwuShopModal.value = true;
+};
+
+const handleXuanwuShopCountChange = (item) => {
+  if (item.count > item.maxCount) item.count = item.maxCount;
+  if (item.count < 1) item.count = 1;
+  if (item.maxCount === 1) item.count = 1;
+};
+
+const handleXuanwuShopBuy = async () => {
+  const buyItems = xuanwuShopSelections.value
+    .filter((s) => s.selected)
+    .map((s) => ({ goodsId: s.goodsId, quantity: s.count }));
+  if (buyItems.length === 0) {
+    message.warning("请至少选择一个商品");
+    return;
+  }
+  showXuanwuShopModal.value = false;
+  const buyLabel = buyItems.map((b) => {
+    const g = XUANWU_SHOP_GOODS.find((x) => x.goodsId === b.goodsId);
+    return `${g?.name || b.goodsId}×${b.quantity}`;
+  }).join('、');
+  executeManualTaskWithRecord('batchXuanwuShopBuy', `玄武商店购买(${buyLabel})`, () => batchXuanwuShopBuy(buyItems));
 };
 
 const handleActivityExchangeCountChange = (suffix) => {
@@ -8716,11 +9149,27 @@ const handleApexGuess = async () => {
 const settingsHelperLoading = ref(false);
 const settingsHelperMembers = ref([]);
 
-// 黑市采购清单区块折叠状态（默认收起）
-const purchaseListCollapsed = ref(true);
+// 账号「任务设置」弹窗各模块折叠状态（默认常用模块展开、低频模块收起）
+const settingsSections = reactive({
+  formation: false,
+  fightCount: false,
+  featureSwitch: true,
+  purchaseList: true,
+  security: true,
+  campChallenge: true,
+  helperPreset: true,
+});
+
+const toggleSettingsSection = (key) => {
+  if (key in settingsSections) {
+    settingsSections[key] = !settingsSections[key];
+  }
+};
 
 // Settings Modal State
 const showSettingsModal = ref(false);
+// 代理池管理弹窗
+const showProxyPoolModal = ref(false);
 const currentSettingsTokenId = ref(null);
 const currentSettingsTokenName = ref("");
 const currentSettings = reactive({
@@ -8846,6 +9295,8 @@ const formatDate = (dateStr) => {
 const showHelperModal = ref(false);
 const showConsumeModal = ref(false);
 const showGoldFishStatsModal = ref(false);
+const showUseActivityItemModal = ref(false);
+const useActivityItemIdInput = ref(null);
 const helperType = ref("box"); // 'box' | 'fish' | 'recruit'
 const boxCountInfo = ref(null);  // 背包宝箱数量显示
 const helperSettings = reactive({
@@ -8856,11 +9307,48 @@ const helperSettings = reactive({
   weeklyMarketItems: [],  // 黑市周购买的商品列表
   fragmentPackItems: [],  // 选中的碎片礼包 itemId 数组
   cdkCode: '',  // 兑换码
-  cheerQty: 0,  // 挥鼓助威数量，0=全部
+  cheerQty: 0,  // 消耗助威道具数量，0=全部
+  cheerItemId: null,  // 消耗助威道具ID（必填，自动同步消耗活动卡片设置）
+});
+
+// 「使用消耗活动道具」：已设置道具ID则直接执行，未设置则弹窗要求先输入ID再执行
+const requestUseActivityItem = () => {
+  const saved = Number(localStorage.getItem('consume_activity_item_id')) || 0;
+  if (saved > 0) {
+    executeManualTaskWithRecord('batchUseActivityItem', '使用消耗活动道具', batchUseActivityItem);
+    return;
+  }
+  useActivityItemIdInput.value = null;
+  showUseActivityItemModal.value = true;
+};
+
+const confirmUseActivityItem = () => {
+  const id = Number(useActivityItemIdInput.value) || 0;
+  if (id <= 0) {
+    message.warning("请输入消耗活动道具ID后再执行");
+    return;
+  }
+  localStorage.setItem('consume_activity_item_id', String(id));
+  showUseActivityItemModal.value = false;
+  addLog({ time: new Date().toLocaleTimeString(), message: `已保存消耗活动道具ID: ${id}（批量任务将同步使用）`, type: "info" });
+  executeManualTaskWithRecord('batchUseActivityItem', '使用消耗活动道具', batchUseActivityItem);
+};
+
+// 道具ID历史记录（与消耗活动卡片共用同一份 localStorage 记录）
+const activityItemIdHistoryOptions = computed(() => {
+  try {
+    const raw = JSON.parse(localStorage.getItem('consume_activity_item_id_history') || '[]');
+    return (Array.isArray(raw) ? raw : [])
+      .map(Number)
+      .filter((n) => Number.isFinite(n) && n > 0)
+      .map((id) => ({ label: `ID ${id}`, value: id }));
+  } catch (_) {
+    return [];
+  }
 });
 
 const helperModalTitle = computed(() => {
-  const titles = { box: "批量开宝箱", fish: "批量钓鱼", recruit: "批量招募", pointsBox: "一键宝箱周开箱", weeklyMarket: "黑市周购买", fragmentPack: "碎片礼包选择", cdk: "兑换码领取", cheer: "挥鼓助威消耗" };
+  const titles = { box: "批量开宝箱", fish: "批量钓鱼", recruit: "批量招募", pointsBox: "一键宝箱周开箱", weeklyMarket: "黑市周购买", fragmentPack: "碎片礼包选择", cdk: "兑换码领取", cheer: "消耗助威道具" };
   return titles[helperType.value] || "批量助手";
 });
 
@@ -9264,6 +9752,25 @@ for (const merchantId in goldItemsConfig) {
   });
 }
 
+// 任务设置弹窗各分组折叠状态（默认全部展开；仅影响显示，不影响已保存的配置值）
+const collapsedSections = reactive({
+  batch: false,
+  smartDeparture: false,
+  saltField: true,
+  baseDelay: false,
+  moduleDelay: false,
+  subTaskDelay: false,
+  timerTask: false,
+  connection: false,
+  advanced: false,
+  skinGongfa: false,
+  pet: false,
+  system: false,
+});
+const toggleSection = (key) => {
+  collapsedSections[key] = !collapsedSections[key];
+};
+
 const batchSettings = reactive({
   dreamPurchaseList: defaultDreamPurchaseList,
   boxCount: 100,
@@ -9328,10 +9835,10 @@ const batchSettings = reactive({
   carMinColor: 4,
   connectionTimeout: 30000,
   reconnectDelay: 5000,
-  // ✅ 连接失败账号自动补跑：本轮账号全部跑完后统一冷却，再重跑连接失败的账号
-  retryConnectionFailures: true,   // 开关（关闭后连接失败的账号本轮直接判失败）
-  connectionRetryDelayMinutes: 5,  // 补跑前的冷却时间（分钟），给服务端限流窗口留出恢复时间
-  connectionRetryRounds: 2,        // 最多补跑轮数（每轮之间再冷却一次），仍失败才最终判失败
+  // 连接失败账号「登记 → 冷却 → 自动补跑」
+  retryConnectionFailures: true,      // 总开关：开启后本轮结束后自动补跑连接失败的账号
+  connectionRetryDelayMinutes: 5,     // 每轮补跑前的冷却分钟数（0 = 不等待，立即补跑）
+  connectionRetryRounds: 2,           // 最多补跑轮数（0 = 不补跑，连接失败直接判失败）
   maxLogEntries: 1000,
   // 批量任务超时时间配置（单位：分钟）
   batchTaskTimeout: 240, // 默认 4 小时，可在此调整
@@ -9352,7 +9859,7 @@ const batchSettings = reactive({
   tokensPerPage: 20,      // 账号每页显示数量
   logPageSize: 100,       // 日志虚拟滚动每页数量
   // 高级配置
-  defaultCommandTimeout: 5000,      // 默认命令超时时间(ms)
+  defaultCommandTimeout: 8000,      // 默认命令超时时间(ms) — 5s 在并发批量时偏紧，8s 更稳
   battleCommandTimeout: 12000,      // 战斗命令超时时间(ms)
   defaultRetryCount: 2,             // 默认重试次数
   retryDelay: 10000,                 // 重试延迟(ms)
@@ -9413,6 +9920,10 @@ const loadBatchSettings = () => {
         batchSettings.delayGroups = { fast: 2000, normal: 3000, battle: 3000, heavy: 5000 };
       }
       Object.assign(batchSettings, parsed);
+      // 迁移：旧版默认 5000ms 在并发批量时偏紧，老用户配置一次性升到 8000ms
+      if (batchSettings.defaultCommandTimeout === 5000) {
+        batchSettings.defaultCommandTimeout = 8000;
+      }
       // 确保运行时标志不被持久化
       batchSettings.singleAccountMode = false;
       
@@ -9529,6 +10040,49 @@ const resetAdvancedSettings = () => {
     batchSettings[key] = defaultBatchSettings[key];
   });
   message.success("高级配置已恢复默认值");
+};
+
+// IP 代理模式推荐值：连接设置 + 高级配置
+// 代理 RTT 高、建连慢：拉长连接/命令超时，加快重连与重试节奏，开启失败补跑兜底
+const applyIPAdvancedDefaults = () => {
+  batchSettings.maxActive = 10;
+  batchSettings.connectionTimeout = 30000;
+  batchSettings.retryConnectionFailures = true;
+  batchSettings.connectionRetryDelayMinutes = 1;
+  batchSettings.connectionRetryRounds = 2;
+  batchSettings.reconnectDelay = 100;
+  batchSettings.defaultCommandTimeout = 15000;
+  batchSettings.battleCommandTimeout = 20000;
+  batchSettings.defaultRetryCount = 2;
+  batchSettings.retryDelay = 500;
+  batchSettings.accountRetryInterval = 500;
+  autoSaveBatchSettings();
+  message.success("已切换为 IP 代理推荐设置（连接设置 + 高级配置）");
+};
+
+// IP 代理模式推荐值：基础延迟（旧版兼容）
+// 根据当前设置图，IP 默认全部设为 100ms
+const applyIPBaseDelayDefaults = () => {
+  batchSettings.commandDelay = 100;
+  batchSettings.taskDelay = 100;
+  batchSettings.starChallengeCommandDelay = 100;
+  batchSettings.actionDelay = 100;
+  batchSettings.battleDelay = 100;
+  batchSettings.refreshDelay = 100;
+  batchSettings.longDelay = 100;
+  autoSaveBatchSettings();
+  message.success("已切换为 IP 代理默认设置（基础延迟：100ms）");
+};
+
+// IP 代理模式推荐值：功能模块延迟分组
+// 根据当前设置图，IP 默认全部设为 100ms
+const applyIPModuleDelayDefaults = () => {
+  batchSettings.delayGroups.fast = 100;
+  batchSettings.delayGroups.normal = 100;
+  batchSettings.delayGroups.battle = 100;
+  batchSettings.delayGroups.heavy = 100;
+  autoSaveBatchSettings();
+  message.success("已切换为 IP 代理默认设置（功能模块延迟分组：100ms）");
 };
 
 // Open batch settings modal
@@ -9880,6 +10434,8 @@ const taskForm = reactive({
   selectedTokens: [], // Selected token IDs
   selectedTasks: [], // Selected task function names
   enabled: true, // Whether the task is enabled
+  activityItemId: null, // 消耗活动道具ID（定时任务级，供 batchUseActivityItem 使用）
+  cheerItemId: null, // 消耗助威道具ID（定时任务级，供 batchAutumnUseItem 使用）
   offlineTimeEnabled: false, // 是否启用不上线时段
   // 推图任务专属字段
   pushStartTime: null, // 推图开始时间（HH:mm时间戳）
@@ -9950,6 +10506,8 @@ const taskForm = reactive({
   },
   boxWeeklyRewards: {5: 1}, // 宝箱周自选大奖配置，默认珍珠 1 次
   arenaFightCount: 3, // 竞技场战斗次数配置
+  activityItemId: null, // 消耗活动道具ID（定时任务级）
+  cheerItemId: null, // 消耗助威道具ID（定时任务级）
   genieChallenge: { genieIds: [1, 2, 3, 4], formation: 1, dailyLimit: 10 }, // 灯神挑战任务级配置
   deepSeaChallenge: { formation: 1, weeklyLimit: 10 }, // 深海挑战任务级配置（阵容始终取账号设置"灯神预设阵容"，每周一刷新 10 次上限）
   campChallenge: null, // 营地挑战任务级配置（null 时各账号按任务设置中的营地挑战预设执行，未单独保存则按应用默认，出战阵容=盐场蟠桃预设）
@@ -9978,6 +10536,8 @@ const taskForm = reactive({
   saltRoadLegionName: '', // 天宫助威预选军团名（显示用）
   bookUpgradeTypes: ['hero', 'fish', 'skin'], // 图鉴升星类型: hero=英雄, fish=鱼灵, skin=皮肤
   campClaimTypes: [...DEFAULT_CAMP_CLAIM_TYPES], // 营地奖励领取类型: task=任务奖励, prestige=声望, bonfire=篝火抽奖（默认前两项）
+  xuanwuClaimTypes: [...DEFAULT_XUANWU_CLAIM_TYPES], // 玄武活动领取项: free/sign/lottery/daily/phase/pass（默认勾选），lotteryMulti=多次赐福抽奖（默认不勾选）
+  xuanwuShopItems: {}, // 玄武商店购买配置（key=goodsId，条目由任务配置卡片按需创建，见 taskXuanwuShopItem）
   simplifiedDailyItems: SIMPLIFIED_TASK_ITEMS.map(item => item.key), // 日常精简补齐勾选的任务项（默认全选）
   maxActive: 0, // 任务级并发控制：0=使用全局设置，>0=使用此任务的并发数
 });
@@ -10053,7 +10613,6 @@ const taskGroupDefinitions = [
   { name: 'daily', label: '日常', tasks: ['startBatch', 'batchSimplifiedDaily', 'claimHangUpRewards', 'batchAddHangUpTime', 'batchHangUpUpgrade', 'resetBottles', 'batchlingguanzi', 'batchStudy', 'batcharenafight', 'batchSmartSendCar', 'batchClaimCars', 'batchCarResearchUpgrade', 'store_purchase', 'batch_mail_claim_and_cleanup'] },
   { name: 'welfare', label: '福利', tasks: ['charge_claimaddup_rewards', 'collection_claimfreereward', 'gacha_drawreward', 'claim_recruit_welfare', 'pkroom_appoint', 'saltcup26_openstarpack_use'] },
   { name: 'dungeon', label: '副本', tasks: ['climbTower', 'batchmengjing', 'skinChallenge', 'skinTreasure', 'newSkinChallenge', 'newSkinTreasure', 'batchClaimPeachTasks', 'batchBuyDreamItems', 'batchGenieChallenge', 'batchDeepSeaChallenge'] },
-  { name: 'baoku', label: '宝库', tasks: ['batchbaoku13', 'batchbaoku45'] },
   { name: 'weirdTower', label: '怪异塔', tasks: ['climbWeirdTower', 'batchUseItems', 'batchMergeItems', 'batchClaimFreeEnergy', 'claim_weird_tower_all', 'claim_weird_tower_pass'] },
   { name: 'illustration', label: '图鉴', tasks: ['openHeroFourSaintsModal', 'batchHeroUpgrade', 'batchBookUpgrade', 'batchFishUpgrade', 'batchClaimStarRewards', 'batchCollectionActivate'] },
   { name: 'club', label: '俱乐部', tasks: ['batchclubsign', 'batchLegionSignup', 'batchClubSignup', 'batchAirdropChallenge', 'batchAirdropClaim', 'batchSaltFieldDig', 'batchSaltFieldLineup', 'batchPayloadSignup', 'switchSaltFieldPeachFormation', 'batchCampChallenge'] },
@@ -10064,7 +10623,8 @@ const taskGroupDefinitions = [
   { name: 'monthly', label: '月度', tasks: ['batchTopUpFish', 'batchTopUpArena', 'claim_guess_coin', 'legion_buy_store_items', 'batchSaltRoadCheer', 'batchApexGuess', 'batchApexGuessClaim'] },
   // 注：原列有 batchApexCheer，但代码里并不存在该函数（助威只能通过弹窗交互完成），
   // 且 availableTasks 也没有对应项，属死条目，移除以免误导
-  { name: 'consumeActivity', label: '消耗活动', tasks: ['batchConsumeActivity', 'batchClaimConsumeRewards', 'batchUseActivityItem', 'batchActivityExchange', 'batchAutumnUseItem'] }
+  { name: 'consumeActivity', label: '消耗活动', tasks: ['batchConsumeActivity', 'batchClaimConsumeRewards', 'batchUseActivityItem', 'batchActivityExchange', 'batchAutumnUseItem', 'batchXuanwuClaim', 'batchXuanwuShopBuy'] },
+  { name: 'baoku', label: '宝库', tasks: ['batchbaoku13', 'batchbaoku45'] }
 ];
 
 // 计算属性，根据 taskGroupDefinitions 将 availableTasks 分组
@@ -10490,6 +11050,8 @@ const cancelTaskEdit = () => {
     taskForm.saltRoadLegionName = '';
     taskForm.bookUpgradeTypes = ['hero', 'fish', 'skin'];
     taskForm.campClaimTypes = [...DEFAULT_CAMP_CLAIM_TYPES];
+    taskForm.xuanwuClaimTypes = [...DEFAULT_XUANWU_CLAIM_TYPES];
+    taskForm.xuanwuShopItems = {};
     taskForm.maxActive = 0;
     taskForm.fragmentPackItems = [3007, 3005, 3006, 3008, 3009, 3011, 3012, 35011, 3001, 3002, 3010, 37005];
     taskSaltRoadOpponents.value = [];
@@ -10523,6 +11085,9 @@ const openTaskModal = () => {
     10: { selected: false, count: 20, label: "进阶石", min: 1, max: 20 },
     11: { selected: false, count: 20, label: "精铁", min: 1, max: 20 },
   };
+
+  // 玄武商店购买配置：置空，配置卡片按需懒创建条目
+  taskForm.xuanwuShopItems = {};
   
   // 直接赋值黑市商品配置
   taskForm.weeklyMarketItems = {
@@ -10620,7 +11185,10 @@ const openTaskModal = () => {
   taskForm.saltRoadLegionName = '';
   taskForm.bookUpgradeTypes = ['hero', 'fish', 'skin'];
   taskForm.campClaimTypes = [...DEFAULT_CAMP_CLAIM_TYPES];
+  taskForm.xuanwuClaimTypes = [...DEFAULT_XUANWU_CLAIM_TYPES];
   taskForm.maxActive = 0;
+  taskForm.activityItemId = null;
+  taskForm.cheerItemId = null;
   // 灯神挑战任务级配置
   taskForm.genieChallenge = { genieIds: [1, 2, 3, 4], formation: 1, dailyLimit: 10 };
   // 深海挑战任务级配置
@@ -10836,8 +11404,14 @@ const editTask = (task) => {
     saltRoadLegionName: task.saltRoadLegionName || '',
     bookUpgradeTypes: task.bookUpgradeTypes && task.bookUpgradeTypes.length > 0 ? [...task.bookUpgradeTypes] : ['hero', 'fish', 'skin'],
     campClaimTypes: task.campClaimTypes && task.campClaimTypes.length > 0 ? [...task.campClaimTypes] : [...DEFAULT_CAMP_CLAIM_TYPES],
+    xuanwuClaimTypes: task.xuanwuClaimTypes && task.xuanwuClaimTypes.length > 0 ? [...task.xuanwuClaimTypes] : [...DEFAULT_XUANWU_CLAIM_TYPES],
+    // 玄武商店购买配置（老任务无该字段时为空对象，配置卡片按需补全条目）
+    xuanwuShopItems: task.xuanwuShopItems ? JSON.parse(JSON.stringify(task.xuanwuShopItems)) : {},
     simplifiedDailyItems: task.simplifiedDailyItems && task.simplifiedDailyItems.length > 0 ? [...task.simplifiedDailyItems] : SIMPLIFIED_TASK_ITEMS.map(item => item.key),
     arenaFightCount: task.arenaFightCount || 3, // 竞技场战斗次数配置
+    // 消耗活动道具ID / 消耗助威道具ID（定时任务级，未配置时为 null，执行时取全局已保存的值）
+    activityItemId: Number(task.activityItemId) > 0 ? Number(task.activityItemId) : null,
+    cheerItemId: Number(task.cheerItemId) > 0 ? Number(task.cheerItemId) : null,
     maxActive: task.maxActive !== undefined ? task.maxActive : 0, // 任务级并发控制：0=使用全局
     // 灯神挑战配置兜底（老任务无该字段时为 undefined，须补默认）
     genieChallenge: task.genieChallenge && Array.isArray(task.genieChallenge.genieIds)
@@ -11163,8 +11737,12 @@ const saveTask = () => {
     saltRoadLegionName: taskForm.saltRoadLegionName || '',
     bookUpgradeTypes: [...(taskForm.bookUpgradeTypes || ['hero', 'fish', 'skin'])],
     campClaimTypes: [...(taskForm.campClaimTypes || DEFAULT_CAMP_CLAIM_TYPES)],
+    xuanwuClaimTypes: [...(taskForm.xuanwuClaimTypes || DEFAULT_XUANWU_CLAIM_TYPES)],
+    xuanwuShopItems: JSON.parse(JSON.stringify(taskForm.xuanwuShopItems || {})),
     simplifiedDailyItems: [...(taskForm.simplifiedDailyItems || SIMPLIFIED_TASK_ITEMS.map(item => item.key))],
     arenaFightCount: taskForm.arenaFightCount || 3, // 竞技场战斗次数配置
+    activityItemId: Number(taskForm.activityItemId) || 0, // 消耗活动道具ID（定时任务级）
+    cheerItemId: Number(taskForm.cheerItemId) || 0, // 消耗助威道具ID（定时任务级）
     maxActive: taskForm.maxActive || 0, // 任务级并发控制：0=使用全局设置
     // 灯神挑战任务级配置
     genieChallenge: {
@@ -13937,8 +14515,8 @@ const healthCheck = () => {
         window.location.reload();
       } else {
          console.log(`[${new Date().toISOString()}] Scheduled refresh postponed: ${refreshCheck.reason}, will refresh after task completion`);
-         // 标记需要在任务完成后刷新
-         shouldRefreshAfterTask.value = true;
+        // 标记需要在任务完成后刷新（含推迟原因与起始时间，便于排查「定时刷新不生效」）
+        markRefreshPostponed(refreshCheck.reason);
       }
     }
   }
@@ -13947,21 +14525,48 @@ const healthCheck = () => {
 // ✅ Cron 定时刷新检查（原实现在 healthCheck 中每5分钟才检查一次，而 Cron 最小粒度为分钟，
 // 5分钟的检查点几乎无法命中目标分钟 → 定时刷新永不生效。改为在调度器每10秒的 tick 中检查）
 let lastCronRefreshMinute = -1;
-const checkCronRefresh = () => {
-  if (!batchSettings.enableCronRefresh || !batchSettings.cronRefreshExpression) return;
-  const now = new Date();
-  let matched = false;
+// ✅ 上一次 tick 的时间戳：页面切后台/最小化时浏览器会把 10 秒定时器节流到 1 分钟以上，
+// 整分钟可能被跳过（表现为「定时刷新有时生效有时完全不生效」），据此做跨分钟补偿
+let lastCronTickAt = 0;
+const CRON_CATCHUP_GAP_MS = 90 * 1000;
+
+// 指定时间戳所在分钟是否命中 Cron 表达式（解析失败按未命中处理，不阻塞调度器）
+const cronMinuteMatches = (ts) => {
   try {
-    matched = matchesCronExpression(batchSettings.cronRefreshExpression, now);
+    return matchesCronExpression(batchSettings.cronRefreshExpression, new Date(ts));
   } catch (e) {
+    return false;
+  }
+};
+
+const checkCronRefresh = () => {
+  const now = Date.now();
+  if (!batchSettings.enableCronRefresh || !batchSettings.cronRefreshExpression) {
+    lastCronTickAt = now;
     return;
   }
-  if (!matched) return;
+  const nowMinute = Math.floor(now / 60000);
+  let hitMinute = -1;
+
+  if (cronMinuteMatches(now)) {
+    hitMinute = nowMinute;
+  } else if (lastCronTickAt && now - lastCronTickAt > CRON_CATCHUP_GAP_MS) {
+    // ✅ 补偿触发：tick 间隔异常（后台节流 / 休眠 / 长任务阻塞）时，回扫这段时间内被跳过的分钟，
+    // 只要其中有一分钟命中就补刷一次（+1s 保证落在该分钟内，避免边界算到上一分钟）
+    for (let m = Math.floor(lastCronTickAt / 60000); m <= nowMinute; m++) {
+      if (cronMinuteMatches(m * 60000 + 1000)) {
+        hitMinute = m;
+        break;
+      }
+    }
+  }
+  lastCronTickAt = now;
+
+  if (hitMinute < 0) return;
 
   // ✅ 防重复：10秒tick在同一命中分钟内会多次匹配，同一分钟只触发一次刷新
-  const minute = Math.floor(now.getTime() / 60000);
-  if (lastCronRefreshMinute === minute) return;
-  lastCronRefreshMinute = minute;
+  if (lastCronRefreshMinute === hitMinute) return;
+  lastCronRefreshMinute = hitMinute;
 
   const refreshCheck = isSafeToRefreshPage();
   if (refreshCheck.safe) {
@@ -13969,8 +14574,61 @@ const checkCronRefresh = () => {
     window.location.reload();
   } else {
     console.log(`[${new Date().toISOString()}] Cron refresh postponed: ${refreshCheck.reason}, will refresh after task completion`);
-    shouldRefreshAfterTask.value = true;
+    markRefreshPostponed(refreshCheck.reason);
   }
+};
+
+// ✅ 推迟刷新统一处理：命中刷新时若有任务在跑，先记一笔，等所有任务结束后由调度器 tick 补刷
+let postponedRefreshAt = 0;
+let postponedRefreshReason = "";
+let lastPostponedNoticeAt = 0;
+
+const markRefreshPostponed = (reason) => {
+  shouldRefreshAfterTask.value = true;
+  if (!postponedRefreshAt) {
+    postponedRefreshAt = Date.now();
+    postponedRefreshReason = reason;
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: `⏳ 定时刷新已推迟（${reason}），任务结束后自动刷新`,
+      type: "warning",
+    });
+  }
+};
+
+const flushPostponedRefresh = () => {
+  if (!shouldRefreshAfterTask.value) return;
+  const check = isSafeToRefreshPage();
+  if (!check.safe) {
+    // 长时间刷不掉（如账号任务持续活跃）：每 10 分钟提示一次，避免「不生效」却无任何线索
+    const waited = postponedRefreshAt ? Date.now() - postponedRefreshAt : 0;
+    if (waited > 20 * 60 * 1000 && Date.now() - lastPostponedNoticeAt > 10 * 60 * 1000) {
+      lastPostponedNoticeAt = Date.now();
+      addLog({
+        time: new Date().toLocaleTimeString(),
+        message: `⚠️ 定时刷新已推迟 ${Math.floor(waited / 60000)} 分钟仍未执行（初始原因：${postponedRefreshReason || "未知"}，当前：${check.reason}）`,
+        type: "warning",
+      });
+    }
+    return;
+  }
+  shouldRefreshAfterTask.value = false;
+  postponedRefreshAt = 0;
+  postponedRefreshReason = "";
+  lastPostponedNoticeAt = 0;
+  addLog({
+    time: new Date().toLocaleTimeString(),
+    message: `✅ 所有任务已完成，定时刷新页面将在 3 秒后执行...`,
+    type: "info",
+  });
+  setTimeout(() => {
+    // 再次确认没有新任务启动
+    if (isSafeToRefreshPage().safe) {
+      window.location.reload();
+    } else {
+      markRefreshPostponed("刷新前检测到新任务");
+    }
+  }, 3000);
 };
 
 // Start the scheduler
@@ -13990,6 +14648,10 @@ const startScheduler = () => {
       // ✅ Cron 定时刷新：必须在调度器 tick 中检查（分钟粒度需 10 秒精度才能命中），
       // 且要放在下方 tasksToRun 空判断的 early return 之前
       checkCronRefresh();
+
+      // ✅ 补刷之前被推迟的刷新：同样必须放在 tasksToRun 空判断之前。
+      // 此前该兜底在「没有启用任何定时任务」时被 return 挡住，Cron 定时刷新一旦被推迟就永远不会补刷
+      flushPostponedRefresh();
 
       // ✅ 残留占用状态自愈（10 秒粒度）：标记还在但长时间无任何进度推进、账号也无消息活动 →
       // 静默清理，避免残留积累到用户手动点「开始日常批量」时才被清理并弹出「正在执行/已抢占」提示
@@ -14197,23 +14859,7 @@ const startScheduler = () => {
     
       // ✅ 调度器统一处理延迟刷新：在所有任务处理和队列处理完毕后，检查是否需要刷新页面
       // ✅ 使用统一的刷新安全检查（含账号任务活跃度与即将触发的定时任务）
-      if (shouldRefreshAfterTask.value && isSafeToRefreshPage().safe) {
-        console.log(`[${new Date().toISOString()}] All tasks completed, executing postponed page refresh from scheduler tick`);
-        shouldRefreshAfterTask.value = false;
-        addLog({
-          time: new Date().toLocaleTimeString(),
-          message: `✅ 所有任务已完成，定时刷新页面将在 3 秒后执行...`,
-          type: "info",
-        });
-        setTimeout(() => {
-          // 再次确认没有新任务启动
-          if (isSafeToRefreshPage().safe) {
-            window.location.reload();
-          } else {
-            shouldRefreshAfterTask.value = true; // 重新标记，等待下次调度器检查
-          }
-        }, 3000);
-      }
+      flushPostponedRefresh();
     } catch (error) {
       console.error(
         `[${new Date().toISOString()}] Error in task scheduler:`,
@@ -14449,12 +15095,9 @@ onMounted(() => {
     currentTime.value = new Date();
   }, 30000);
 
-  // ✅ 检查是否有跨页面刷新遗留的「连接失败账号补跑计划」（等待冷却到点后自动重跑失败账号）
-  try {
-    maybeResumeConnectionRetryPlan();
-  } catch (e) {
-    console.error("[补跑] 恢复补跑计划失败:", e);
-  }
+  // ⚠️ 不要在这里清 batch-connection-retry-plan：定时任务的「刷新页面再补跑」依赖它跨刷新存活。
+  // 陈旧/失效计划的清理交给 resumeSingleRetryPlan（超 2 小时、任务已删、账号已删、连续 3 次未正常结束）。
+  maybeResumeConnectionRetryPlan();
 });
 
 // 监听路由变化：从战斗页返回时自动打开十殿挑战 Modal
@@ -14774,24 +15417,6 @@ const executeScheduledTask = async (task, options = {}) => {
     shouldStop.value = false;
   }
 
-  // ✅ 初始化本轮「连接失败账号补跑」上下文
-  // - 正常启动：round=0，本轮跑完后若有失败账号 → 写入第 1 轮补跑计划并刷新页面
-  // - 补跑重入（options.resume）：round=计划的轮次编号，本轮再失败才允许写下一轮，避免无限重跑
-  const _resumePlan = options.resume ? readRetryPlan(task.id) : null;
-  const _retryMaxRounds = batchSettings.retryConnectionFailures === false
-    ? 0
-    : Math.max(0, Number(batchSettings.connectionRetryRounds ?? 2) || 0);
-  currentRetryContext = {
-    taskId: task.id,
-    taskName: task.name,
-    maxRounds: _retryMaxRounds,
-    cooldownMs: Math.max(0, Number(batchSettings.connectionRetryDelayMinutes ?? 5) || 0) * 60000,
-    round: _resumePlan ? Math.max(1, Number(_resumePlan.pendingRound) || 1) : 0,
-  };
-  runLevelFailureAccumulator.clear(); // 每个定时任务都从干净状态统计，避免互相串味
-  // 计划接管期间，页内不再自我等待：一个定时任务有 N 个功能模块时会各自等一次 5 分钟，叠加成几十分钟
-  suppressInPageRetry = _retryMaxRounds > 0;
-
   // ✅ 记录总执行开始时间
   const totalStartTime = Date.now();
 
@@ -14853,12 +15478,8 @@ const executeScheduledTask = async (task, options = {}) => {
       return;  // ✅ finally 块会清理状态
     }
 
-    // ✅ 补跑重入时只跑计划里的失败账号（options.onlyTokens），其余情况跑任务配置的全部账号
-    availableTokens = (
-      Array.isArray(options.onlyTokens) && options.onlyTokens.length > 0
-        ? options.onlyTokens
-        : (task.connectedTokens || task.selectedTokens)
-    ).filter((tokenId) => {
+    // 跑任务配置的全部账号（过滤掉已删除的 Token）
+    availableTokens = (task.connectedTokens || task.selectedTokens).filter((tokenId) => {
       return tokens.value.some((t) => t.id === tokenId);
     });
 
@@ -15620,6 +16241,59 @@ const executeScheduledTask = async (task, options = {}) => {
             // 「当前定时任务的占用者就是调用方自己」，不会把自己的占用当成别人的来抢占释放
             _inScheduledSubtaskCall = true;
             try {
+            // 未配置道具ID时跳过本任务（不是循环体内，用 return 而非 continue）
+            const markTaskSkipped = () => {
+              const rec = taskExecutionRecords.value[taskRecordIndex];
+              if (rec) {
+                rec.endTime = Date.now();
+                rec.elapsedStr = "0秒";
+                rec.status = "fail";
+                rec.runningCount = 0;
+                rec.progressPercent = 100;
+              }
+              saveTaskExecutionRecordsToStorage();
+            };
+
+            // 消耗活动相关任务：先把道具ID同步到 localStorage（任务级配置优先，其次取全局已保存值）
+            // 任务函数内部统一从 localStorage 读取，实现与消耗活动卡片/批量页按钮一致
+            if (taskName === 'batchUseActivityItem') {
+              const id = Number(task.activityItemId) || Number(localStorage.getItem('consume_activity_item_id')) || 0;
+              if (id > 0) {
+                localStorage.setItem('consume_activity_item_id', String(id));
+                addLog({
+                  time: new Date().toLocaleTimeString(),
+                  message: `🎁 使用消耗活动道具ID: ${id}`,
+                  type: "info",
+                });
+              } else {
+                addLog({
+                  time: new Date().toLocaleTimeString(),
+                  message: `⚠️ 未配置消耗活动道具ID（请在定时任务配置卡或消耗活动卡片中填写），跳过「使用消耗活动道具」`,
+                  type: "warning",
+                });
+                markTaskSkipped();
+                return;
+              }
+            } else if (taskName === 'batchAutumnUseItem') {
+              const id = Number(task.cheerItemId) || Number(localStorage.getItem('consume_cheer_item_id')) || 0;
+              if (id > 0) {
+                localStorage.setItem('consume_cheer_item_id', String(id));
+                addLog({
+                  time: new Date().toLocaleTimeString(),
+                  message: `🥁 消耗助威道具ID: ${id}`,
+                  type: "info",
+                });
+              } else {
+                addLog({
+                  time: new Date().toLocaleTimeString(),
+                  message: `⚠️ 未配置消耗助威道具ID（请在定时任务配置卡或消耗活动卡片中填写），跳过「消耗助威道具」`,
+                  type: "warning",
+                });
+                markTaskSkipped();
+                return;
+              }
+            }
+
             if (
               [
                 "batchOpenBox",
@@ -15895,6 +16569,51 @@ const executeScheduledTask = async (task, options = {}) => {
                 type: "info",
               });
               await taskFunction(claimTypes);
+            } else if (taskName === 'batchXuanwuClaim') {
+              // 玄武活动奖励领取，传入勾选的领取项（老任务无该字段时按默认全选）
+              const xwLabels = Object.fromEntries(xuanwuClaimOptions.map(o => [o.value, o.label]));
+              const xwTypes = Array.isArray(task.xuanwuClaimTypes) ? task.xuanwuClaimTypes : DEFAULT_XUANWU_CLAIM_TYPES;
+              const xwLabelText = xwTypes.length
+                ? xwTypes.map(t => xwLabels[t] || t).join('+')
+                : '（未勾选任何项，将跳过）';
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `🐢 玄武活动奖励领取：执行【${xwLabelText}】`,
+                type: "info",
+              });
+              // ✅ 任务级并发数显式传给 runStreaming（0=跟随全局），避免仅靠 batchSettings.maxActive
+              //    隐式中继导致用户配置的并行数不生效（表现为串行）
+              const xwConcurrency = Number(task.maxActive) > 0 ? Number(task.maxActive) : 0;
+              await taskFunction(xwTypes, { concurrency: xwConcurrency });
+            } else if (taskName === 'batchXuanwuShopBuy') {
+              // 玄武商店多选购买，传入勾选的商品ID和购买数量（key=goodsId，见 XUANWU_SHOP_GOODS）
+              const xwShopConfig = task.xuanwuShopItems || {};
+              const xwBuyItems = [];
+              Object.keys(xwShopConfig).forEach(key => {
+                const it = xwShopConfig[key];
+                if (it && it.selected) {
+                  xwBuyItems.push({ goodsId: parseInt(key), quantity: it.count || 1 });
+                }
+              });
+              if (xwBuyItems.length > 0) {
+                const xwShopLabels = xwBuyItems.map(b => {
+                  const g = XUANWU_SHOP_GOODS.find(x => x.goodsId === b.goodsId);
+                  return `${g?.name || b.goodsId}×${b.quantity}`;
+                }).join('、');
+                addLog({
+                  time: new Date().toLocaleTimeString(),
+                  message: `🛒 玄武商店多选购买：执行【${xwShopLabels}】`,
+                  type: "info",
+                });
+                const xwShopConcurrency = Number(task.maxActive) > 0 ? Number(task.maxActive) : 0;
+                await taskFunction(xwBuyItems, { concurrency: xwShopConcurrency });
+              } else {
+                addLog({
+                  time: new Date().toLocaleTimeString(),
+                  message: `⚠️ 玄武商店多选购买未配置商品，跳过`,
+                  type: "warning",
+                });
+              }
             } else if (taskName === 'batcharenafight') {
               // ✅ 竞技场战斗，读取任务配置的竞技场次数（优先任务级配置，否则用全局设置）
               const fightCount = task.arenaFightCount || currentSettings.arenaFightCount || 3;
@@ -16534,6 +17253,12 @@ const checkBoxCount = async () => {
 const openHelperModal = async (type) => {
   helperType.value = type;
 
+  // 消耗助威道具：带入消耗活动卡片里已设置的道具ID（未设置时留空，需手动输入后再执行）
+  if (type === 'cheer') {
+    const saved = Number(localStorage.getItem('consume_cheer_item_id')) || 0;
+    helperSettings.cheerItemId = saved > 0 ? saved : null;
+  }
+
   // 一键开箱功能：提前查询背包中对应宝箱的数量
   if (type === 'box' || type === 'diamondBox') {
     checkBoxCount();
@@ -16810,7 +17535,17 @@ const executeHelper = () => {
     showHelperModal.value = false;
     batchClaimCdkReward(false, helperSettings.cdkCode.trim());
   } else if (helperType.value === 'cheer') {
-    // 挥鼓助威消耗
+    // 消耗助威道具（道具ID必填：未填写时不执行，保持弹窗等待输入）
+    const cheerId = Number(helperSettings.cheerItemId) || 0;
+    if (cheerId <= 0) {
+      message.warning("请输入消耗助威道具ID后再执行");
+      return;
+    }
+    const savedCheerId = Number(localStorage.getItem('consume_cheer_item_id')) || 0;
+    if (savedCheerId !== cheerId) {
+      localStorage.setItem('consume_cheer_item_id', String(cheerId));
+      addLog({ time: new Date().toLocaleTimeString(), message: `已保存消耗助威道具ID: ${cheerId}（批量任务将同步使用）`, type: "info" });
+    }
     showHelperModal.value = false;
     batchAutumnUseItem({ value: helperSettings.cheerQty || 0 });
   } else if (helperType.value === 'fragmentPack') {
@@ -17413,7 +18148,9 @@ const exportAccountReferences = () => {
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    // ★ 不能同步 revoke：click() 只是发起下载，浏览器稍后才真正读取 blob: URL，
+    //   立即撤销会报 `GET blob:... net::ERR_FILE_NOT_FOUND`（大文件/慢环境必现）
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
 
     message.success(`导出成功: ${references.length} 个账号模板引用`);
   } catch (error) {
@@ -17590,7 +18327,8 @@ const exportTaskTemplates = () => {
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    // ★ 同上：延迟释放，避免下载尚未取数据时 blob URL 已被撤销
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
 
     message.success(`导出成功: ${templates.length} 个任务模板`);
   } catch (error) {
@@ -17712,6 +18450,37 @@ const executeCampClaim = () => {
   const labelMap = Object.fromEntries(campClaimOptions.map(o => [o.value, o.label]));
   const selectedLabels = campClaimTypes.value.map(t => labelMap[t] || t).join('+');
   executeManualTaskWithRecord('batchAirdropClaim', `营地奖励领取(${selectedLabels})`, () => batchAirdropClaim(campClaimTypes.value));
+};
+
+// 玄武活动领取项选择（与「营地奖励领取」同一交互：勾选后点执行）
+// 默认勾选除「多次赐福抽奖」外的项；顺序固定为 免费抽奖 → 7天奖励 → 赐福抽奖(每次只抽1次) → 每日任务 → 本期任务 → 通行证 → 累抽奖励 → 多次赐福抽奖(默认不勾选)
+const xuanwuClaimTypes = ref([...DEFAULT_XUANWU_CLAIM_TYPES]);
+const xuanwuClaimOptions = XUANWU_CLAIM_TYPE_OPTIONS;
+
+// ====== 玄武商店多选购买：任务配置卡片用的商品目录 + 懒创建条目 ======
+// taskForm.xuanwuShopItems 初始为空对象，勾选/改数量时按需创建（Vue3 reactive 动态属性自动响应）
+const xuanwuShopGoodsCatalog = XUANWU_SHOP_GOODS;
+const taskXuanwuShopItem = (goodsId) => {
+  if (!taskForm.xuanwuShopItems[goodsId]) {
+    const g = XUANWU_SHOP_GOODS.find((x) => x.goodsId === goodsId);
+    taskForm.xuanwuShopItems[goodsId] = {
+      selected: g?.defaultSelected ?? false,
+      count: g?.defaultCount || 1,
+      name: g?.name || `商品${goodsId}`,
+      maxCount: g?.maxCount || 1,
+    };
+  }
+  return taskForm.xuanwuShopItems[goodsId];
+};
+
+const executeXuanwuClaim = () => {
+  if (xuanwuClaimTypes.value.length === 0) {
+    message.warning('请至少选择一项领取内容');
+    return;
+  }
+  const labelMap = Object.fromEntries(xuanwuClaimOptions.map(o => [o.value, o.label]));
+  const selectedLabels = xuanwuClaimTypes.value.map(t => labelMap[t] || t).join('+');
+  executeManualTaskWithRecord('batchXuanwuClaim', `玄武活动奖励领取(${selectedLabels})`, () => batchXuanwuClaim(xuanwuClaimTypes.value));
 };
 
 // 盐场桃阵容切换
@@ -19074,12 +19843,6 @@ const waitForConnection = async (
   while (Date.now() - start < timeout) {
     const status = tokenStore.getWebSocketStatus(tokenId);
     if (status === "connected") return true;
-    // ✅ 提前失败：连接已被服务端拒绝/异常断开（status 回到 disconnected）时不再干等到 30 秒满，
-    //    5 秒后判定本次握手失败，让上层立刻进入「刷新 Token → 退避重试 / 熔断」的下一步。
-    //    否则每个账号都要耗满 30 秒，几十个账号排队重试等于持续给已经拥堵的链路施压。
-    if (status === "disconnected" && Date.now() - start > 5000) {
-      return false;
-    }
     await new Promise((r) => setTimeout(r, 500));
   }
   return false;
@@ -19216,12 +19979,11 @@ const claimRetryPlanForTab = (plan) => {
 // 「值得一试」的连接类错误：这些都不是账号本身的问题（不是 Token 无效、不是被顶号），
 // 大概率是短时限流/网络抖动，冷却几分钟后重试通常能恢复
 const CONNECTION_RETRY_ERROR_PATTERNS = [
-  "握手超时",
-  "连接熔断",
   "WebSocket连接失败",
   "连接超时",
   "创建WebSocket客户端失败",
   "重连失败",
+  "请求超时", // ✅ 命令级超时（如 bottlehelper_start 10000ms）也进入补跑队列，避免偶发抖动直接判账号失败
 ];
 
 const isRetryableConnectionError = (err) => {
@@ -19233,6 +19995,7 @@ const isRetryableConnectionError = (err) => {
 
 const registerConnectionRetry = (tokenId, reason = "") => {
   if (shouldStop.value) return; // 停止信号导致的失败不补跑
+  if (batchSettings.retryConnectionFailures === false) return; // 已关闭自动补跑 → 不再登记
   const token = tokens.value.find((t) => t.id === tokenId);
   const record = { name: token?.name || tokenId, reason, at: Date.now() };
   connectionRetryRegistry.set(tokenId, record);
@@ -19309,9 +20072,7 @@ const retryConnectionFailedAccounts = async (processFn, concurrency) => {
     if (!(await waitForRetryCooldown(cooldownMs, `连接失败账号冷却中（第 ${round + 1} 轮补跑）`))) return;
 
     round++;
-    // ✅ 补跑前复位熔断计数并清空登记表：让本轮真的去尝试连接，并把本轮结果重新登记
-    consecutiveHandshakeFailures = 0;
-    handshakeBreakerNotified = false;
+    // 清空登记表：让本轮真的去尝试连接，并把本轮结果重新登记
     connectionRetryRegistry.clear();
     pending.forEach(({ id }) => { tokenStatus.value[id] = "waiting"; });
 
@@ -19372,7 +20133,7 @@ const handleRunRetryAfterFinish = (task, runTokenIds) => {
     return false;
   }
   // ✅ 用户主动停止 → 丢弃补跑计划，不再自动拉起
-  if (shouldStop.value) {
+  if (shouldStop.value || batchSettings.retryConnectionFailures === false) {
     clearRetryPlan(myTaskId);
     runLevelFailureAccumulator.clear();
     addLog({
@@ -19647,6 +20408,20 @@ const runStreaming = async (tokenIds, processFn, maxConcurrent) => {
     // ✅ 登记表按「顶层一轮」计算：只有最外层负责清理与补跑，避免嵌套调用互相清空
     if (isTopLevel) connectionRetryRegistry.clear();
     await runPass([...tokenIds], processFn, effectiveMaxConcurrent);
+    // ✅ 兜底补登记：任务模块（罐子/竞技场/爬塔/盐场…）普遍在回调内部 catch 掉异常，
+    //    只置 tokenStatus=failed 而不向外抛，导致上面的 runPass catch 拿不到「请求超时」
+    //    错误、账号直接判失败跳过。这里用 tokenStore 记录的「最近一次命令级请求超时」
+    //    把这类账号也登记进补跑队列（任何命令成功都会清除记录，业务错误不会误登记）。
+    if (isTopLevel) {
+      for (const tokenId of tokenIds) {
+        if (connectionRetryRegistry.has(tokenId)) continue; // 已登记过（含直接抛出的连接错误）
+        if (tokenStatus.value[tokenId] !== "failed") continue; // 只有失败的账号才需要补跑
+        const rec = tokenStore.getLastTimeoutError?.(tokenId);
+        if (rec && rec.at > Date.now() - 30 * 60 * 1000) {
+          registerConnectionRetry(tokenId, `请求超时: ${rec.cmd}`);
+        }
+      }
+    }
     if (isTopLevel) await retryConnectionFailedAccounts(processFn, effectiveMaxConcurrent);
   } finally {
     streamingDepth -= 1;
@@ -19657,6 +20432,10 @@ const runPass = async (tokenIds, processFn, effectiveMaxConcurrent) => {
   const queue = [...tokenIds];
   const running = new Set();
   let completedCount = 0;
+  // 批次间等待：以并发数为批大小，每完成一批且队列还有剩余账号时，
+  // 按「定时任务设置 → 批次间等待(秒)」等待后再继续执行下一批（0为不等待）
+  const totalBatches = Math.ceil(tokenIds.length / effectiveMaxConcurrent);
+  let waitedBatchNum = 0;
 
   const launchNext = () => {
     if (queue.length === 0 || shouldStop.value) return;
@@ -19708,6 +20487,22 @@ const runPass = async (tokenIds, processFn, effectiveMaxConcurrent) => {
   // 每当一个任务完成，自动启动下一个
   while (running.size > 0) {
     await Promise.race([...running]);
+    // ✅ 批次间等待（统一走「定时任务设置 → 批次间等待(秒)」）：
+    // 每完成 effectiveMaxConcurrent 个账号视为一批，队列还有剩余时等待 N 秒再继续
+    const finishedBatch = Math.floor(completedCount / effectiveMaxConcurrent);
+    if (
+      finishedBatch > waitedBatchNum &&
+      queue.length > 0 &&
+      !shouldStop.value &&
+      Number(batchSettings.batchIntervalWait) > 0
+    ) {
+      waitedBatchNum = finishedBatch;
+      await awaitBatchInterval(batchSettings, addLog, {
+        batchNum: finishedBatch,
+        totalBatches,
+        shouldStop,
+      });
+    }
     launchNext();
   }
 
@@ -19746,36 +20541,7 @@ const runPass = async (tokenIds, processFn, effectiveMaxConcurrent) => {
   }
 };
 
-// ==================== 连接握手失败熔断（抗雪崩） ====================
-// 现象：账号多、定时任务重复跑时，会出现整批账号都「连接超时」——WS 连到
-//   wss://xxz-xyzw.hortorgames.com/agent 握手都完不成，但 Token 刷新接口（HTTPS）是通的，
-//   换刚刷出来的新 Token 也照样超时 → 属于服务端对本机链路限流/暂不接受握手，不是 Token 过期。
-// 危害：原始实现里每个账号都要「死等 30s → 自动刷新 Token → 退避 30s/60s/3min」三轮才放弃，
-//   几十个账号排着队重复这个过程 = 持续给已经限流的链路加压，越试越糟，
-//   还会把 Token 刷新接口的配额白白烧掉（表现为「Token刷新失败」）。
-// 策略：按「连续握手失败次数」统计（**不区分账号**，因为限流是针对出口 IP 的），三级降级：
-//   ① >= HANDSHAKE_REFRESH_STOP：停止自动刷新 Token（已证明不是 Token 问题，省配额）
-//   ② >= HANDSHAKE_BREAK_THRESHOLD：熔断，剩余账号直接跳过，不再重试/等待，日志给出明确处置建议
-//   ③ 任意一次连接成功 → 计数清零自愈，无需人工干预
-const HANDSHAKE_BREAK_THRESHOLD = 8; // 连续 8 次握手失败即熔断（并发 2 时约 4 波 ≈ 2 分钟）
-const HANDSHAKE_REFRESH_STOP = 3; // 连续 3 次握手失败后不再自动刷新 Token
-const HANDSHAKE_TIMEOUT_MESSAGE = "连接握手超时（疑似服务端限流或本机链路不通）";
-let consecutiveHandshakeFailures = 0;
-let handshakeBreakerNotified = false;
-
 const ensureConnection = async (tokenId, maxRetries = 3, skipSlot = false) => {
-  // ✅ 熔断已开启：该账号直接跳过，不占槽位、不重试、不刷 Token
-  if (consecutiveHandshakeFailures >= HANDSHAKE_BREAK_THRESHOLD) {
-    const skippedName = tokens.value.find((t) => t.id === tokenId)?.name || tokenId;
-    addLog({
-      time: new Date().toLocaleTimeString(),
-      message: `🛑 连接熔断中，跳过 ${skippedName}（已连续 ${consecutiveHandshakeFailures} 次握手失败）`,
-      type: "warning",
-    });
-    // ✅ 熔断跳过的账号压根没尝试过连接 → 直接登记，本轮结束后随之一起补跑
-    registerConnectionRetry(tokenId, `连接熔断跳过（连续 ${consecutiveHandshakeFailures} 次握手失败）`);
-    throw new Error(`连接熔断：已连续 ${consecutiveHandshakeFailures} 次握手失败，疑似服务端限流/本机链路不通`);
-  }
   let retryCount = 0;
   let lastError = null;
   let slotAcquired = false; // ✅ 跟踪槽位持有状态，防止未获取就释放导致连接池计数错乱
@@ -19827,15 +20593,9 @@ const ensureConnection = async (tokenId, maxRetries = 3, skipSlot = false) => {
       const connected = await waitForConnection(tokenId);
 
       if (connected) {
-        // ✅ 连接成功 → 链路已恢复，立即复位熔断计数（自愈，无需人工干预）
-        consecutiveHandshakeFailures = 0;
-        handshakeBreakerNotified = false;
         clearConnectionRetry(tokenId); // 已连上，从待补跑队列里移除
 
-        // 连接成功后延迟3-5秒，确保连接稳定
-        const connectionDelay = 3000 + Math.random() * 2000; // 3-5秒随机延迟
-        await new Promise(resolve => setTimeout(resolve, connectionDelay));
-
+        // ✅ 连接成功即刻可用：waitForConnection 已完成握手，不再额外死等 3~5 秒（无用等待）
         // ✅ 深度精简：不再在连接时统一获取 role_getroleinfo / fight_startlevel
         // 战斗命令所需的 randomSeed/battleVersion 已改为在 tokenStore.sendMessageWithPromise 中懒加载，
         // 各功能只产生自身需要的API调用
@@ -19843,24 +20603,7 @@ const ensureConnection = async (tokenId, maxRetries = 3, skipSlot = false) => {
         return true;
       }
 
-      // ✅ 握手未完成：累计失败次数（不区分账号——限流是针对本机出口链路的）
-      consecutiveHandshakeFailures++;
-      if (
-        consecutiveHandshakeFailures === HANDSHAKE_BREAK_THRESHOLD
-        && !handshakeBreakerNotified
-      ) {
-        handshakeBreakerNotified = true;
-        addLog({
-          time: new Date().toLocaleTimeString(),
-          message:
-            `🛑 已连续 ${consecutiveHandshakeFailures} 次握手失败，判定为服务端限流 / 本机到游戏服链路不通\n`
-            + `   处置建议：① 暂停定时任务冷却 30~60 分钟；② 降低并发（连接池大小）并错峰执行；`
-            + `③ 换网络（如手机热点）验证是否为出口 IP 被限；④ 手动连单个账号确认链路是否恢复`,
-          type: "error",
-        });
-      }
-
-      throw new Error(HANDSHAKE_TIMEOUT_MESSAGE);
+      throw new Error('连接超时');
 
     } catch (error) {
       lastError = error;
@@ -19880,13 +20623,10 @@ const ensureConnection = async (tokenId, maxRetries = 3, skipSlot = false) => {
       //       利用 tokenStore.attemptTokenRefresh 的 URL/BIN/手动三种刷新通道，
       //       很多"连接超时"实际是 Token 过期导致，新 Token 可显著提高重连成功率
       // 复用 attemptTokenRefresh 内置保护：refreshingTokenIds 防重复 + 10-20秒冷却 + 最多3次内部重试
-      // ✅ 补充：连续多次握手都失败说明不是 Token 过期（刷新成功也一样超时），
-      //    此时跳过刷新，避免把刷新接口的配额烧光（表现为「Token刷新失败」越刷越多）
       if (
         retryCount === 1
         && maxRetries > 1
         && !tokenRefreshed
-        && consecutiveHandshakeFailures < HANDSHAKE_REFRESH_STOP
       ) {
         tokenRefreshed = true;
         const tokenInfo = tokens.value.find((t) => t.id === tokenId);
@@ -19929,29 +20669,27 @@ const ensureConnection = async (tokenId, maxRetries = 3, skipSlot = false) => {
             type: "warning",
           });
         }
-      } else if (retryCount === 1 && !tokenRefreshed && consecutiveHandshakeFailures >= HANDSHAKE_REFRESH_STOP) {
-        addLog({
-          time: new Date().toLocaleTimeString(),
-          message: `ℹ️ 已连续 ${consecutiveHandshakeFailures} 次握手失败，判定非 Token 过期，跳过自动刷新 Token 直接退避重试`,
-          type: "warning",
-        });
       }
 
       if (retryCount < maxRetries) {
-        // 阶梯退避：第1次等30秒，第2次等1分钟，第3次等3分钟
-        let waitTime;
-        if (retryCount === 1) {
-          waitTime = 30000; // 第一次重试等待30秒
-        } else if (retryCount === 2) {
-          waitTime = 60000; // 第二次重试等待1分钟
-        } else {
-          waitTime = 180000; // 第三次重试等待3分钟
-        }
-        // ✅ 抖动随机化（±25%）：避免几十个账号在同一秒齐刷刷一起重连，形成新一轮洪峰
-        waitTime = Math.round(waitTime * (0.75 + Math.random() * 0.5));
+        // ✅ 退避基准改为「🔗 连接设置 → 连接超时(ms)」：
+        // 服务器响应慢 / 本地网络差时把连接超时调大，重试前的冷却也同步拉长；
+        // 反之调小（最低 1 秒）就能快速重试，不再写死 30 秒 / 1 分钟 / 3 分钟
+        const connectTimeout = Math.max(1000, Number(batchSettings?.connectionTimeout) || 30000);
+        // 阶梯退避：第1次 1×、第2次 2×、第3次及以上 3× 连接超时
+        const retryFactor = retryCount === 1 ? 1 : retryCount === 2 ? 2 : 3;
+        let waitTime = connectTimeout * retryFactor;
+        // ✅ 抖动随机化（±5%）：原本 ±25% 让相同设置每次等的时间差最大能到 ±7.5s（30000×25%），
+        //    用户明显感觉「连接失败单独重试时间像是随机的」；改为 ±5% 后相同设置重试时间
+        //    基本贴合 connectionTimeout × retryFactor，可预测且仍能错开几十个账号的洪峰
+        waitTime = Math.round(waitTime * (0.95 + Math.random() * 0.1));
+        const waitDesc =
+          waitTime >= 60000
+            ? `${(waitTime / 60000).toFixed(1)}分钟`
+            : `${(waitTime / 1000).toFixed(1)}秒`;
         addLog({
           time: new Date().toLocaleTimeString(),
-          message: `⚠️ 连接失败，${waitTime >= 60000 ? (waitTime / 60000) + '分钟' : (waitTime / 1000) + '秒'}后重试: ${error.message}`,
+          message: `⚠️ 连接失败，${waitDesc}后重试（第${retryCount}/${maxRetries}次）: ${error.message}`,
           type: "warning",
         });
         // 分段等待以便及时响应 shouldStop
@@ -20129,6 +20867,9 @@ const { batchSaltFieldDig, batchSaltFieldLineup } = tasksSaltField;
 
 const tasksClub = wrapTaskFunctions(createTasksClub(createTaskDeps()));
 const { batchCampChallenge } = tasksClub;
+
+const tasksXuanwu = wrapTaskFunctions(createTasksXuanwu(createTaskDeps()));
+const { batchXuanwuClaim, batchXuanwuShopBuy } = tasksXuanwu;
 
 const tasksItem = wrapTaskFunctions(createTasksItem(createTaskDeps()));
 const {
@@ -20664,6 +21405,7 @@ const taskFunctionMap = {
   ...tasksDungeon,
   ...tasksArena,
   ...tasksStore,
+  ...tasksXuanwu,
   // 非模块化的独立函数
   manual_buy,
   collection_exchange,
@@ -22067,14 +22809,6 @@ const startBatch = async () => {
         }
 
         await ensureConnection(tokenId, 3, true); // skipSlot=true，由外层滚动执行控制并发
-
-        // 等待连接稳定
-        addLog({
-          time: new Date().toLocaleTimeString(),
-          message: ` 等待连接稳定...`,
-          type: "info",
-        });
-        await new Promise(resolve => setTimeout(resolve, 2000));
 
         // 检查活跃度
         addLog({
@@ -26228,6 +26962,36 @@ html[data-theme="dark"] .st-section-toggle {
   }
   .camp-challenge-modal .n-card__footer .n-button {
     flex: 1 1 auto;
+  }
+}
+
+/* ====== IP 代理（代理池）弹窗：手机端自适应 ====== */
+/* 代理面板内容较高（开关/按钮/输入框/提示），手机上必须限高滚动，
+   否则底部按钮会被顶出屏幕且无法回滚 */
+.proxy-pool-modal {
+  display: flex;
+  flex-direction: column;
+  max-height: 92vh;
+}
+.proxy-pool-modal .n-card__content {
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+@media (max-width: 768px) {
+  .proxy-pool-modal {
+    max-height: 88vh;
+  }
+  .proxy-pool-modal .n-card__content {
+    max-height: 74vh;
+  }
+}
+@media (max-width: 480px) {
+  .proxy-pool-modal {
+    width: calc(100vw - 16px) !important;
+    max-width: 100% !important;
+  }
+  .proxy-pool-modal .n-card__content {
+    padding: 12px 10px !important;
   }
 }
 </style>

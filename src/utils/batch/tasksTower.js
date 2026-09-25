@@ -3,7 +3,7 @@
  * 包含: climbTower, climbWeirdTower, batchClaimFreeEnergy
  */
 
-import { getModuleDelayCompat } from "@/utils/batch/delayManager";
+import { getModuleDelayCompat, awaitBatchInterval } from "@/utils/batch/delayManager";
 
 /**
  * 创建爬塔类任务执行器
@@ -1313,12 +1313,13 @@ export function createTasksTower(deps) {
       
       // 使用 Promise.all 并发执行本批所有账号
       await Promise.all(batchTokens.map(tokenId => processClimbWeirdTower(tokenId)));
-      
+
       addLog({
         time: new Date().toLocaleTimeString(),
         message: `✅ 批次 ${batchIndex + 1}/${totalBatches} 执行完成`,
         type: "success",
       });
+      await awaitBatchInterval(batchSettings, addLog, { batchNum: batchIndex + 1, totalBatches, shouldStop });
     }
 
     // 批量重试失败账号
@@ -1348,6 +1349,11 @@ export function createTasksTower(deps) {
         });
         
         await Promise.all(retryBatch.map(tokenId => processClimbWeirdTower(tokenId)));
+        await awaitBatchInterval(batchSettings, addLog, {
+          batchNum: batchIndex + 1,
+          totalBatches: retryBatches,
+          shouldStop,
+        });
       }
       
       // ✅ 从快照中重新筛选失败的账号
@@ -2085,6 +2091,7 @@ export function createTasksTower(deps) {
         message: `✅ 批次 ${batchIndex + 1}/${totalBatches} 执行完成`,
         type: "success",
       });
+      await awaitBatchInterval(batchSettings, addLog, { batchNum: batchIndex + 1, totalBatches, shouldStop });
     }
 
     // ✅ 批量重试失败账号（400340/200750/11800010 等服务器错误）
@@ -2108,6 +2115,11 @@ export function createTasksTower(deps) {
         const batchTokens = currentRetry.slice(startIdx, endIdx);
         addLog({ time: new Date().toLocaleTimeString(), message: `📦 重试批次 ${batchIndex + 1}/${retryBatches} 开始执行 ${batchTokens.length} 个账号`, type: "info" });
         await Promise.allSettled(batchTokens.map(tokenId => processSkinChallenge(tokenId)));
+        await awaitBatchInterval(batchSettings, addLog, {
+          batchNum: batchIndex + 1,
+          totalBatches: retryBatches,
+          shouldStop,
+        });
       }
 
       currentRetry.forEach(id => { if (tokenStatus.value[id] === "failed") failedTokenIds.push(id); });

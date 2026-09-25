@@ -3,7 +3,7 @@
  * 包含: batchSmartSendCar, batchClaimCars, batchCarResearchUpgrade
  */
 
-import { getModuleDelayCompat } from "@/utils/batch/delayManager";
+import { getModuleDelayCompat, awaitBatchInterval } from "@/utils/batch/delayManager";
 
 /**
  * 创建车辆类任务执行器
@@ -286,16 +286,12 @@ export function createTasksCar(deps) {
           type: "info",
         });
 
-        // 批次间延迟（非最后一批时）
-        if (i + maxConcurrent < allTokenIds.length && !shouldStop.value) {
-          const batchWait = _getModuleDelay('car');
-          addLog({
-            time: new Date().toLocaleTimeString(),
-            message: `等待 ${batchWait / 1000} 秒后执行下一批...`,
-            type: "info",
-          });
-          await new Promise((r) => setTimeout(r, batchWait));
-        }
+        // 批次间等待（非最后一批时），统一走「批次间等待(秒)」设置
+        await awaitBatchInterval(batchSettings, addLog, {
+          batchNum: batchIndex,
+          totalBatches,
+          shouldStop,
+        });
       }
 
       // ==================== 400340 重试逻辑 ====================
@@ -370,6 +366,11 @@ export function createTasksCar(deps) {
                 }
               }
             }));
+            await awaitBatchInterval(batchSettings, addLog, {
+              batchNum: Math.floor(i / maxConcurrent) + 1,
+              totalBatches: Math.ceil(retry400340Tokens.length / maxConcurrent),
+              shouldStop,
+            });
           }
 
           retry400340Tokens.length = 0;

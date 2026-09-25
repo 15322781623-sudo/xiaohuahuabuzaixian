@@ -2,7 +2,9 @@
 /**
  * APK 一键构建脚本
  * 版本号唯一数据源：package.json
- * 流程：停止Java进程 → 清理缓存 → 前端构建 → Capacitor同步 → Gradle打包 → 输出APK
+ * 流程：停止Java进程 → 清理缓存 → 前端构建+混淆 → Capacitor同步 → Go服务交叉编译 → Gradle打包 → 复制输出 → R2上传
+ *
+ * 公共工具（日志/版本/前端流水线/Go交叉编译）位于 scripts/build-common.cjs
  *
  * 用法：
  *   node build-apk.cjs                  # 完整构建 + 上传 R2（Release）
@@ -10,6 +12,7 @@
  *   node build-apk.cjs --skip-build     # 跳过前端构建（仅打包）
  *   node build-apk.cjs --skip-upload    # 跳过 R2 上传
  *   node build-apk.cjs --skip-yyb       # 跳过应用宝服务 Go 交叉编译
+ *   node build-apk.cjs --skip-tunnel    # 跳过本地隧道服务 Go 交叉编译
  *   node build-apk.cjs --clean          # 清理 Gradle 缓存后构建
  *   node build-apk.cjs --skip-cap-sync  # 跳过 npx cap sync，直接手动同步 web 资源
  */
@@ -17,25 +20,42 @@
 const { execSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
+const {
+  ROOT_DIR,
+  VERSION_JSON_PATH,
+  colors,
+  log,
+  logStep,
+  sleep,
+  exec,
+  execOrFail,
+  readVersion,
+  buildFrontend,
+  obfuscateDist,
+  walkRelFiles,
+  hashDir,
+  isSafeDeleteShimActive,
+  probeDeleteCapability,
+  crossCompileGoForAndroid,
+} = require('./scripts/build-common.cjs');
 
 // ========== 配置 ==========
-const ROOT_DIR = __dirname;
 const ANDROID_DIR = path.join(ROOT_DIR, 'android');
 const APK_OUTPUT_DIR = path.join(ANDROID_DIR, 'app', 'build', 'outputs', 'apk');
-const PACKAGE_JSON_PATH = path.join(ROOT_DIR, 'package.json');
-const VERSION_JSON_PATH = path.join(ROOT_DIR, 'version.json');
 
-// 应用宝协议服务（yyb-go）Android 交叉编译配置
-// arm64-v8a 用 GOOS=android；其余 ABI 的 android 目标强制要求 cgo，
-// 改用 GOOS=linux 编译纯 Go 静态二进制（Android 为 Linux 内核，可直接运行）
+// Go 服务 Android 交叉编译：源码目录与产物路径
 const YYB_GO_SRC_DIR = path.join(ROOT_DIR, 'yyb_go.rar');
-const YYB_GO_ABIS = [
+const TUNNEL_GO_SRC_DIR = path.join(ROOT_DIR, 'proxy-tunnel-go');
+const jniLibsDir = (abi) => path.join(ANDROID_DIR, 'app', 'src', 'main', 'jniLibs', abi);
+const yybSoPath = (abi) => path.join(jniLibsDir(abi), 'libyybgo.so');
+const tunnelSoPath = (abi) => path.join(jniLibsDir(abi), 'libproxytunnel.so');
+
+// arm64-v8a 用 GOOS=android；其余 ABI 改用 GOOS=linux 纯 Go 静态二进制（Android 为 Linux 内核）
+const ANDROID_GO_ABIS = [
   { abi: 'arm64-v8a', goos: 'android', goarch: 'arm64' },
   { abi: 'armeabi-v7a', goos: 'linux', goarch: 'arm', goarm: '7' },
   { abi: 'x86_64', goos: 'linux', goarch: 'amd64' },
 ];
-const yybSoPath = (abi) => path.join(ANDROID_DIR, 'app', 'src', 'main', 'jniLibs', abi, 'libyybgo.so');
-const GO_TOOL_DIR = path.join(ROOT_DIR, '.tools', 'go');
 
 // Cloudflare R2 配置
 const R2_BUCKET = 'xyzw-apk';
@@ -53,85 +73,18 @@ const SKIP_FRONTEND = args.includes('--skip-build');
 const CLEAN_CACHE = args.includes('--clean');
 const SKIP_UPLOAD = args.includes('--skip-upload');
 const SKIP_YYB = args.includes('--skip-yyb');
+const SKIP_TUNNEL = args.includes('--skip-tunnel');
 const SKIP_CAP_SYNC = args.includes('--skip-cap-sync');
 const BUILD_TYPE = BUILD_DEBUG ? 'debug' : 'release';
 
-// ========== 工具函数 ==========
-const colors = {
-  info: '\x1b[36m',
-  success: '\x1b[32m',
-  warn: '\x1b[33m',
-  error: '\x1b[31m',
-  dim: '\x1b[2m',
-  reset: '\x1b[0m',
-};
-
-const log = (msg, type = 'info') => {
-  const timestamp = new Date().toLocaleTimeString();
-  console.log(`${colors[type]}[${timestamp}]${colors.reset} ${msg}`);
-};
-
-const logStep = (num, title) => {
-  console.log('');
-  log(`━━━ 步骤 ${num}: ${title} ━━━`, 'info');
-};
-
-const exec = (cmd, options = {}) => {
-  const cwd = options.cwd || ROOT_DIR;
-  log(`${colors.dim}> ${cmd}${colors.reset}`, 'dim');
+// ========== 本地工具（APK 专属） ==========
+const deleteDir = (dir) => {
+  if (!fs.existsSync(dir)) return;
   try {
-    execSync(cmd, {
-      stdio: 'inherit',
-      cwd,
-    });
-    return true;
-  } catch (error) {
-    return false;
+    fs.rmSync(dir, { recursive: true, force: true });
+  } catch (e) {
+    log(`跳过删除: ${dir}`, 'warn');
   }
-};
-
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-/**
- * 递归列出目录下所有文件的相对路径（用于逐文件同步/比对）。
- * @returns {string[]} 相对 base 的路径数组
- */
-const walkRelFiles = (dir, base = dir, out = []) => {
-  let entries;
-  try {
-    entries = fs.readdirSync(dir, { withFileTypes: true });
-  } catch {
-    return out;
-  }
-  for (const entry of entries) {
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) walkRelFiles(full, base, out);
-    else out.push(path.relative(base, full));
-  }
-  return out;
-};
-
-/** cap sync 生成的 cordova 桥接文件：dist 中不存在，但同步时不能删 */
-const PRESERVE_ON_SYNC = new Set(['cordova.js', 'cordova_plugins.js']);
-
-/**
- * 计算目录内容指纹（相对路径 + 文件内容）。
- * 用途：同步前后各算一次，判断 APK 内 web 资源是否真的变了——
- * Gradle 的 up-to-date 判定基于内容哈希，内容没变时不会重新产出 APK，
- * 只有确认"资源变了却没产出新 APK"才是真异常。
- * @returns {string} sha1 指纹
- */
-const hashDir = (dir) => {
-  const hash = require('crypto').createHash('sha1');
-  for (const rel of walkRelFiles(dir).sort()) {
-    hash.update(rel.replace(/\\/g, '/'));
-    try {
-      hash.update(fs.readFileSync(path.join(dir, rel)));
-    } catch {
-      hash.update('unreadable');
-    }
-  }
-  return hash.digest('hex');
 };
 
 /**
@@ -233,6 +186,8 @@ const syncWebAssetsManually = () => {
 
   // ---------- 覆盖模式下尽力清掉 dist 中已不存在的旧文件（失败不影响可用性） ----------
   if (!movedAside) {
+    // cap sync 生成的 cordova 桥接文件：dist 中不存在，但同步时不能删
+    const PRESERVE_ON_SYNC = new Set(['cordova.js', 'cordova_plugins.js']);
     const keep = new Set(relFiles);
     let leftover = 0;
     for (const rel of walkRelFiles(dest)) {
@@ -269,15 +224,6 @@ const syncWebAssetsManually = () => {
     'success',
   );
   return true;
-};
-
-const deleteDir = (dir) => {
-  if (!fs.existsSync(dir)) return;
-  try {
-    fs.rmSync(dir, { recursive: true, force: true });
-  } catch (e) {
-    log(`跳过删除: ${dir}`, 'warn');
-  }
 };
 
 /**
@@ -349,165 +295,10 @@ const detectJdkPath = () => {
   return legacyHome;
 };
 
-/**
- * 探测是否处于注入了 safe-delete shim 的受管环境。
- *
- * 该 shim 接管 fs.rm / fs.rmSync / fs.unlink(Sync) / fs.rmdir(Sync)：
- * 单次删除的文件数超过阈值（实测 500）即抛 SAFE_DELETE_BULK_CONFIRM_REQUIRED。
- * cap sync 会整目录删除 capacitor-cordova-android-plugins（上千个文件）与 assets/public，
- * 必然命中；与其浪费数分钟再失败，不如提前识别并直接走手动同步。
- * @returns {boolean} true = 当前进程被 shim 接管（应禁用 cap sync）
- */
-const isSafeDeleteShimActive = () => {
-  const markers = ['safe-delete', 'SAFE_DELETE', 'wrappedRmSync', 'checkBulkDeleteGuard', 'tryTrash'];
-  const hooked = (fn) => {
-    if (typeof fn !== 'function') return false;
-    try {
-      const src = fn.toString();
-      return markers.some((m) => src.includes(m));
-    } catch {
-      return false;
-    }
-  };
-  return hooked(fs.rmSync) || hooked(fs.rm) || hooked(fs.unlinkSync) || hooked(fs.unlink);
-};
-
-/**
- * 探测当前环境是否会拦截递归删除（受限 fs 保护）。
- * cap sync 的 update 阶段需要整目录重建，若递归删除被拦截则必然失败，
- * 并留下"半删除"脏状态（此前 lintVitalRelease 失败即源于此），
- * 此时应跳过 cap sync 直接手动同步 web 资源。
- * @returns {boolean} true = 删除正常（可安全执行 cap sync）
- */
-const probeDeleteCapability = () => {
-  const probeDir = path.join(require('os').tmpdir(), `cap-probe-${process.pid}`);
-  try {
-    fs.mkdirSync(path.join(probeDir, 'sub'), { recursive: true });
-    fs.writeFileSync(path.join(probeDir, 'sub', 'a.txt'), 'probe');
-    fs.rmSync(probeDir, { recursive: true, force: true });
-    return true;
-  } catch (e) {
-    log(`受限环境检测：递归删除被拦截 (${e.message})，将跳过 cap sync 改用手动同步`, 'warn');
-    try {
-      if (fs.existsSync(probeDir)) fs.rmSync(probeDir, { recursive: true, force: true });
-    } catch { /* 清理失败无碍，残留仅在临时目录 */ }
-    return false;
-  }
-};
-
-// ========== 读取版本号 ==========
-const getVersion = () => {
-  const pkg = JSON.parse(fs.readFileSync(PACKAGE_JSON_PATH, 'utf-8'));
-  const version = pkg.version || '1.0.0';
-  const parts = version.split('.').map(Number);
-  const versionCode = (parts[0] || 0) * 10000 + (parts[1] || 0) * 100 + (parts[2] || 0);
-  return { version, versionCode };
-};
-
-// ========== 应用宝协议服务（yyb-go）Android 交叉编译 ==========
-/** 取 yyb-go 源码（.go/.mod/.sum）中最新文件修改时间，用于增量判断 */
-const newestYybSourceMtime = () => {
-  let newest = 0;
-  const walk = (d) => {
-    let entries;
-    try {
-      entries = fs.readdirSync(d, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const e of entries) {
-      const full = path.join(d, e.name);
-      if (e.isDirectory()) {
-        // resource 为运行数据（db/头像等），不参与编译产物判断
-        if (e.name === 'vendor' || e.name === 'node_modules' || e.name === 'resource') continue;
-        walk(full);
-      } else if (/\.(go|mod|sum)$/.test(e.name)) {
-        const mt = fs.statSync(full).mtimeMs;
-        if (mt > newest) newest = mt;
-      }
-    }
-  };
-  walk(YYB_GO_SRC_DIR);
-  return newest;
-};
-
-/**
- * 交叉编译 yyb-go 到 Android 多ABI（产物 libyybgo.so 放入 jniLibs/<abi>）。
- * 非致命：单个 ABI 编译失败不阻断其他 ABI；工具链缺失时沿用已有 .so。
- * @returns {boolean} 构建完成后 jniLibs 是否存在至少一个可用的 libyybgo.so
- */
-const buildYybGoForAndroid = () => {
-  const srcMtime = newestYybSourceMtime();
-  const goExe = path.join(GO_TOOL_DIR, 'bin', process.platform === 'win32' ? 'go.exe' : 'go');
-  const toolchainOk = fs.existsSync(goExe) && fs.existsSync(YYB_GO_SRC_DIR);
-
-  let builtOrExisting = 0;
-  for (const t of YYB_GO_ABIS) {
-    const soPath = yybSoPath(t.abi);
-    // 增量判断：.so 比源码新则跳过，节省构建时间
-    if (fs.existsSync(soPath) && fs.statSync(soPath).mtimeMs >= srcMtime) {
-      const sizeMB = (fs.statSync(soPath).size / 1024 / 1024).toFixed(1);
-      log(`libyybgo.so [${t.abi}] 已是最新 (${sizeMB} MB)，跳过编译`, 'success');
-      builtOrExisting++;
-      continue;
-    }
-    if (!toolchainOk) {
-      if (fs.existsSync(soPath)) {
-        log(`Go 工具链或源码缺失，沿用已有 libyybgo.so [${t.abi}]`, 'warn');
-        builtOrExisting++;
-      } else {
-        log(`Go 工具链/源码缺失，[${t.abi}] 无内置服务`, 'warn');
-      }
-      continue;
-    }
-
-    log(`交叉编译应用宝协议服务 (yyb-go) [${t.abi}] (GOOS=${t.goos} GOARCH=${t.goarch}) ...`, 'info');
-    fs.mkdirSync(path.dirname(soPath), { recursive: true });
-
-    const env = { ...process.env };
-    env.GOROOT = GO_TOOL_DIR;
-    env.GOCACHE = path.join(ROOT_DIR, '.tools', 'gocache');
-    env.GOPATH = path.join(ROOT_DIR, '.tools', 'gopath');
-    env.GOPROXY = 'https://goproxy.cn,direct';
-    env.CGO_ENABLED = '0';
-    env.GOOS = t.goos;
-    env.GOARCH = t.goarch;
-    if (t.goarm) env.GOARM = t.goarm; else delete env.GOARM;
-    const goBinDir = path.join(GO_TOOL_DIR, 'bin');
-    env.PATH = `${goBinDir};${env.PATH}`;
-    env.Path = env.PATH;
-
-    try {
-      execSync(`"${goExe}" build -ldflags "-s -w" -o "${soPath}" ./cmd/yyb-go`, {
-        stdio: 'inherit',
-        cwd: YYB_GO_SRC_DIR,
-        env,
-      });
-      const sizeMB = (fs.statSync(soPath).size / 1024 / 1024).toFixed(1);
-      log(`libyybgo.so [${t.abi}] 交叉编译完成 (${sizeMB} MB)`, 'success');
-      builtOrExisting++;
-    } catch (error) {
-      if (fs.existsSync(soPath)) {
-        log(`[${t.abi}] 交叉编译失败，沿用已有 libyybgo.so (${error.message})`, 'warn');
-        builtOrExisting++;
-      } else {
-        log(`[${t.abi}] 交叉编译失败且无已有 libyybgo.so: ${error.message}`, 'error');
-      }
-    }
-  }
-
-  if (builtOrExisting === 0) {
-    log('所有 ABI 均无可用 libyybgo.so，APK 将不内置应用宝服务', 'warn');
-    return false;
-  }
-  log(`应用宝服务内置完成：${builtOrExisting}/${YYB_GO_ABIS.length} 个 ABI`, 'success');
-  return true;
-};
-
 // ========== 主流程 ==========
 const main = async () => {
   const startTime = Date.now();
-  const { version, versionCode } = getVersion();
+  const { version, versionCode } = readVersion();
 
   // 设置正确的 JDK 路径（自动探测：$JAVA_HOME → 已知/常见位置 → PATH）
   process.env.JAVA_HOME = detectJdkPath();
@@ -547,27 +338,15 @@ const main = async () => {
       log('Gradle 全局缓存已清理', 'success');
     }
 
-    // 步骤 3: 前端构建
+    // 步骤 3: 前端构建 + JS 混淆
     if (!SKIP_FRONTEND) {
       logStep(3, '前端构建 (npm run build)');
-      if (!exec('npm run build')) {
-        throw new Error('前端构建失败');
-      }
-      log('前端构建完成', 'success');
-    } else {
-      logStep(3, '跳过前端构建 (--skip-build)');
-    }
+      buildFrontend();
 
-    // 步骤 3.5: JS 代码混淆加密
-    // 混淆不可重复施加：dist 已是混淆产物时二次混淆会显著膨胀并可能破坏自防御代码，
-    // 因此 --skip-build 复用既有 dist 时直接跳过。
-    logStep('3.5', 'JS 代码混淆加密');
-    if (SKIP_FRONTEND) {
-      log('跳过混淆（--skip-build 复用已有 dist，避免二次混淆）', 'warn');
-    } else if (!exec('node scripts/obfuscate-dist.cjs')) {
-      log('代码混淆失败，继续构建（使用未混淆代码）', 'warn');
+      logStep('3.5', 'JS 代码混淆加密');
+      obfuscateDist();
     } else {
-      log('代码混淆完成', 'success');
+      logStep(3, '跳过前端构建与混淆 (--skip-build，避免对已有 dist 二次混淆)');
     }
 
     // 步骤 4: Capacitor 同步
@@ -606,7 +385,29 @@ const main = async () => {
     if (SKIP_YYB) {
       log('跳过应用宝服务交叉编译 (--skip-yyb)', 'warn');
     } else {
-      buildYybGoForAndroid();
+      crossCompileGoForAndroid({
+        srcDir: YYB_GO_SRC_DIR,
+        targets: ANDROID_GO_ABIS,
+        soPathOf: yybSoPath,
+        packagePath: './cmd/yyb-go',
+        label: '应用宝服务',
+        soName: 'libyybgo.so',
+      });
+    }
+
+    // 步骤 4.6: 本地代理隧道服务（proxy-tunnel-go）Android 交叉编译（多ABI，非致命）
+    logStep('4.6', '本地代理隧道服务 Android 交叉编译 (arm64-v8a/armeabi-v7a/x86_64)');
+    if (SKIP_TUNNEL) {
+      log('跳过隧道服务交叉编译 (--skip-tunnel)', 'warn');
+    } else {
+      crossCompileGoForAndroid({
+        srcDir: TUNNEL_GO_SRC_DIR,
+        targets: ANDROID_GO_ABIS,
+        soPathOf: tunnelSoPath,
+        packagePath: '.',
+        label: '本地隧道服务',
+        soName: 'libproxytunnel.so',
+      });
     }
 
     // 步骤 5: Gradle 构建 APK
@@ -619,9 +420,7 @@ const main = async () => {
       : `./gradlew ${gradleTask}`;
 
     const gradleStartedAt = Date.now();
-    if (!exec(gradleCmd, { cwd: ANDROID_DIR })) {
-      throw new Error('Gradle 构建失败');
-    }
+    execOrFail(gradleCmd, { cwd: ANDROID_DIR }, 'Gradle 构建失败');
 
     // 步骤 6: 检查输出
     logStep(6, '检查 APK 输出');
@@ -737,4 +536,3 @@ const main = async () => {
 };
 
 main();
-

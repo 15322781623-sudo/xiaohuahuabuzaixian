@@ -13,6 +13,7 @@ public class MainActivity extends BridgeActivity {
         // 注册自定义插件（Capacitor 5+ 要求在 super.onCreate 之前调用，否则桥接已初始化导致注册无效）
         registerPlugin(ApkInstallerPlugin.class);
         registerPlugin(YybServicePlugin.class);
+        registerPlugin(ProxyTunnelPlugin.class);
         registerPlugin(DeviceIdPlugin.class);
 
         super.onCreate(savedInstanceState);

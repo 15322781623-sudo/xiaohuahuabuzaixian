@@ -493,6 +493,7 @@ import { computed, h, onMounted, ref, watch } from "vue";
 import { NInput, useDialog, useMessage } from "naive-ui";
 import { useTokenStore } from "@/stores/tokenStore";
 import MyCard from "../Common/MyCard.vue";
+import { downloadFile } from "@/utils/imageExport";
 import {
   color,
   FishMap,
@@ -2725,14 +2726,19 @@ const exportLineups = async () => {
     const blob = new Blob([JSON.stringify(exportData, null, 2)], {
       type: "application/json",
     });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `阵容配置_${roleId}_${new Date().toLocaleDateString().replace(/\//g, "-")}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    // 使用通用下载函数：APK 环境走 Capacitor Filesystem + Share 分享，Web/EXE 走普通下载
+    const filename = `阵容配置_${roleId}_${new Date().toLocaleDateString().replace(/\//g, "-")}.json`;
+    const ok = await downloadFile(blob, filename);
+    if (ok === false) {
+      message.error("导出失败");
+      return;
+    }
 
-    message.success(`已导出 ${savedLineups.value.length} 个阵容`);
+    message.success(
+      window.Capacitor !== undefined
+        ? `已导出 ${savedLineups.value.length} 个阵容，请查看分享对话框保存`
+        : `已导出 ${savedLineups.value.length} 个阵容`,
+    );
   } catch (error) {
     message.error(`导出失败: ${error.message}`);
   }

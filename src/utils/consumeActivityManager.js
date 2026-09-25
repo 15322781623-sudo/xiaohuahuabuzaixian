@@ -524,9 +524,9 @@ class ConsumeActivityManager {
         consumeItems: {
           5261: this.getItemCount(items, 5261),  // 普通道具
           5262: this.getItemCount(items, 5262),  // 金道具
-          5278: this.getItemCount(items, 5278),  // 挥鼓助威道具
+          5278: this.getItemCount(items, 5278),  // 消耗助威道具道具
           5279: this.getItemCount(items, 5279),  // 消耗活动道具（可打开）
-          5280: this.getItemCount(items, 5280)   // 黄金大枣
+          5280: this.getItemCount(items, 5280)   // 活动金道具
         }
       }
     };

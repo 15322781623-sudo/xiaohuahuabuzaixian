@@ -75,6 +75,9 @@
   var IDB_OPEN_TIMEOUT = 5000 // 开库超时，超时当作无本地缓存
   var ENGINE_BLOB_WATCHDOG = 8000 // 引擎 blob: 通道看门狗
   var BLOB_DECODE_TIMEOUT = 15000 // 自行解码超时
+  // blob: URL 释放延迟：需大于「引擎 retry(3×2s) + 看门狗(8s)」的最大迟到窗口，
+  // 否则迟到的引擎请求会拿到已撤销的 URL（net::ERR_FILE_NOT_FOUND）
+  var BLOB_RELEASE_DELAY = 30000
 
   /** 缓存开关实时读取：主界面(同源)切换 localStorage 后立即生效，读不到时默认开启 */
   function isCacheEnabled() {
@@ -500,20 +503,22 @@
           var watchdog = 0
           function release() {
             if (watchdog) clearTimeout(watchdog)
-            // 引擎加载完成后再释放临时 URL，避免内存泄漏
+            // ★ 不能在回调一回来就 revoke：
+            //   1) 引擎通道自带 retry(3 次 / 间隔 2s)，失败后的重试仍在用同一个 blob: URL
+            //   2) 看门狗(8s)触发的 directDecode 也只是「我们」认为结束了，引擎侧请求可能还挂着
+            //   过早 revoke 会让这些迟到请求报 `GET blob:... net::ERR_FILE_NOT_FOUND`
+            //   （控制台刷屏，且引擎重试拿不到字节 → 贴图空白）。故延迟足够长时间再释放。
             setTimeout(function () {
               try {
                 URL.revokeObjectURL(objUrl)
               } catch (e) {}
-            }, 2000)
+            }, BLOB_RELEASE_DELAY)
           }
           function fallback(err) {
             if (!claim()) return
-            if (watchdog) clearTimeout(watchdog)
             imgLastErr = finalUrl + ' | ' + ((err && err.message) || 'unknown')
-            try {
-              URL.revokeObjectURL(objUrl)
-            } catch (e) {}
+            // 回退网络前同样只做延迟释放：引擎侧可能仍持有该 blob: URL 在重试
+            release()
             // 本地字节有问题：删除该条目后回退网络，下次重新从 CDN 拉取并覆盖
             imgDropEntry(key)
             retryDownload(id, finalUrl, ext, options, onComplete)

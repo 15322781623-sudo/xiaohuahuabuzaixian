@@ -67,6 +67,7 @@ declare module 'vue' {
     NightmareTeamModal: typeof import('./src/components/NightmareTeamModal.vue')['default']
     PeachBattleRecords: typeof import('./src/components/Club/PeachBattleRecords.vue')['default']
     PeachInfo: typeof import('./src/components/Club/PeachInfo.vue')['default']
+    ProxyPoolPanel: typeof import('./src/components/Proxy/ProxyPoolPanel.vue')['default']
     Rank: typeof import('./src/components/Club/Rank.vue')['default']
     RecruitHelperCard: typeof import('./src/components/cards/RecruitHelperCard.vue')['default']
     RefineHelperCard: typeof import('./src/components/cards/RefineHelperCard.vue')['default']
