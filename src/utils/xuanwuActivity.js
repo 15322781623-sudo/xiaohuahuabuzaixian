@@ -35,15 +35,19 @@ export const XUANWU_SHOP_ACT_ID = 2609193;
 /** 玄武宝库活动ID（2026-09-24 抓包确认，彩玉在宝库购买） */
 export const XUANWU_TREASURE_ACT_ID = 2609196;
 
+/** 玄武商店购买所需消耗的玄武道具ID（背包 items 里的 5285，1个道具可购买1次） */
+export const XUANWU_COST_ITEM_ID = 5285;
+
 /**
  * 玄武商店可购买商品（goodsId / activityId 均来自 2026-09-24 抓包，命令统一走 activity_exchange）：
  *   商店第一层（activityId 2609193）：白玉×5000 / 饼干×5000（限购10），复活丹×1（限购1）
  *   宝库（activityId 2609196）：彩玉×10（限购10）
  * maxCount = 限购次数；defaultCount = 弹窗/定时任务里的默认购买次数
+ * costItemId = 该商品消耗背包里哪个道具（饼干消耗玄武道具 5285，1个换1次），未配置则不校验背包
  */
 export const XUANWU_SHOP_GOODS = [
   { goodsId: 260919301, activityId: XUANWU_SHOP_ACT_ID, name: "白玉×5000", maxCount: 10, defaultCount: 10, defaultSelected: false },
-  { goodsId: 260919302, activityId: XUANWU_SHOP_ACT_ID, name: "饼干×5000", maxCount: 10, defaultCount: 4, defaultSelected: true },
+  { goodsId: 260919302, activityId: XUANWU_SHOP_ACT_ID, name: "饼干×5000", maxCount: 10, defaultCount: 4, defaultSelected: true, costItemId: XUANWU_COST_ITEM_ID },
   { goodsId: 260919303, activityId: XUANWU_SHOP_ACT_ID, name: "复活丹×1", maxCount: 1, defaultCount: 1, defaultSelected: true },
   { goodsId: 260919602, activityId: XUANWU_TREASURE_ACT_ID, name: "彩玉×10", maxCount: 10, defaultCount: 1, defaultSelected: true },
 ];
@@ -377,6 +381,19 @@ export const claimXuanwuRewards = async ({
 };
 
 /**
+ * 读取背包里某个道具的持有数量（role_getroleinfo）
+ */
+const getBagItemCount = async ({ tokenStore, tokenId, itemId, timeout = 8000 }) => {
+  try {
+    const res = await tokenStore.sendMessageWithPromise(tokenId, "role_getroleinfo", {}, timeout);
+    const items = res?.role?.items || res?.data?.role?.items || {};
+    return Number(items?.[itemId]?.quantity || 0);
+  } catch (_) {
+    return 0;
+  }
+};
+
+/**
  * 单个账号执行玄武商店购买（统一走 activity_exchange，与消耗活动兑换商店同一条命令）
  *
  * @param {Object}   options
@@ -403,7 +420,7 @@ export const buyXuanwuShopGoods = async ({
     const entry = XUANWU_SHOP_GOODS.find((x) => x.goodsId === g.goodsId);
     const name = entry?.name || `商品${g.goodsId}`;
     const activityId = entry?.activityId;
-    const quantity = Math.max(1, Math.min(Number(g.quantity) || 1, entry?.maxCount || 99));
+    let quantity = Math.max(1, Math.min(Number(g.quantity) || 1, entry?.maxCount || 99));
 
     if (!activityId) {
       result.failed++;
@@ -411,25 +428,54 @@ export const buyXuanwuShopGoods = async ({
       continue;
     }
 
-    try {
-      await tokenStore.sendMessageWithPromise(
-        tokenId,
-        "activity_exchange",
-        { activityId, goodsId: g.goodsId, quantity },
-        timeout,
-      );
-      result.bought += quantity;
-      addLog?.(`✅ 玄武商店【${name}】购买成功 x${quantity}`, "success");
-    } catch (e) {
-      if (isBenignError(e?.message)) {
-        // 已购买（限购达上限）/ 货币不足，均按「跳过」处理，不算失败
+    // 配置了消耗道具的商品（如饼干消耗玄武道具 5285）：先按背包数量裁剪本次购买次数
+    if (entry?.costItemId) {
+      const owned = await getBagItemCount({ tokenStore, tokenId, itemId: entry.costItemId, timeout });
+      if (owned <= 0) {
         result.skipped++;
-        addLog?.(`ℹ️ 玄武商店【${name}】已达限购或货币不足，跳过`, "info");
-      } else {
-        result.failed++;
-        addLog?.(`⚠️ 玄武商店【${name}】购买失败: ${e.message}`, "warning");
+        addLog?.(`ℹ️ 玄武商店【${name}】背包无玄武道具(ID:${entry.costItemId})，跳过`, "info");
+        continue;
+      }
+      if (quantity > owned) {
+        addLog?.(`ℹ️ 玄武商店【${name}】设置 x${quantity}，背包玄武道具仅 ${owned} 个，按 ${owned} 个购买`, "info");
+        quantity = owned;
       }
     }
+
+    // 购买：数量偏大（道具不足/限购等）时逐级降低数量重试，直到成功或降到 0
+    let done = false;
+    let tryQty = quantity;
+    while (tryQty > 0 && !done) {
+      try {
+        await tokenStore.sendMessageWithPromise(
+          tokenId,
+          "activity_exchange",
+          { activityId, goodsId: g.goodsId, quantity: tryQty },
+          timeout,
+        );
+        result.bought += tryQty;
+        addLog?.(`✅ 玄武商店【${name}】购买成功 x${tryQty}`, "success");
+        done = true;
+      } catch (e) {
+        if (tryQty > 1) {
+          // 数量买不下（道具不足或已达限购），降一档继续尝试
+          addLog?.(`ℹ️ 玄武商店【${name}】x${tryQty} 购买失败（${e?.message || "未知错误"}），降为 x${tryQty - 1} 重试`, "info");
+          tryQty -= 1;
+          if (delayMs > 0) await sleep(delayMs);
+          continue;
+        }
+        if (isBenignError(e?.message)) {
+          // 已购买（限购达上限）/ 货币不足，均按「跳过」处理，不算失败
+          result.skipped++;
+          addLog?.(`ℹ️ 玄武商店【${name}】已达限购或货币不足，跳过`, "info");
+        } else {
+          result.failed++;
+          addLog?.(`⚠️ 玄武商店【${name}】购买失败: ${e.message}`, "warning");
+        }
+        break;
+      }
+    }
+
     if (delayMs > 0) await sleep(delayMs);
   }
 
