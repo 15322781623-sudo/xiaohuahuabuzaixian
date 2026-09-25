@@ -1183,19 +1183,58 @@ const executeAutoCompleteForToken = async (tokenId, tokenName, idx, total) => {
   addLog(`\n━━━ [${idx}/${total}] ${tokenName} ━━━`);
 
   // 刷新数据，确保获取最新消耗进度
+  // 关键：直接把命令返回值写回 gameData（progressList/resourceCounts/hasActivityData 都基于它），
+  // 避免自动完成批量循环时响应未落库或被其他账号的消息覆盖，导致读到空/上一位账号的数据
   addLog('🔄 刷新活动数据...', 'info');
   autoStep.value = `[${idx}/${total}] ${tokenName} - 刷新数据...`;
+
+  const fetchAndApply = async () => {
+    const actBody = await tokenStore.sendMessageWithPromise(tokenId, 'activity_get', {}, 8000);
+    if (actBody && tokenStore.gameData) {
+      tokenStore.gameData.commonActivityInfo = actBody;
+    }
+    const roleBody = await tokenStore.sendMessageWithPromise(tokenId, 'role_getroleinfo', {}, 8000);
+    if (tokenStore.gameData) {
+      const roleData = roleBody?.role || roleBody?.data?.role || null;
+      if (roleData) tokenStore.gameData.roleInfo = roleData;
+    }
+    return actBody;
+  };
+
   try {
-    await tokenStore.sendMessageWithPromise(tokenId, 'activity_get', {}, 5000);
-    await tokenStore.sendMessageWithPromise(tokenId, 'role_getroleinfo', {}, 8000);
+    await fetchAndApply();
   } catch (e) {
-    addLog(`⚠️ 刷新数据失败: ${e.message}，使用缓存数据`, 'warning');
+    // 首次失败重试一次，避免因偶发超时直接跳过整个账号
+    addLog(`⚠️ 刷新数据失败: ${e.message}，重试一次...`, 'warning');
+    try {
+      await delay(800);
+      await fetchAndApply();
+      addLog('🔄 重试刷新成功', 'success');
+    } catch (e2) {
+      addLog(`⚠️ 刷新数据仍失败: ${e2.message}，使用缓存数据`, 'warning');
+    }
   }
   await delay(500);
 
+  // 兜底：数据仍未就绪时再补一次并短等，确保 computed 已刷新
+  if (!hasActivityData.value) {
+    try {
+      const actBody = await tokenStore.sendMessageWithPromise(tokenId, 'activity_get', {}, 8000);
+      if (actBody && tokenStore.gameData) {
+        tokenStore.gameData.commonActivityInfo = actBody;
+      }
+    } catch (_) { /* 忽略，下方按无数据处理 */ }
+    await delay(500);
+  }
+
   const planData = autoPlan.value;
   if (!planData || planData.plan.length === 0) {
-    addLog(`ℹ️ ${tokenName} 无需自动执行，跳过`, 'info');
+    // 区分「没读到活动数据」与「已达标无需执行」，便于排查
+    if (!hasActivityData.value) {
+      addLog(`⚠️ ${tokenName} 未获取到消耗活动数据（活动未开启或数据刷新失败），跳过`, 'warning');
+    } else {
+      addLog(`ℹ️ ${tokenName} 无需自动执行，跳过`, 'info');
+    }
     return;
   }
 
@@ -1455,6 +1494,7 @@ const executeAutoComplete = async () => {
 
   // 记住原始账号，循环切换后恢复
   const originalAccountId = currentAccountId.value;
+  const originalSelectedTokenId = tokenStore.selectedTokenId;
 
   autoRunning.value = true;
   autoStopped.value = false;
@@ -1473,9 +1513,18 @@ const executeAutoComplete = async () => {
       const token = allTokens.value.find(t => t.id === tokenId);
       const tokenName = token?.name || token?.server || tokenId.slice(0, 8);
 
-      // 切换当前Token
-      tokenStore.selectToken(tokenId);
-      await delay(1500); // 等待连接建立
+      // 切换当前Token（已是当前账号时不重复切换，避免无谓的界面跳动与等待）
+      if (tokenStore.selectedTokenId !== tokenId) {
+        tokenStore.selectToken(tokenId);
+        await delay(1500); // 等待连接建立
+      }
+      // 确保连接可用：未连接则建立连接并等待（否则后续 activity_get 会超时，读不到该账号数据）
+      const connected = await ensureScanConnection(tokenId, token || { id: tokenId, name: tokenName });
+      if (!connected) {
+        addLog(`❌ [${i + 1}/${ids.length}] ${tokenName} 连接失败，跳过`, 'error');
+        failCount++;
+        continue;
+      }
 
       try {
         await executeAutoCompleteForToken(tokenId, tokenName, i + 1, ids.length);
@@ -1530,6 +1579,12 @@ const executeAutoComplete = async () => {
   } finally {
     autoRunning.value = false;
     autoPaused.value = false;
+    // 恢复执行前的选中账号，避免执行完停留在最后一个执行的账号上（与扫描/查询流程保持一致）
+    if (originalSelectedTokenId && tokenStore.selectedTokenId !== originalSelectedTokenId) {
+      try {
+        tokenStore.selectToken(originalSelectedTokenId);
+      } catch (_) { /* 恢复失败不影响本次执行结果 */ }
+    }
   }
 };
 
@@ -1650,18 +1705,56 @@ const addLog = (msg, type = 'info') => {
 
 // 刷新数据
 const refreshData = async () => {
-  if (!tokenStore.selectedToken) return;
+  if (!tokenStore.selectedToken) { message.warning('请先选择Token'); return; }
   const tokenId = tokenStore.selectedToken.id;
-  // 检查 WebSocket 是否已连接，未连接则静默跳过
+
+  // 未连接时先建立连接（原先直接静默 return，点了刷新没有任何反应和日志）
   const wsStatus = tokenStore.getWebSocketStatus(tokenId);
-  if (wsStatus !== 'connected') return;
+  if (wsStatus !== 'connected') {
+    addLog('🔌 当前账号未连接，正在建立连接...', 'info');
+    const ok = await ensureScanConnection(tokenId, tokenStore.selectedToken);
+    if (!ok) {
+      addLog('❌ 连接失败，无法刷新数据', 'error');
+      message.error('连接失败，无法刷新数据');
+      return;
+    }
+  }
+
   isRefreshing.value = true;
   try {
-    await tokenStore.sendMessageWithPromise(tokenId, 'activity_get', {}, 5000);
-    await tokenStore.sendMessageWithPromise(tokenId, 'role_getroleinfo', {}, 8000);
-    addLog('数据刷新完成', 'success');
+    // 关键：直接把命令返回值写回 gameData（进度/库存都基于它），
+    // 避免响应未落库或被其他账号消息覆盖，导致刷新后反而读不到数据
+    const actBody = await tokenStore.sendMessageWithPromise(tokenId, 'activity_get', {}, 8000);
+    if (actBody && tokenStore.gameData) {
+      tokenStore.gameData.commonActivityInfo = actBody;
+    }
+    const roleBody = await tokenStore.sendMessageWithPromise(tokenId, 'role_getroleinfo', {}, 8000);
+    if (tokenStore.gameData) {
+      const roleData = roleBody?.role || roleBody?.data?.role || null;
+      if (roleData) tokenStore.gameData.roleInfo = roleData;
+    }
+    // 输出诊断信息：活动条目数量与ID，便于判断数据是否真的拿到
+    const act = tokenStore.gameData?.commonActivityInfo;
+    const actData = act?.activity?.commonActivityInfo || act?.commonActivityInfo || {};
+    const keys = Object.keys(actData || {});
+    addLog(
+      `数据刷新完成（活动条目 ${keys.length} 个${keys.length ? `：${keys.slice(0, 8).join(', ')}` : ''}）`,
+      'success',
+    );
+    if (keys.length === 0) {
+      addLog('⚠️ 未获取到任何活动条目，请确认消耗活动当前是否开启', 'warning');
+    }
   } catch (err) {
-    addLog(`刷新失败: ${err.message}`, 'error');
+    addLog(`刷新失败: ${err.message}，重试一次...`, 'warning');
+    try {
+      await delay(800);
+      await tokenStore.sendMessageWithPromise(tokenId, 'activity_get', {}, 8000);
+      await tokenStore.sendMessageWithPromise(tokenId, 'role_getroleinfo', {}, 8000);
+      addLog('🔄 重试刷新成功', 'success');
+    } catch (e2) {
+      addLog(`❌ 刷新失败: ${e2.message}`, 'error');
+      message.error(`刷新失败: ${e2.message}`);
+    }
   } finally {
     isRefreshing.value = false;
   }

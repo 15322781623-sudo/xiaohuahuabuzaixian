@@ -44,11 +44,12 @@ export const XUANWU_COST_ITEM_ID = 5285;
  *   宝库（activityId 2609196）：彩玉×10（限购10）
  * maxCount = 限购次数；defaultCount = 弹窗/定时任务里的默认购买次数
  * costItemId = 该商品消耗背包里哪个道具（饼干消耗玄武道具 5285，1个换1次），未配置则不校验背包
+ * priority = 购买优先级（数字越小越先买）；未配置的商品保持原有顺序排在已配置商品之后
  */
 export const XUANWU_SHOP_GOODS = [
   { goodsId: 260919301, activityId: XUANWU_SHOP_ACT_ID, name: "白玉×5000", maxCount: 10, defaultCount: 10, defaultSelected: false },
-  { goodsId: 260919302, activityId: XUANWU_SHOP_ACT_ID, name: "饼干×5000", maxCount: 10, defaultCount: 4, defaultSelected: true, costItemId: XUANWU_COST_ITEM_ID },
-  { goodsId: 260919303, activityId: XUANWU_SHOP_ACT_ID, name: "复活丹×1", maxCount: 1, defaultCount: 1, defaultSelected: true },
+  { goodsId: 260919302, activityId: XUANWU_SHOP_ACT_ID, name: "饼干×5000", maxCount: 10, defaultCount: 10, defaultSelected: true, costItemId: XUANWU_COST_ITEM_ID },
+  { goodsId: 260919303, activityId: XUANWU_SHOP_ACT_ID, name: "复活丹×1", maxCount: 1, defaultCount: 1, defaultSelected: true, priority: 0 },
   { goodsId: 260919602, activityId: XUANWU_TREASURE_ACT_ID, name: "彩玉×10", maxCount: 10, defaultCount: 1, defaultSelected: true },
 ];
 
@@ -416,7 +417,16 @@ export const buyXuanwuShopGoods = async ({
   const result = { bought: 0, skipped: 0, failed: 0 };
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-  for (const g of goods) {
+  // 按商品优先级排序：配置了 priority 的先买（复活丹优先），未配置的保持原相对顺序
+  const priorityOf = (goodsId) => {
+    const entry = XUANWU_SHOP_GOODS.find((x) => x.goodsId === goodsId);
+    return Number.isFinite(entry?.priority) ? entry.priority : Number.MAX_SAFE_INTEGER;
+  };
+  const orderedGoods = [...goods].sort(
+    (a, b) => priorityOf(a.goodsId) - priorityOf(b.goodsId),
+  );
+
+  for (const g of orderedGoods) {
     const entry = XUANWU_SHOP_GOODS.find((x) => x.goodsId === g.goodsId);
     const name = entry?.name || `商品${g.goodsId}`;
     const activityId = entry?.activityId;
@@ -457,6 +467,12 @@ export const buyXuanwuShopGoods = async ({
         addLog?.(`✅ 玄武商店【${name}】购买成功 x${tryQty}`, "success");
         done = true;
       } catch (e) {
+        // 3200030：该商品当前已购买（服务器文案为「未知错误」），按跳过处理，不再降级重试
+        if (String(e?.message || "").includes("3200030")) {
+          result.skipped++;
+          addLog?.(`ℹ️ 玄武商店【${name}】当前已购买，跳过`, "info");
+          break;
+        }
         if (tryQty > 1) {
           // 数量买不下（道具不足或已达限购），降一档继续尝试
           addLog?.(`ℹ️ 玄武商店【${name}】x${tryQty} 购买失败（${e?.message || "未知错误"}），降为 x${tryQty - 1} 重试`, "info");
