@@ -334,7 +334,9 @@
         <!-- 控制行：时间 + 状态 + 操作按钮 -->
         <div class="battle-control-row">
           <span class="battle-time">{{ b.startedAt }}</span>
-          <n-tag v-if="b.status === 'waiting_midnight'" size="small" type="warning">等待 00:00</n-tag>
+          <n-tag v-if="b.status === 'waiting_midnight'" size="small" type="warning">
+            等待 00:00<template v-if="typeof b.remainMinutes === 'number'">（还剩 {{ b.remainMinutes }} 分钟）</template>
+          </n-tag>
           <n-tag v-else-if="b.status === 'cooling'" size="small" type="info">冷却中</n-tag>
           <n-tag v-else-if="b.status === 'completed'" size="small" type="success">✅完成</n-tag>
           <n-tag v-else-if="b.status === 'failed'" size="small" type="error">❌失败</n-tag>
@@ -1213,10 +1215,16 @@ const teammateOptions = computed(() => {
 const operationLogs = ref([]);
 const logContainerRef = ref(null);
 
+// 日志上限：长时间挑战会持续刷日志，数组无限增长会让界面越来越卡（配合 nextTick 滚动尤其明显）
+const MAX_OPERATION_LOGS = 300;
+
 const addLog = (msg, type = "info") => {
   const now = new Date();
   const time = now.toLocaleTimeString("zh-CN", { hour12: false });
   operationLogs.value.push({ time, msg, type });
+  if (operationLogs.value.length > MAX_OPERATION_LOGS) {
+    operationLogs.value.splice(0, operationLogs.value.length - MAX_OPERATION_LOGS);
+  }
   nextTick(() => {
     if (logContainerRef.value) {
       logContainerRef.value.scrollTop = logContainerRef.value.scrollHeight;
@@ -1322,10 +1330,13 @@ const connectAndDo = async (tid, name, actionFn) => {
   }
 };
 
-// 断开队员连接
+// 断开队员连接（队长始终保持连接，永不在此断开）
 const disconnectTeammate = async (tid) => {
   const token = tokenStore.gameTokens.find((t) => t.id === tid);
   const name = token ? token.name : tid.slice(0, 8);
+  // ✅ 队长连接必须始终保留：开始战斗只能由队长执行，
+  //    一旦被队员流程误断，预设执行最后一步会报「WebSocket未连接」
+  if (String(tid) === String(captainTokenId.value)) return;
   try {
     await tokenStore.closeWebSocketConnection(tid);
     addLog(`[${name}] 已断开连接`);
@@ -1702,11 +1713,16 @@ const fetchMissingPillowCounts = async (fightRoleBase) => {
   addLog(`主动获取 ${targets.length} 名成员的背包枕头数据...`, "info");
   const newPillowData = {};
   for (const item of targets) {
+    // ✅ 队长必须始终保持连接：开始战斗只能由队长执行，
+    //    若这里把队长断开，会导致预设执行在最后一步报「WebSocket未连接」
+    const isCaptain = String(item.tokenId) === String(captainTokenId.value);
+
     await connectAndDo(item.tokenId, item.name, async (tokenId) => {
       const quantity = await fetchBagPillow(tokenId, item.name);
       if (quantity != null) newPillowData[tokenId] = quantity;
     });
-    if (tokenStore.getWebSocketStatus(item.tokenId) === "connected") await disconnectTeammate(item.tokenId);
+    // 队长一律保持连接（开始战斗只能由队长执行）；其余成员用完即断开
+    if (!isCaptain && tokenStore.getWebSocketStatus(item.tokenId) === "connected") await disconnectTeammate(item.tokenId);
     await delay(300); // 避免过快请求
   }
   writePillowCache(newPillowData);
@@ -1823,6 +1839,7 @@ const joinRoom = async () => {
   isJoining.value = true;
   addLog(`开始加入房间，共 ${selectedTeammates.value.length} 名队友...`);
 
+  try {
   for (const tid of selectedTeammates.value) {
     const token = tokenStore.gameTokens.find((t) => t.id === tid);
     const name = token ? token.name : tid.slice(0, 8);
@@ -1849,7 +1866,10 @@ const joinRoom = async () => {
 
   addLog("所有队友加入流程完成（队员已断开）", "success");
   await refreshTeamMembers();
-  isJoining.value = false;
+  } finally {
+    // 异常路径也必须复位，否则「加入房间」按钮会一直转圈并禁用
+    isJoining.value = false;
+  }
 };
 
 // 2b. 加入房间并准备
@@ -1861,13 +1881,16 @@ const joinAndReady = async (explicitMembers) => {
   const members = Array.isArray(explicitMembers) ? explicitMembers : selectedTeammates.value;
   if (members.length === 0) { message.warning("请先选择队友"); return false; }
 
-  isJoiningAndReady.value = true;
-  addLog(`开始"加入房间并准备"，共 ${members.length} 名队友...`);
-
+  // ⚠️ 这三个变量必须在 try 之外声明：finally 之后的「报告最终结果」还要用 pendingMembers，
+  //    若声明在 try 内会抛 ReferenceError（预设执行失败: pendingMembers is not defined）
   const MAX_RETRIES = 2;
   let pendingMembers = [...members];
   // 记录已成功加入房间的成员（join成功但prepare失败）
   const alreadyJoined = new Set();
+
+  isJoiningAndReady.value = true;
+  try {
+  addLog(`开始"加入房间并准备"，共 ${members.length} 名队友...`);
 
   for (let attempt = 1; attempt <= MAX_RETRIES + 1; attempt++) {
     const failedThisRound = [];
@@ -1966,7 +1989,10 @@ const joinAndReady = async (explicitMembers) => {
     }
   }
   await refreshTeamMembers();
-  isJoiningAndReady.value = false;
+  } finally {
+    // 异常路径也必须复位，否则按钮会一直 loading 并禁用
+    isJoiningAndReady.value = false;
+  }
 
   // 报告最终结果
   if (pendingMembers.length > 0) {
@@ -2046,6 +2072,7 @@ const prepareSelected = async () => {
   if (selectedMemberRoleIds.value.length === 0) { message.warning("请先选择要准备的队员"); return; }
 
   isPreparing.value = true;
+  try {
 
   const selectedTokens = [];
   for (const roleId of selectedMemberRoleIds.value) {
@@ -2088,13 +2115,16 @@ const prepareSelected = async () => {
   addLog("准备选中队员流程完成", "success");
   await refreshTeamMembers();
   selectedMemberRoleIds.value = [];
-  isPreparing.value = false;
+  } finally {
+    isPreparing.value = false;
+  }
 };
 
 // 4. 全部准备
 const prepareAll = async () => {
   if (!teamId.value) { message.warning("请先创建房间"); return; }
   isPreparing.value = true;
+  try {
   addLog("全部准备：先刷新队伍信息，获取队员 roleId...");
 
   const refreshed = await refreshTeamMembers();
@@ -2154,7 +2184,9 @@ const prepareAll = async () => {
 
   addLog("全部准备流程完成", "success");
   await refreshTeamMembers();
-  isPreparing.value = false;
+  } finally {
+    isPreparing.value = false;
+  }
 };
 
 // 5. 开始战斗
@@ -2332,6 +2364,10 @@ const handleBattleStatusChange = (preset, info) => {
   if (idx !== -1) {
     activeBattles.value[idx].status = info.status;
     activeBattles.value[idx].currentLevel = info.currentLevel || activeBattles.value[idx].currentLevel;
+    // 卡点等待：记录剩余分钟，界面显示倒计时，避免看起来像卡死
+    if (info.status === 'waiting_midnight' && typeof info.remainMinutes === 'number') {
+      activeBattles.value[idx].remainMinutes = info.remainMinutes;
+    }
     if (info.bossHp) {
       activeBattles.value[idx].bossHp = info.bossHp;
     }
@@ -2973,6 +3009,25 @@ const onPresetExecute = async (preset) => {
 
     // 5. 开始战斗
     addLog('预设执行：开始战斗...', 'info');
+
+    // ✅ 兜底：队员加入/枕头查询等环节可能误断队长连接（或队长被挤下线），
+    //    开始战斗前必须先确认队长在线，否则会报「WebSocket未连接」导致整个预设失败
+    if (tokenStore.getWebSocketStatus(captainTokenId.value) !== 'connected') {
+      addLog('队长连接已断开，正在重新连接...', 'warning');
+      const reconnected = await ensureCaptainConnected();
+      if (!reconnected) {
+        addLog('队长重新连接失败，无法开始战斗', 'error');
+        message.error('队长连接超时，无法开始战斗');
+        captainTokenId.value = savedCaptain;
+        selectedTeammates.value = savedTeammates;
+        selectedMemberRoleIds.value = savedSelectedMembers;
+        teamId.value = savedTeamId;
+        captainRoleId.value = savedCaptainRoleId;
+        _skipFormationSwitch.value = false;
+        return;
+      }
+      addLog('队长重新连接成功', 'success');
+    }
 
     // 已有活跃战斗或后台模式均走后台服务
     if (hasActiveBattle || isBackgroundMode.value) {

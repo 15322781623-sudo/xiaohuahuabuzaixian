@@ -918,7 +918,7 @@ const enabledEnhancementCount = computed(() =>
 // 按分组组织增强功能
 const enhanceGroups = computed(() => {
   const map = new Map();
-  const order = ['基础', '战斗', '十殿', '洗炼', '升级', '辅助'];
+  const order = ['基础', '战斗', '十殿', '洗炼', '升级', '辅助', '活动'];
   ENHANCEMENTS.forEach(e => {
     const g = e.group || '其他';
     if (!map.has(g)) map.set(g, []);

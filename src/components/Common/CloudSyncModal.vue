@@ -340,7 +340,7 @@ const handlePush = async () => {
     try {
       const tokenStore = useTokenStore();
       tokenStore.pushGlobalLog(
-        `☁️ 配置已上传：${details.tokenCount} 个 Token，${details.binCount} 个 BIN，${sizeStr}`,
+        `☁️ 配置已上传：${details.tokenCount} 个 Token，${details.binCount} 个 BIN，${details.legacyPasswordCount || 0} 个功法密码，${sizeStr}`,
         "info"
       );
     } catch { /* ignore */ }

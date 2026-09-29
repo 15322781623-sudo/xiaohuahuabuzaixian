@@ -1,9 +1,19 @@
 import { HERO_DICT, FishMap } from "@/utils/HeroList";
 import { PEACH_TASKS } from "@/utils/PeachTaskIds";
-import ConsumeActivityManager from "@/utils/consumeActivityManager";
+import ConsumeActivityManager, {
+  resolveConsumeActivityIds,
+  resolveExchangeShop,
+  resolveExchangeGoodsId,
+  resolveMilestoneActivityId,
+  isMilestoneSkipError,
+  isMilestoneNotReachedError,
+  MILESTONE_CLAIM_MAX_TIMES,
+  EXCHANGE_GOODS_FALLBACK,
+} from "@/utils/consumeActivityManager";
 import { SKIN_DICT } from "@/utils/skinMap";
 import { createPushMapRunner } from "@/utils/batch/pushMapRunner";
 import { getModuleDelayCompat, awaitBatchInterval } from "@/utils/batch/delayManager";
+import { bookClubOptions, bookBatchTypeOptions } from "@/utils/batch/constants";
 
 /**
  * 读取消耗活动卡片里手动设置的道具ID（localStorage），实现单账号界面配置自动同步到批量任务
@@ -921,6 +931,195 @@ export function createTasksItem(deps) {
     isRunning.value = false;
     currentRunningTokenId.value = null;
     message.success("批量领取图鉴奖励结束");
+  };
+
+  /**
+   * 批量图鉴升星（按阵营）：book_batchupgrade 一次请求把该阵营图鉴能升的全升掉，
+   * 可随后调用 book_claimpointreward 领取图鉴奖励
+   * @param {object} options - {
+   *   types: string[]（hero=英雄图鉴 / fish=鱼灵图鉴 / skin=皮肤图鉴，默认全部）,
+   *   clubs: number[]（1魏/2蜀/3吴/4群雄，默认全部，仅英雄图鉴按阵营请求）,
+   *   claimReward: boolean（默认 true）,
+   *   delay: number（每次请求间隔 ms，0/未填=跟随全局延迟分组设置）
+   * }
+   * @param {object} opts - { concurrency: number（>0 时覆盖全局并发数，用于定时任务级并发控制） }
+   */
+  const batchBookBatchUpgrade = async (options = {}, opts = {}) => {
+    if (selectedTokens.value.length === 0)
+      return;
+
+    // 升星类型：英雄{isArtifact:false,isSkin:false} 按阵营；鱼灵{isArtifact:true,isSkin:false}、皮肤{isArtifact:false,isSkin:true} 用 club=0
+    const types = Array.isArray(options?.types) && options.types.length > 0
+      ? options.types.filter((t) => bookBatchTypeOptions.some((o) => o.value === t))
+      : bookBatchTypeOptions.map((o) => o.value);
+    const clubs = Array.isArray(options?.clubs) && options.clubs.length > 0
+      ? options.clubs
+      : bookClubOptions.map((o) => o.value);
+    const claimReward = options?.claimReward !== false;
+    // 请求间隔：未配置时跟随全局延迟分组（default → normal 组）
+    const requestDelay = Number(options?.delay) > 0
+      ? Number(options.delay)
+      : _getModuleDelay('default');
+    // 并发数：>0 时显式传给 runStreaming，避免任务级并发被全局设置覆盖（表现为串行）
+    const concurrency = Number(opts?.concurrency) > 0 ? Number(opts.concurrency) : undefined;
+
+    isRunning.value = true;
+    shouldStop.value = false;
+
+    selectedTokens.value.forEach((id) => {
+      tokenStatus.value[id] = "waiting";
+    });
+
+    const processBookBatchUpgrade = async (tokenId) => {
+      if (shouldStop.value)
+        return;
+
+      tokenStatus.value[tokenId] = "running";
+      currentRunningTokenId.value = tokenId;
+      const token = tokens.value.find((t) => t.id === tokenId);
+
+      try {
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `=== 开始批量图鉴升星: ${token.name}（${types.map((t) => (bookBatchTypeOptions.find((o) => o.value === t) || {}).label || t).join('+')}）===`,
+          type: "info",
+        });
+
+        await ensureConnection(tokenId);
+
+        for (const typeKey of types) {
+          if (shouldStop.value)
+            break;
+          const typeDef = bookBatchTypeOptions.find((o) => o.value === typeKey);
+          if (!typeDef)
+            continue;
+          // 鱼灵 / 皮肤抓包为 club=0（不区分阵营），英雄按勾选阵营逐个请求
+          const clubsForType = typeDef.byClub ? clubs : [0];
+          if (!typeDef.byClub) {
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `${token.name} ${typeDef.label}：按 club=0 整批升星`,
+              type: "info",
+            });
+          }
+          for (const club of clubsForType) {
+            if (shouldStop.value)
+              break;
+            const clubName = typeDef.byClub
+              ? (bookClubOptions.find((o) => o.value === club)?.label || club)
+              : "全部";
+            const scopeName = `${typeDef.label}${typeDef.byClub ? `·${clubName}` : ''}`;
+            // 每种类型/阵营需多次请求整批升星，直到服务器返回 600012（当前无图鉴可升星）才结束；
+            // 50 次为保护上限，防止异常情况下死循环
+            let successCount = 0;
+            for (let attempt = 1; attempt <= 50; attempt++) {
+              if (shouldStop.value)
+                break;
+              try {
+                await tokenStore.sendMessageWithPromise(
+                  tokenId,
+                  "book_batchupgrade",
+                  { club, isArtifact: typeDef.isArtifact, isSkin: typeDef.isSkin },
+                  batchSettings.defaultCommandTimeout || 8000,
+                );
+                successCount++;
+              } catch (err) {
+                if (/600012/.test(String(err?.message || ''))) {
+                  // 600012 = 该类型/阵营已无可升星图鉴，正常结束
+                  addLog({
+                    time: new Date().toLocaleTimeString(),
+                    message: `${token.name} ${scopeName}当前无图鉴可升星`,
+                    type: "info",
+                  });
+                } else {
+                  addLog({
+                    time: new Date().toLocaleTimeString(),
+                    message: `${token.name} ${scopeName}图鉴批量升星失败: ${err.message}`,
+                    type: "warning",
+                  });
+                }
+                break;
+              }
+              await new Promise((r) => setTimeout(r, requestDelay));
+            }
+            if (successCount > 0) {
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `${token.name} ${scopeName}图鉴批量升星成功 ×${successCount}`,
+                type: "success",
+              });
+            }
+          }
+        }
+
+        // 领取图鉴奖励（book_claimpointreward，最多10次，失败即无可领取）
+        if (claimReward && !shouldStop.value) {
+          for (let i = 1; i <= 10; i++) {
+            if (shouldStop.value)
+              break;
+            try {
+              await tokenStore.sendMessageWithPromise(
+                tokenId,
+                "book_claimpointreward",
+                {},
+                batchSettings.defaultCommandTimeout || 5000,
+              );
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `${token.name} 领取图鉴奖励成功`,
+                type: "success",
+              });
+            } catch (err) {
+              break;
+            }
+            await new Promise((r) => setTimeout(r, requestDelay));
+          }
+        }
+
+        tokenStatus.value[tokenId] = "completed";
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `${token.name} === 批量图鉴升星完成 ===`,
+          type: "success",
+        });
+      } catch (error) {
+        console.error(error);
+        tokenStatus.value[tokenId] = "failed";
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `${token.name} 批量图鉴升星失败: ${error.message}`,
+          type: "error",
+        });
+      } finally {
+        tokenStore.closeWebSocketConnection(tokenId);
+        releaseConnectionSlot();
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `${token.name} 连接已关闭  (队列: ${connectionQueue.active}/${batchSettings.maxActive})`,
+          type: "info",
+        });
+        currentRunningTokenId.value = null;
+      }
+    };
+
+    await runStreaming(selectedTokens.value, processBookBatchUpgrade, concurrency);
+
+    // 批量重试失败账号
+    const retryMax = batchSettings.defaultRetryCount || 2;
+    const retryWait = batchSettings.retryDelay || 60000;
+    let failed = selectedTokens.value.filter(id => tokenStatus.value[id] === "failed");
+    for (let r = 0; r < retryMax && failed.length > 0; r++) {
+      if (shouldStop.value) break;
+      addLog({ time: new Date().toLocaleTimeString(), message: `等待${retryWait/1000}秒后重试 ${failed.length} 个失败账号（第${r+1}/${retryMax}轮）`, type: "info" });
+      await new Promise(r2 => setTimeout(r2, retryWait));
+      const cur = [...failed]; failed = [];
+      await runStreaming(cur, processBookBatchUpgrade, concurrency);
+      cur.forEach(id => { if (tokenStatus.value[id] === "failed") failed.push(id); });
+    }
+
+    isRunning.value = false;
+    currentRunningTokenId.value = null;
+    message.success("批量图鉴升星结束");
   };
 
   /**
@@ -2975,6 +3174,7 @@ export function createTasksItem(deps) {
       118: "赵云",
       120: "张角",
       121: "鲁肃",
+      122: "张辽",
     };
 
     const processFourSaints = async (tokenId) => {
@@ -3342,7 +3542,9 @@ export function createTasksItem(deps) {
       { id: 2001, points: 1, name: '木质宝箱' },
     ];
     let round = 0, totalOpened = 0, totalPoints = 0;
-    while (true) {
+    let noProgressRounds = 0;          // 连续「一轮内没有任何一种宝箱开成功」的轮数
+    const MAX_CHEST_ROUNDS = 50;       // 轮数兜底上限，避免限流/数量不足时无限循环
+    while (round < MAX_CHEST_ROUNDS) {
       if (shouldStop.value) break;
       round++;
       const chestProgress = progressList.find(p => p.id === 2);
@@ -3391,12 +3593,25 @@ export function createTasksItem(deps) {
       const newGap = getMaxTarget(2) - newChestProgress.current;
       addLog({ time: new Date().toLocaleTimeString(), message: `宝箱积分: ${formatNum(newChestProgress.current)}/${formatNum(getMaxTarget(2))}，还差${formatNum(newGap)}分`, type: "info" });
       if (newGap <= 0) break;
+      // 本轮一种都没开成功 → 已被限流（400340）或背包实际没有这些宝箱（400010），不再空转
+      if (roundOpened === 0) {
+        noProgressRounds++;
+        if (noProgressRounds >= 2) {
+          addLog({ time: new Date().toLocaleTimeString(), message: `🛑 连续 ${noProgressRounds} 轮开箱全部失败（限流 400340 / 物品不足 400010），停止开箱`, type: "warning" });
+          break;
+        }
+      } else {
+        noProgressRounds = 0;
+      }
       // 更新进度列表（关键：确保下一轮用最新进度计算）
       for (let i = 0; i < progressList.length; i++) {
         const fresh = newProgressList.find(p => p.id === progressList[i].id);
         if (fresh) progressList[i] = fresh;
       }
       role = tokenStore.gameData?.roleInfo?.role || role;
+    }
+    if (round >= MAX_CHEST_ROUNDS) {
+      addLog({ time: new Date().toLocaleTimeString(), message: `⚠️ 开箱轮数达到上限（${MAX_CHEST_ROUNDS} 轮）仍未达标，停止开箱`, type: "warning" });
     }
     try { await tokenStore.sendMessageWithPromise(tokenId, 'item_batchclaimboxpointreward', {}, 15000); } catch (e) {}
     await new Promise(r => setTimeout(r, 300));
@@ -3611,19 +3826,22 @@ export function createTasksItem(deps) {
         addLog({ time: new Date().toLocaleTimeString(), message: `=== 开始消耗活动: ${token.name} ===`, type: "info" });
         await ensureConnection(tokenId);
 
-        // 1. 获取活动数据
+        // 1. 获取活动数据（直接用返回值，批量并发时共享 gameData 会被其它账号的响应覆盖）
+        let actBody = null;
+        let roleBody = null;
         try {
-          await tokenStore.sendMessageWithPromise(tokenId, 'activity_get', {}, batchSettings.defaultCommandTimeout || 5000);
-          await tokenStore.sendMessageWithPromise(tokenId, 'role_getroleinfo', {}, batchSettings.defaultCommandTimeout || 5000);
+          actBody = await tokenStore.sendMessageWithPromise(tokenId, 'activity_get', {}, batchSettings.defaultCommandTimeout || 5000);
+          roleBody = await tokenStore.sendMessageWithPromise(tokenId, 'role_getroleinfo', {}, batchSettings.defaultCommandTimeout || 5000);
         } catch (e) {
           addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 获取活动数据失败: ${e.message}`, type: "warning" });
         }
         await new Promise(r => setTimeout(r, _getModuleDelay('default')));
 
-        const gameData = tokenStore.gameData;
-        const roleInfo = gameData?.roleInfo;
-        const role = roleInfo?.role;
-        const commonActivityInfo = gameData?.commonActivityInfo;
+        // 优先读本账号自己的缓存数据，其次用本次返回值，最后才回退共享 gameData
+        const perTokenData = tokenStore.getTokenGameData ? tokenStore.getTokenGameData(tokenId) : null;
+        const roleInfo = perTokenData?.roleInfo || roleBody?.role || roleBody || tokenStore.gameData?.roleInfo;
+        const role = roleInfo?.role || roleInfo;
+        const commonActivityInfo = perTokenData?.commonActivityInfo || actBody || tokenStore.gameData?.commonActivityInfo;
         const activityData = commonActivityInfo?.activity?.commonActivityInfo || commonActivityInfo?.commonActivityInfo;
 
         if (!activityData) {
@@ -3859,6 +4077,25 @@ export function createTasksItem(deps) {
   };
 
   /**
+   * 把档位号数组压缩成区间串（如 1-3,7,9-12），
+   * 便于在少量日志里完整展示所有档位，不再因逐档打印刷屏而被日志上限挤掉
+   */
+  const compressIdRanges = (ids) => {
+    const sorted = [...new Set((ids || []).filter(n => Number.isFinite(n)))].sort((a, b) => a - b);
+    if (sorted.length === 0) return '';
+    const parts = [];
+    let start = sorted[0];
+    let prev = sorted[0];
+    for (let i = 1; i < sorted.length; i++) {
+      if (sorted[i] === prev + 1) { prev = sorted[i]; continue; }
+      parts.push(start === prev ? `${start}` : `${start}-${prev}`);
+      start = prev = sorted[i];
+    }
+    parts.push(start === prev ? `${start}` : `${start}-${prev}`);
+    return parts.join(',');
+  };
+
+  /**
    * 批量领取消耗活动道具
    * 1. 领取免费道具 (activity_commonbuygoods)
    * 2. 领取任务奖励 1-20档 (activity_claimtaskreward)
@@ -3869,7 +4106,20 @@ export function createTasksItem(deps) {
     isRunning.value = true;
     shouldStop.value = false;
 
-    const DELAY = _getModuleDelay('default');
+    // 档位/里程碑领取是「一次请求一个档位」的轻量高频操作，间隔独立取小值；
+    // 此前跟随 default → normal 组（默认 3000ms），100 档 × N 账号会跑成好几分钟。
+    // 与消耗活动卡片的单账号口径保持一致（150ms），可用 batchSettings.consumeClaimStepDelay 覆盖。
+    const CLAIM_STEP_DELAY = Number(batchSettings?.consumeClaimStepDelay) > 0
+      ? Number(batchSettings.consumeClaimStepDelay)
+      : 150;
+    // 刷新活动数据后的短等待（数据落地即可，无需走完整模块延迟）
+    const ACTIVITY_REFRESH_WAIT = 300;
+
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: `开始领取消耗活动道具：${selectedTokens.value.length} 个账号（档位/里程碑间隔 ${CLAIM_STEP_DELAY}ms）`,
+      type: 'info',
+    });
 
     selectedTokens.value.forEach((id) => {
       tokenStatus.value[id] = "waiting";
@@ -3879,7 +4129,10 @@ export function createTasksItem(deps) {
     let globalFreeActivityId = null;   // 第4个位置 - 免费道具
     let globalFreeGoodsId = null;
     let globalConsumeActivityId = null; // 第1个位置 - 档位消耗奖励
+    let globalMilestoneActivityId = null; // 里程碑进度奖励 activityId（activity_claimmilestone）
     let activityFetched = false;
+    // 每个账号的完整结果，最后统一输出汇总（避免逐档日志刷屏导致前面的日志被挤掉）
+    const tokenStats = {};
 
     const processToken = async (tokenId) => {
       if (shouldStop.value) return;
@@ -3893,31 +4146,43 @@ export function createTasksItem(deps) {
         await ensureConnection(tokenId);
 
         // 仅首次获取活动数据（免费道具需要，档位奖励不需要）
-        if (!activityFetched) {
+        // 未成功解析出活动ID时，后续账号会继续尝试获取，避免首个账号偶发失败导致全部跳过
+        if (!globalFreeActivityId && !globalConsumeActivityId) {
           try {
-            await tokenStore.sendMessageWithPromise(tokenId, 'activity_get', {}, batchSettings.defaultCommandTimeout || 5000);
+            // 超时放大到 8 秒并失败重试一次，避免偶发超时被当成「未找到消耗活动」
+            const fetchActivity = () =>
+              tokenStore.sendMessageWithPromise(tokenId, 'activity_get', {}, 8000);
+            let actBody = null;
+            try {
+              actBody = await fetchActivity();
+            } catch (firstErr) {
+              addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} activity_get 超时，重试一次...`, type: "warning" });
+              await new Promise(r => setTimeout(r, 600));
+              actBody = await fetchActivity();
+            }
+            // 关键：把返回值直接写回 gameData（批量并发时 store 里的 gameData 可能是其它账号的数据）
+            if (actBody && tokenStore.gameData) {
+              tokenStore.gameData.commonActivityInfo = actBody;
+            }
             await tokenStore.sendMessageWithPromise(tokenId, 'role_getroleinfo', {}, batchSettings.defaultCommandTimeout || 5000);
-            await new Promise(r => setTimeout(r, _getModuleDelay('default')));
+            await new Promise(r => setTimeout(r, ACTIVITY_REFRESH_WAIT));
 
-            const gameData = tokenStore.gameData;
-            const commonActivityInfo = gameData?.commonActivityInfo;
-            const activityInfo = commonActivityInfo?.activity?.commonActivityInfo || commonActivityInfo?.commonActivityInfo || commonActivityInfo;
+            // 优先用本次返回值解析，其次回退 store 里的 gameData
+            const resolved = resolveConsumeActivityIds(actBody || tokenStore.gameData?.commonActivityInfo);
+            globalConsumeActivityId = resolved.consumeActivityId;
+            globalFreeActivityId = resolved.freeActivityId;
+            globalFreeGoodsId = resolved.freeGoodsId;
+            // 里程碑：activity_claimmilestone { activityId }，抓包本期为 2609255（同日期前缀…5槽位）
+            const milestoneInfo = resolveMilestoneActivityId(
+              actBody || tokenStore.gameData?.commonActivityInfo,
+              null,
+              true,
+            );
+            globalMilestoneActivityId = milestoneInfo?.activityId || null;
 
-            if (activityInfo) {
-              const entries = Object.entries(activityInfo);
-              // 第1个位置 - 档位消耗奖励的activityId
-              if (entries.length >= 1) {
-                globalConsumeActivityId = Number(entries[0][0]);
-              }
-              // 第4个位置 - 免费道具的activityId和goodsId
-              if (entries.length >= 4) {
-                const [key, val] = entries[3];
-                globalFreeActivityId = Number(key);
-                const recordKeys = val?.record ? Object.keys(val.record) : [];
-                if (recordKeys.length > 0) {
-                  globalFreeGoodsId = Number(recordKeys[0]);
-                }
-              }
+            if (!globalConsumeActivityId && !globalFreeActivityId) {
+              const topKeys = actBody && typeof actBody === 'object' ? Object.keys(actBody).slice(0, 10).join(',') : '(空)';
+              addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 未能解析消耗活动数据（活动条目: ${resolved.entryKeys.slice(0, 10).join(',') || '无'}；返回体字段: ${topKeys}）`, type: "warning" });
             }
           } catch (e) {
             addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 获取活动数据失败: ${e.message}`, type: "warning" });
@@ -3926,56 +4191,117 @@ export function createTasksItem(deps) {
         }
 
         if (!globalFreeActivityId && !globalConsumeActivityId) {
-          addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 未找到消耗活动数据，跳过`, type: "warning" });
+          addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 未找到消耗活动数据，跳过（活动未开启或返回结构异常）`, type: "warning" });
           tokenStatus.value[tokenId] = "completed";
           return;
         }
 
         addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 免费活动ID: ${globalFreeActivityId}，消耗活动ID: ${globalConsumeActivityId}`, type: "info" });
 
-        // 1. 领取免费道具（从第4个条目的record取goodsId）
-        if (globalFreeActivityId) {
-          const goodsId = globalFreeGoodsId || Number(String(globalFreeActivityId) + '1');
-          addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 领取免费道具 (goodsId: ${goodsId})...`, type: "info" });
+        // 1. 领取免费道具（goodsId 由 activity_get 的礼包界面ID + "1" 动态推导，不再写死）
+        let freeResult = '无免费道具活动';
+        if (globalFreeActivityId && globalFreeGoodsId) {
+          addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 领取免费道具 (界面ID: ${globalFreeActivityId}, goodsId: ${globalFreeGoodsId})...`, type: "info" });
           try {
-            await tokenStore.sendMessageWithPromise(tokenId, 'activity_commonbuygoods', { goodsId, num: 1 }, batchSettings.defaultCommandTimeout || 5000);
+            await tokenStore.sendMessageWithPromise(tokenId, 'activity_commonbuygoods', { goodsId: globalFreeGoodsId, num: 1 }, batchSettings.defaultCommandTimeout || 5000);
+            freeResult = '领取成功';
             addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 免费道具领取成功`, type: "success" });
           } catch (e) {
             if (e.message?.includes('700010') || e.message?.includes('1100010') || e.message?.includes('already')) {
+              freeResult = '已领取过';
               addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 免费道具已领取过`, type: "info" });
             } else {
+              freeResult = `领取失败(${e.message})`;
               addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 免费道具领取失败: ${e.message}`, type: "warning" });
             }
           }
-          await new Promise(r => setTimeout(r, DELAY));
+          await new Promise(r => setTimeout(r, CLAIM_STEP_DELAY));
         } else {
           addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 无免费道具活动，跳过`, type: "info" });
         }
 
-        // 2. 领取任务奖励 1-100档
+        // 2. 领取任务奖励 1-100档（不再因连续多档无可领取提前结束，固定跑满 100 档）
+        // 逐档日志会刷屏并挤掉其它模块的日志（100档 × N账号），这里只记录档位明细，
+        // 结束后一次性输出完整结果（成功/未达成/失败的档位号与原因）
         let claimedCount = 0;
         let skipCount = 0;
+        const claimedIds = [];
+        const skippedIds = [];
+        const failedItems = [];
         for (let missionId = 1; missionId <= 100; missionId++) {
           if (shouldStop.value) break;
           try {
             await tokenStore.sendMessageWithPromise(tokenId, 'activity_claimtaskreward', { activityId: globalConsumeActivityId, missionId }, batchSettings.defaultCommandTimeout || 5000);
             claimedCount++;
-            addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 领取第${missionId}档奖励成功`, type: "success" });
+            claimedIds.push(missionId);
           } catch (e) {
-            if (e.message?.includes('700010') || e.message?.includes('3200010') || e.message?.includes('3200020') || e.message?.includes('-10006')) {
+            if (isMilestoneSkipError(e.message)) {
+              // 任务未达成/档位未达标/已领取：不再提前结束，继续跑完 100 档
               skipCount++;
-              // 任务未达成/档位未达标/已领取消耗道具，继续下一个
-            } else if (e.message?.includes('already') || e.message?.includes('700011')) {
-              skipCount++;
-              // 已领取过
+              skippedIds.push(missionId);
             } else {
+              failedItems.push({ missionId, msg: e.message });
               addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 第${missionId}档领取失败: ${e.message}`, type: "warning" });
             }
           }
-          await new Promise(r => setTimeout(r, DELAY));
+          // 每 20 档输出一次进度，避免长时间无反馈
+          if (missionId % 20 === 0) {
+            addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 档位进度 ${missionId}/100（成功${claimedCount}，未达成/已领取${skipCount}，失败${failedItems.length}）`, type: "info" });
+          }
+          await new Promise(r => setTimeout(r, CLAIM_STEP_DELAY));
         }
 
-        addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 领取完成: 成功${claimedCount}档，跳过${skipCount}档`, type: "success" });
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `${token.name} 领取完成: 成功${claimedCount}档 [${compressIdRanges(claimedIds) || '无'}]，跳过${skipCount}档 [${compressIdRanges(skippedIds) || '无'}]，失败${failedItems.length}档 [${compressIdRanges(failedItems.map(f => f.missionId)) || '无'}]`,
+          type: failedItems.length > 0 ? "warning" : "success",
+        });
+        failedItems.slice(0, 10).forEach(f => {
+          addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 第${f.missionId}档失败原因: ${f.msg}`, type: "warning" });
+        });
+        if (failedItems.length > 10) {
+          addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 另有 ${failedItems.length - 10} 档失败（详见上方进度与汇总）`, type: "warning" });
+        }
+
+        // 3. 领取里程碑进度奖励（activity_claimmilestone，只传 activityId；多次达标时逐档领取）
+        let milestoneClaimed = 0;
+        if (globalMilestoneActivityId) {
+          for (let i = 0; i < MILESTONE_CLAIM_MAX_TIMES; i++) {
+            if (shouldStop.value) break;
+            try {
+              await tokenStore.sendMessageWithPromise(tokenId, 'activity_claimmilestone', {
+                activityId: globalMilestoneActivityId,
+              }, batchSettings.defaultCommandTimeout || 5000);
+              milestoneClaimed++;
+              await new Promise(r => setTimeout(r, CLAIM_STEP_DELAY));
+            } catch (e) {
+              const notReached = isMilestoneNotReachedError(e.message);
+              if (notReached || isMilestoneSkipError(e.message)) {
+                if (milestoneClaimed === 0) {
+                  addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 里程碑进度奖励: ${notReached ? '当前奖励未达标' : '暂无可领取'}`, type: "info" });
+                }
+                break;
+              }
+              addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 里程碑进度奖励失败: ${e.message}`, type: "warning" });
+              break;
+            }
+          }
+          if (milestoneClaimed > 0) {
+            addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 里程碑进度奖励领取成功 x${milestoneClaimed}`, type: "success" });
+          }
+        }
+
+        // 记录本账号完整结果，供最后统一输出汇总
+        tokenStats[tokenId] = {
+          name: token.name,
+          free: freeResult,
+          claimed: claimedCount,
+          claimedIds,
+          skipped: skipCount,
+          skippedIds,
+          failed: failedItems.length,
+          milestone: milestoneClaimed,
+        };
 
         // 刷新数据
         try {
@@ -4016,6 +4342,30 @@ export function createTasksItem(deps) {
       const cur = [...failed]; failed = [];
       await runStreaming(cur, processToken);
       cur.forEach(id => { if (tokenStatus.value[id] === "failed") failed.push(id); });
+    }
+
+    // 输出全部账号的完整结果汇总（含每个账号领到的档位号区间）
+    const statList = Object.values(tokenStats);
+    if (statList.length > 0) {
+      addLog({ time: new Date().toLocaleTimeString(), message: `=== 消耗活动道具领取汇总（${statList.length} 个账号）===`, type: "info" });
+      let totalClaimed = 0;
+      let totalMilestone = 0;
+      let totalFailed = 0;
+      statList.forEach(s => {
+        totalClaimed += s.claimed;
+        totalMilestone += s.milestone;
+        totalFailed += s.failed;
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `${s.name}: 档位成功 ${s.claimed} 档 [${compressIdRanges(s.claimedIds) || '无'}]，未达成/已领取 ${s.skipped} 档${s.skippedIds.length ? ` [${compressIdRanges(s.skippedIds)}]` : ''}，失败 ${s.failed} 档；里程碑 ${s.milestone} 次；免费道具 ${s.free}`,
+          type: s.failed > 0 ? "warning" : "success",
+        });
+      });
+      addLog({
+        time: new Date().toLocaleTimeString(),
+        message: `合计: 档位成功 ${totalClaimed} 档，里程碑 ${totalMilestone} 次，失败 ${totalFailed} 档`,
+        type: totalFailed > 0 ? "warning" : "success",
+      });
     }
 
     isRunning.value = false;
@@ -4072,7 +4422,7 @@ export function createTasksItem(deps) {
           return;
         }
 
-        // 2. 实际使用量：输入0=全部，输入>0=指定数量，上限3000
+        // 2. 实际使用量：输入0=全部（单次上限3000），输入>0=指定数量（最低1，最多为背包剩余且不超过3000）
         const useNum = inputQty > 0
           ? Math.min(inputQty, cheerItemCount, 3000)
           : Math.min(cheerItemCount, 3000);
@@ -4271,14 +4621,19 @@ export function createTasksItem(deps) {
         addLog({ time: new Date().toLocaleTimeString(), message: `=== 使用消耗活动道具: ${token.name} ===`, type: "info" });
         await ensureConnection(tokenId);
 
-        // 获取角色信息，查询道具数量
+        // 获取角色信息，查询道具数量（直接用返回值，避免并发读到其它账号的数据）
+        let roleBody = null;
         try {
-          await tokenStore.sendMessageWithPromise(tokenId, 'role_getroleinfo', {}, batchSettings.defaultCommandTimeout || 5000);
+          roleBody = await tokenStore.sendMessageWithPromise(tokenId, 'role_getroleinfo', {}, batchSettings.defaultCommandTimeout || 5000);
         } catch (e) {}
         await new Promise(r => setTimeout(r, _getModuleDelay('default')));
 
-        const role = tokenStore.gameData?.roleInfo?.role;
-        const quantity = Number(role?.items?.[ACTIVITY_ITEM_ID]?.quantity || 0);
+        const perTokenData = tokenStore.getTokenGameData ? tokenStore.getTokenGameData(tokenId) : null;
+        const roleRaw = perTokenData?.roleInfo || roleBody?.role || roleBody || tokenStore.gameData?.roleInfo;
+        const role = roleRaw?.role || roleRaw;
+        const items = role?.items || {};
+        const itemNode = items[String(ACTIVITY_ITEM_ID)] ?? items[ACTIVITY_ITEM_ID];
+        const quantity = Number(itemNode?.quantity ?? itemNode?.num ?? itemNode?.count ?? 0);
 
         if (quantity <= 0) {
           addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 无消耗活动道具(ID:${ACTIVITY_ITEM_ID})，跳过`, type: "warning" });
@@ -4492,27 +4847,15 @@ export function createTasksItem(deps) {
       tokenStatus.value[id] = "waiting";
     });
 
-    // 商品定义（后缀 + 限购数量 + 名称）
-    const GOODS_MAP = {
-      1:  { name: '惊雷', maxCount: 1 },
-      2:  { name: '月华', maxCount: 1 },
-      3:  { name: '回响', maxCount: 1 },
-      4:  { name: '琴心公', maxCount: 1 },
-      5:  { name: '琴心母', maxCount: 1 },
-      6:  { name: '璇玑', maxCount: 1 },
-      7:  { name: '剑胆公', maxCount: 1 },
-      8:  { name: '剑胆母', maxCount: 1 },
-      9:  { name: '阵容编组', maxCount: 1 },
-      10: { name: '珍珠', maxCount: 30 },
-      11: { name: '万能红将碎片', maxCount: 200 },
-      12: { name: '随机红将碎片', maxCount: 200 },
-      13: { name: '白玉', maxCount: 999 },
-      14: { name: '精铁', maxCount: 999 },
-    };
+    // 商品定义（序号 + 限购数量 + 名称）：序号对应 goodsId 末两位，真实 goodsId 由活动数据动态解析
+    const GOODS_MAP = Object.fromEntries(
+      EXCHANGE_GOODS_FALLBACK.map((g) => [g.index, { name: g.name, maxCount: g.maxCount }]),
+    );
 
-    // 全局活动ID（仅首个token获取一次，后续复用）
-    let globalExchangeActivityId = null; // 兑换商店 activityId (entries[2] 第三个位置)
+    // 全局活动ID（由首个账号的 activity_get 数据动态解析，后续复用；不再按「第几个条目」猜）
+    let globalExchangeActivityId = null; // 兑换商店 activityId
     let globalMilestoneActivityId = null; // 里程碑进度奖励 activityId
+    let globalShop = null; // resolveExchangeShop 结果（含真实商品 goodsId）
     let activityFetched = false;
 
     const processToken = async (tokenId) => {
@@ -4526,28 +4869,20 @@ export function createTasksItem(deps) {
         addLog({ time: new Date().toLocaleTimeString(), message: `=== 开始消耗活动兑换购买: ${token.name} ===`, type: "info" });
         await ensureConnection(tokenId);
 
-        // 1. 获取活动数据（仅首个账号获取，后续复用）
+        // 1. 获取活动数据（仅首个账号获取，后续复用）——activityId/goodsId 全部动态解析
         if (!activityFetched) {
           try {
             const actRes = await tokenStore.sendMessageWithPromise(tokenId, 'activity_get', {}, 5000);
             const body = actRes?.body || actRes;
-            const activityInfo = body?.activity?.commonActivityInfo || body?.commonActivityInfo || body;
-
-            if (activityInfo) {
-              const entries = Object.entries(activityInfo);
-              // 第3个位置 (entries[2]) - 兑换商店
-              if (entries.length >= 3) {
-                globalExchangeActivityId = Number(entries[2][0]);
-              }
-              // 第5个位置 (entries[4]) - 里程碑进度奖励
-              if (entries.length >= 5) {
-                globalMilestoneActivityId = Number(entries[4][0]);
-              }
-              // 如果只有4个条目，里程碑ID可能为 entries[2] + 2
-              if (!globalMilestoneActivityId && globalExchangeActivityId) {
-                globalMilestoneActivityId = globalExchangeActivityId + 2;
-              }
-            }
+            globalShop = resolveExchangeShop(body);
+            globalExchangeActivityId = globalShop?.activityId || null;
+            const milestone = resolveMilestoneActivityId(body, globalExchangeActivityId, true);
+            globalMilestoneActivityId = milestone?.activityId || null;
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `🏪 兑换商店解析: activityId=${globalExchangeActivityId || '无'}（来源 ${globalShop?.source || '未识别'}${globalShop?.listKey ? `，字段 ${globalShop.listKey}` : ''}），商品 ${globalShop?.goods?.length || 0} 个｜里程碑 activityId=${globalMilestoneActivityId || '无'}（来源 ${milestone?.source || '未识别'}）`,
+              type: globalExchangeActivityId ? "info" : "warning",
+            });
           } catch (e) {
             addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 获取活动数据失败: ${e.message}`, type: "warning" });
           }
@@ -4572,7 +4907,13 @@ export function createTasksItem(deps) {
           const goods = GOODS_MAP[suffix];
           if (!goods) continue;
 
-          const goodsId = Number(String(globalExchangeActivityId) + String(suffix).padStart(2, '0'));
+          // 优先用游戏数据里解析出的真实 goodsId，取不到才按 activityId + 两位序号拼接
+          const goodsId = resolveExchangeGoodsId(globalShop, Number(suffix));
+          if (!goodsId) {
+            addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 商品 ${goods.name} 未能解析 goodsId，跳过`, type: "warning" });
+            failCount++;
+            continue;
+          }
           const quantity = Math.min(buyCounts[suffix] || 1, goods.maxCount);
 
           try {
@@ -4598,20 +4939,31 @@ export function createTasksItem(deps) {
 
         addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 兑换购买完成: 成功${successCount}，失败${failCount}`, type: successCount > 0 ? "success" : "warning" });
 
-        // 3. 领取里程碑进度奖励
+        // 3. 领取里程碑进度奖励（只有 activityId 一个参数；达标多档时重复调用逐档领取）
         if (globalMilestoneActivityId) {
-          try {
-            await tokenStore.sendMessageWithPromise(tokenId, 'activity_claimmilestone', {
-              activityId: globalMilestoneActivityId,
-            }, batchSettings.defaultCommandTimeout || 5000);
-            addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 里程碑进度奖励领取成功`, type: "success" });
-          } catch (e) {
-            const errMsg = e.message || '';
-            if (errMsg.includes('无可领取') || errMsg.includes('未达标') || errMsg.includes('700010')) {
-              addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 里程碑进度奖励: 暂无可领取奖励`, type: "warning" });
-            } else {
+          let claimed = 0;
+          for (let i = 0; i < MILESTONE_CLAIM_MAX_TIMES; i++) {
+            try {
+              await tokenStore.sendMessageWithPromise(tokenId, 'activity_claimmilestone', {
+                activityId: globalMilestoneActivityId,
+              }, batchSettings.defaultCommandTimeout || 5000);
+              claimed++;
+              await new Promise(r => setTimeout(r, DELAY));
+            } catch (e) {
+              const errMsg = e.message || '';
+              const notReached = isMilestoneNotReachedError(errMsg);
+              if (notReached || isMilestoneSkipError(errMsg)) {
+                if (claimed === 0) {
+                  addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 里程碑进度奖励: ${notReached ? '当前奖励未达标' : '暂无可领取'}`, type: "warning" });
+                }
+                break;
+              }
               addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 里程碑进度奖励失败: ${errMsg}`, type: "warning" });
+              break;
             }
+          }
+          if (claimed > 0) {
+            addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 里程碑进度奖励领取成功 x${claimed}`, type: "success" });
           }
         }
 
@@ -5047,6 +5399,7 @@ export function createTasksItem(deps) {
     batchRecruit,
     batchHeroUpgrade,
     batchBookUpgrade,
+    batchBookBatchUpgrade,
     batchFishUpgrade,
     batchClaimStarRewards,
     batchClaimPeachTasks,

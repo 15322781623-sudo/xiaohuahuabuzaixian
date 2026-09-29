@@ -133,7 +133,7 @@
           <div class="ca-table-row">
             <span class="col-type">🟡 活动金道具</span>
             <div class="col-stock">
-              <span class="stock-item">金道具<b>{{ formatNum(resourceCounts.consumeItems?.[goldItemId] || 0) }}</b></span>
+              <span class="stock-item">金道具<b>{{ formatNum(itemCount(goldItemId)) }}</b></span>
               <n-input-number v-model:value="goldItemId" :min="1" :max="999999" size="tiny" style="width: 80px" :show-button="false" placeholder="道具ID" />
               <n-select
                 v-model:value="goldItemId"
@@ -152,7 +152,7 @@
           <div class="ca-table-row">
             <span class="col-type">🎁 消耗道具</span>
             <div class="col-stock">
-              <span class="stock-item">道具<b>{{ formatNum(resourceCounts.consumeItems?.[consumeItemId] || 0) }}</b></span>
+              <span class="stock-item">道具<b>{{ formatNum(itemCount(consumeItemId)) }}</b></span>
               <n-input-number v-model:value="consumeItemId" :min="1" :max="999999" size="tiny" style="width: 80px" :show-button="false" placeholder="道具ID" />
               <n-input-number v-model:value="consumeItemQty" :min="0" :max="99999" size="tiny" style="width: 68px" :show-button="false" placeholder="0=全部" />
               <n-select
@@ -183,7 +183,7 @@
           <div class="ca-table-row">
             <span class="col-type">🥁 消耗助威道具</span>
             <div class="col-stock">
-              <span class="stock-item">道具<b>{{ formatNum(resourceCounts.consumeItems?.[cheerItemId] || 0) }}</b></span>
+              <span class="stock-item">道具<b>{{ formatNum(itemCount(cheerItemId)) }}</b></span>
               <n-input-number v-model:value="cheerItemId" :min="1" :max="999999" size="tiny" style="width: 80px" :show-button="false" placeholder="道具ID" />
               <n-input-number v-model:value="cheerQty" :min="0" :max="99999" :step="100" size="tiny" style="width: 65px" :show-button="false" placeholder="0=全部" />
               <n-select
@@ -206,7 +206,7 @@
             <div class="col-stock">
             </div>
             <div class="col-ctrl">
-              <n-button size="tiny" type="info" :disabled="isRunning" :loading="runningType==='activityExchange'" @click="showExchangeModal = true">兑换购买</n-button>
+              <n-button size="tiny" type="info" :disabled="isRunning" :loading="runningType==='activityExchange'" @click="openExchangeModal">兑换购买</n-button>
             </div>
           </div>
         </div>
@@ -331,12 +331,14 @@
     <n-modal v-model:show="showExchangeModal" preset="card" title="消耗活动兑换商店" style="width: 90%; max-width: 500px">
       <div style="margin-bottom: 12px; font-size: 13px; color: #666;">
         选择要购买的商品，购买后自动领取里程碑进度奖励：
+        <span v-if="exchangeShopSource === 'game'" style="color:#18a058;">（商品ID = 商店activityId + 序号，已按本期活动生成）</span>
+        <span v-else style="color:#d03050;">（未识别到兑换商店ID，请先刷新活动数据）</span>
       </div>
       <n-grid :cols="2" :x-gap="8" :y-gap="6">
-        <n-grid-item v-for="item in exchangeGoodsList" :key="item.suffix">
+        <n-grid-item v-for="item in exchangeGoodsList" :key="item.goodsId || item.suffix || item.name">
           <div style="display: flex; align-items: center; gap: 6px;">
             <n-checkbox v-model:checked="item.checked" size="small">
-              <span style="font-size: 12px;">{{ item.name }}</span>
+              <span style="font-size: 12px;">{{ item.name }}<span v-if="item.goodsId" style="color:#999;font-size:11px;"> ({{ item.goodsId }})</span></span>
             </n-checkbox>
             <n-input-number
               v-if="item.maxCount > 1"
@@ -428,7 +430,17 @@ import { computed, onMounted, ref, watch, nextTick, h } from 'vue';
 import { useMessage } from 'naive-ui';
 import { useTokenStore } from '@/stores/tokenStore';
 import { gameTokens } from '@/stores/tokenStore';
-import ConsumeActivityManager from '@/utils/consumeActivityManager';
+import ConsumeActivityManager, {
+  resolveConsumeActivityIds,
+  resolveExchangeShop,
+  resolveExchangeGoodsId,
+  resolveMilestoneActivityId,
+  getTaskMap,
+  isMilestoneSkipError,
+  isMilestoneNotReachedError,
+  MILESTONE_CLAIM_MAX_TIMES,
+  EXCHANGE_GOODS_FALLBACK,
+} from '@/utils/consumeActivityManager';
 import {
   claimXuanwuRewards,
   buyXuanwuShopGoods,
@@ -438,6 +450,7 @@ import {
   XUANWU_SHOP_GOODS,
 } from '@/utils/xuanwuActivity';
 import { SINGLE_ACCOUNT_DELAY_MULTIPLIER } from '@/utils/batch/delayManager';
+import { proxyEnabled, proxyDirectFirst, isProxied, switchRouteFor400340 } from '@/utils/proxyPool.js';
 
 /** 玄武领取步骤间隔的兜底值（卡片未配置「全局延迟」时使用） */
 const XUANWU_STEP_DELAY_FALLBACK = 200;
@@ -461,8 +474,20 @@ const resolveXuanwuStepDelay = () => {
   return Math.max(50, Math.round(base * mult));
 };
 
-// 玄武活动领取项勾选（多选，执行时只跑勾选的项）
-const xuanwuClaimTypes = ref([...DEFAULT_XUANWU_CLAIM_TYPES]);
+/** 档位/里程碑领取步骤间隔的上限（与批量任务「领取消耗活动道具」同一口径） */
+const CLAIM_STEP_DELAY_CAP = 150;
+
+/**
+ * 档位奖励（1~100 档）与里程碑领取的步骤间隔：
+ * 一次请求只领一档，属于轻量高频操作，间隔封顶 150ms；
+ * 卡片「延迟」调得比 150ms 更小时跟随用户设置（调大也不会把 100 档拖成几分钟）
+ */
+const resolveClaimStepDelay = () => {
+  const base = Number(globalDelay.value) > 0 ? Number(globalDelay.value) : CLAIM_STEP_DELAY_CAP;
+  return Math.min(CLAIM_STEP_DELAY_CAP, Math.max(50, Math.round(base)));
+};
+
+// 玄武活动领取项勾选（多选，执行时只跑勾选的项）—— 实际声明与持久化见下方 localStorage 段
 const xuanwuClaimOptions = XUANWU_CLAIM_TYPE_OPTIONS;
 
 // ====== 玄武商店购买（商店第一层 + 宝库彩玉，统一走 activity_exchange）======
@@ -553,6 +578,38 @@ const loadLS = (key, fallback) => {
 };
 const saveLS = (key, val) => { try { localStorage.setItem(key, JSON.stringify(val)); } catch {} };
 
+// 全局延迟（声明在 loadLS 之前，这里补齐持久化）
+const LS_GLOBAL_DELAY_KEY = 'consume_global_delay';
+const savedGlobalDelay = loadLS(LS_GLOBAL_DELAY_KEY, null);
+if (savedGlobalDelay !== null && Number.isFinite(Number(savedGlobalDelay))) {
+  globalDelay.value = Number(savedGlobalDelay);
+}
+watch(globalDelay, (v) => saveLS(LS_GLOBAL_DELAY_KEY, v));
+
+// 玄武商店勾选与购买数量（含商品ID，便于商品列表更新后仍能还原）
+const LS_XUANWU_SHOP_KEY = 'consume_xuanwu_shop';
+const savedXuanwu = loadLS(LS_XUANWU_SHOP_KEY, null);
+if (Array.isArray(savedXuanwu)) {
+  const savedMap = new Map(savedXuanwu.map((g) => [Number(g.goodsId), g]));
+  xuanwuShopGoods.value = xuanwuShopGoods.value.map((g) => {
+    const s = savedMap.get(Number(g.goodsId));
+    return s ? { ...g, checked: !!s.checked, quantity: Number(s.quantity) || g.quantity } : g;
+  });
+}
+watch(xuanwuShopGoods, (v) => saveLS(LS_XUANWU_SHOP_KEY, v.map((g) => ({
+  goodsId: g.goodsId, checked: g.checked, quantity: g.quantity,
+}))), { deep: true });
+
+// 玄武领取项勾选
+const xuanwuClaimTypes = ref([]);
+{
+  const saved = loadLS('consume_xuanwu_claim_types', null);
+  xuanwuClaimTypes.value = Array.isArray(saved) && saved.length > 0
+    ? saved
+    : [...DEFAULT_XUANWU_CLAIM_TYPES];
+}
+watch(xuanwuClaimTypes, (v) => saveLS('consume_xuanwu_claim_types', v), { deep: true });
+
 // 多选成员 —— 按当前账号分别存储
 const selectMap = ref(loadLS(LS_SELECT_MAP_KEY, {}));  // { [accountId]: [selectedIds] }
 // 迁移旧版全局数据（一次性）
@@ -604,31 +661,53 @@ watch(() => tokenStore.selectedToken, (t) => {
   }
 }, { immediate: true });
 
+// 输入项持久化：所有手动填写/选择的值都存 localStorage，退出重开保留上次输入
+const persistedNum = (key, fallback) => {
+  const raw = loadLS(key, null);
+  if (raw === null) return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : fallback;
+};
+const watchPersist = (r, key) => watch(r, (v) => saveLS(key, v));
+
 // 消耗类型选择
-const chestType = ref(2001);
-const chestQty = ref(100);
-const fishType = ref(1);
-const fishQty = ref(100);
-const fishTarget = ref(1250); // 钓鱼目标消耗值
-const fishTargetType = ref(2); // 钓鱼目标类型：1=普通鱼竿，2=黄金鱼竿（默认黄金）
+const chestType = ref(persistedNum('consume_chest_type', 2001));
+watchPersist(chestType, 'consume_chest_type');
+const chestQty = ref(persistedNum('consume_chest_qty', 100));
+watchPersist(chestQty, 'consume_chest_qty');
+const fishType = ref(persistedNum('consume_fish_type', 1));
+watchPersist(fishType, 'consume_fish_type');
+const fishQty = ref(persistedNum('consume_fish_qty', 100));
+watchPersist(fishQty, 'consume_fish_qty');
+const fishTarget = ref(persistedNum('consume_fish_target', 1250));
+watchPersist(fishTarget, 'consume_fish_target'); // 钓鱼目标消耗值
+const fishTargetType = ref(persistedNum('consume_fish_target_type', 2));
+watchPersist(fishTargetType, 'consume_fish_target_type'); // 钓鱼目标类型：1=普通鱼竿，2=黄金鱼竿（默认黄金）
 const fishTargetTypeOptions = [
   { label: '普通鱼竿', value: 1 },
   { label: '黄金鱼竿', value: 2 },
 ];
-const recruitQty = ref(100);
-const torchType = ref(1008);
-const torchQty = ref(100);
-const cheerQty = ref(0); // 消耗助威道具数量，0=全部使用
+const recruitQty = ref(persistedNum('consume_recruit_qty', 100));
+watchPersist(recruitQty, 'consume_recruit_qty');
+const torchType = ref(persistedNum('consume_torch_type', 1008));
+watchPersist(torchType, 'consume_torch_type');
+const torchQty = ref(persistedNum('consume_torch_qty', 100));
+watchPersist(torchQty, 'consume_torch_qty');
+const cheerQty = ref(persistedNum('consume_cheer_qty', 0));
+watchPersist(cheerQty, 'consume_cheer_qty'); // 消耗助威道具数量，0=全部使用
 
 // 金砖购买
-const goldBuyQty = ref(1); // 购买次数
+const goldBuyQty = ref(persistedNum('consume_gold_buy_qty', 1));
+watchPersist(goldBuyQty, 'consume_gold_buy_qty'); // 购买次数
 // 商品单价（金砖）
 const GOLD_PRICE = { store_rod: 600 };
 // 金砖档位目标（taskId=5）
 const GOLD_TIERS = [10000, 20000, 30000, 40000, 50000, 70000, 90000, 110000, 130000, 150000, 180000, 210000, 240000, 270000, 300000, 340000, 380000, 420000, 460000, 500000];
 const goldTierOptions = GOLD_TIERS.map((v, i) => ({ label: `档${i + 1} (${v >= 10000 ? (Math.floor(v / 1000) / 10).toFixed(1) + '万' : v})`, value: v }));
-const goldTierTarget = ref(0); // 0=未选择档位（金砖行鱼竿按钮用）
-const autoGoldTierTarget = ref(0); // 自动完成专用金砖档位
+const goldTierTarget = ref(persistedNum('consume_gold_tier_target', 0)); // 0=未选择档位（金砖行鱼竿按钮用）
+const autoGoldTierTarget = ref(persistedNum('consume_auto_gold_tier_target', 0)); // 自动完成专用金砖档位
+watchPersist(autoGoldTierTarget, 'consume_auto_gold_tier_target');
+watchPersist(goldTierTarget, 'consume_gold_tier_target');
 const autoUseActivityItem = ref(loadLS('consume_auto_use_activity_item', false)); // 一键完成是否使用消耗道具（默认关闭）
 watch(autoUseActivityItem, (v) => saveLS('consume_auto_use_activity_item', v));
 // 手动输入活动道具ID与使用数量（0=全部使用），本地持久化
@@ -682,7 +761,7 @@ const goldBuyCost = computed(() => {
 
 // 金砖数量（从身份牌角色信息读取 roleInfo.role.diamond）
 const goldBrickCount = computed(() => {
-  const role = tokenStore.gameData?.roleInfo?.role;
+  const role = getTokenRoleData(displayTokenId.value);
   return Number(role?.diamond) || 0;
 });
 
@@ -694,12 +773,13 @@ const chestNames = { 2001: '木质', 2002: '青铜', 2003: '黄金', 2004: '铂�
 const fishingNames = { 1011: '普通鱼竿', 1012: '黄金鱼竿' };
 const torchNames = { 1008: '普通火把', 1009: '青铜火把', 1010: '咸神火把' };
 
-// 选项
+// 选项（钻石宝箱 pointRatio=0，不贡献宝箱周积分，所以自动完成宝箱策略不开它，但允许手动选择开箱）
 const chestTypeOptions = [
   { label: '木质宝箱', value: 2001 },
   { label: '青铜宝箱', value: 2002 },
   { label: '黄金宝箱', value: 2003 },
   { label: '铂金宝箱', value: 2004 },
+  { label: '钻石宝箱', value: 2005 },
 ];
 const fishTypeOptions = [
   { label: '普通鱼竿', value: 1 },
@@ -865,6 +945,69 @@ const autoPlan = computed(() => {
   return { plan, details };
 });
 
+// ====== 400340（服务器限流）换链路 ======
+// 代理池的链路切换（直连→代理 / 代理→换出口IP）只在「下次建连」生效，
+// 而消耗活动界面执行命令时连接是一直保持的，标记了也不会生效 → 表现为「开了代理仍报 400340」。
+// 这里在捕获 400340 后主动断开重连，让新链路立即生效，再重试一次该命令。
+const is400340 = (msg) => /400340/.test(String(msg || ''));
+const isTimeoutError = (msg) => /请求超时/.test(String(msg || ''));
+const isItemNotEnough = (msg) => /400010|物品数量不足/.test(String(msg || ''));
+
+const reconnectForRouteSwitch = async (tokenId, reason = '[400340] 服务器限流') => {
+  if (!proxyEnabled?.value) return false; // 代理池未开启，重连也换不了链路
+  const token = allTokens.value.find((t) => t.id === tokenId);
+  if (!token) return false;
+  addLog(`🔀 ${reason}，断开重连以切换链路（经代理 / 更换出口IP）...`, 'warning');
+  try {
+    tokenStore.closeWebSocketConnection(tokenId);
+    await delay(1200);
+    await tokenStore.createWebSocketConnection(tokenId, token.token, token.wsUrl);
+    if (await waitForConnected(tokenId, 15000)) {
+      addLog('✅ 已按新链路重新连接', 'success');
+      return true;
+    }
+  } catch (e) {
+    addLog(`❌ 切换链路重连失败: ${e?.message || e}`, 'error');
+  }
+  addLog('❌ 切换链路后仍未连上', 'error');
+  return false;
+};
+
+// 代理只在「建连时」生效：开启代理池之前建立的连接仍是直连。
+// 自动完成开始前发现账号未走代理，则先重连一次，让本轮消耗真正经代理执行。
+const ensureProxyRoute = async (tokenId) => {
+  if (!proxyEnabled?.value) return;
+  if (proxyDirectFirst?.value) return; // 直连优先模式：默认直连，不做强制切换
+  if (isProxied(tokenId)) return;
+  const token = allTokens.value.find((t) => t.id === tokenId);
+  if (!token) return;
+  addLog('🌐 代理池已开启，重连以经代理执行本轮消耗...', 'info');
+  try {
+    tokenStore.closeWebSocketConnection(tokenId);
+    await delay(1200);
+    await tokenStore.createWebSocketConnection(tokenId, token.token, token.wsUrl);
+    if (await waitForConnected(tokenId, 15000)) {
+      addLog(isProxied(tokenId) ? '✅ 已切换为代理链路' : '⚠️ 重连后仍未走代理（检查隧道服务与可用IP）', isProxied(tokenId) ? 'success' : 'warning');
+    }
+  } catch (e) {
+    addLog(`⚠️ 切换代理链路失败: ${e?.message || e}`, 'warning');
+  }
+};
+
+// 发送命令：遇到 400340 或请求超时，先换链路重连，再重试一次
+const sendConsume = async (tokenId, cmd, params = {}, timeout = 15000) => {
+  try {
+    return await tokenStore.sendMessageWithPromise(tokenId, cmd, params, timeout);
+  } catch (e) {
+    const msg = e?.message || '';
+    if (!is400340(msg) && !isTimeoutError(msg)) throw e;
+    // 请求超时没有内部标记，需手动通知代理池切换出口；400340 内部已标记
+    if (isTimeoutError(msg)) switchRouteFor400340(tokenId);
+    if (!(await reconnectForRouteSwitch(tokenId, isTimeoutError(msg) ? '请求超时' : '[400340] 服务器限流'))) throw e;
+    return await tokenStore.sendMessageWithPromise(tokenId, cmd, params, timeout);
+  }
+};
+
 // 批次执行工具
 const executeBatch = async (tokenId, cmd, getParams, totalQty, label) => {
   const batchSize = 10;
@@ -880,8 +1023,12 @@ const executeBatch = async (tokenId, cmd, getParams, totalQty, label) => {
       if (autoStopped.value) throw new Error('用户停止');
       await delay(200);
     }
+    // 每批前检查连接：批量消耗类命令最容易触发限流掉线，掉线后继续发只会全部超时
+    if (!(await ensureAliveDuringAuto(tokenId, { id: tokenId, name: label }))) {
+      throw new Error('连接已断开且重连失败');
+    }
     batchIndex++;
-    await tokenStore.sendMessageWithPromise(tokenId, cmd, getParams(batchSize), 15000);
+    await sendConsume(tokenId, cmd, getParams(batchSize), 15000);
     addLog(`${label} 第${batchIndex}/${totalBatches}批: 开 ${batchSize} 个 (已完成 ${(i + 1) * batchSize}/${totalQty})`);
     if (globalDelay.value > 0) await delay(globalDelay.value);
     autoStep.value = `${label} (${(i + 1) * batchSize}/${totalQty})`;
@@ -889,7 +1036,7 @@ const executeBatch = async (tokenId, cmd, getParams, totalQty, label) => {
   if (remainder > 0) {
     if (autoStopped.value) throw new Error('用户停止');
     batchIndex++;
-    await tokenStore.sendMessageWithPromise(tokenId, cmd, getParams(remainder), 15000);
+    await sendConsume(tokenId, cmd, getParams(remainder), 15000);
     addLog(`${label} 第${batchIndex}/${totalBatches}批: 开 ${remainder} 个 (已完成 ${totalQty}/${totalQty})`);
     autoStep.value = `${label} (${totalQty}/${totalQty})`;
   }
@@ -1011,12 +1158,13 @@ const executeGoldBuy = async (type) => {
 // 计算当前宝箱开箱计划（内部工具函数）
 // 规则：所有宝箱只能开10的倍数
 // 策略：铂金/黄金/青铜/木质均用 floor 向下取整，避免超额；不足部分由下一轮循环补齐
-const calcChestPlan = (pointGap) => {
+const calcChestPlan = (pointGap, excludeIds = null) => {
   const rc = resourceCounts.value;
   let remaining = pointGap;
   const plan = [];
   for (const chest of chestPriority) {
     if (remaining <= 0) break;
+    if (excludeIds && excludeIds.has(chest.id)) continue; // 已确认数量不足，本轮计划里排除
     // 木质宝箱仅在剩余积分 <=100 时使用（精确补齐）
     if (chest.id === 2001 && remaining > 100) continue;
     const available = rc.chests[chest.id] || 0;
@@ -1034,6 +1182,7 @@ const calcChestPlan = (pointGap) => {
   // 兆底：剩余 <10 分时，用最小宝箱开10个补齐（不可避免的小额超出）
   if (remaining > 0 && remaining < 10) {
     for (let i = chestPriority.length - 1; i >= 0; i--) {
+      if (excludeIds && excludeIds.has(chestPriority[i].id)) continue; // 已确认数量不足，排除
       const avail = rc.chests[chestPriority[i].id] || 0;
       if (avail >= 10) {
         plan.push({ typeId: chestPriority[i].id, name: chestPriority[i].name, qty: 10, points: chestPriority[i].points });
@@ -1053,8 +1202,11 @@ const executeChestLoop = async (tokenId, isAutoCtx = false) => {
   let round = 0;
   let totalOpened = 0;
   let totalPoints = 0;
+  let noProgressRounds = 0;           // 连续「一轮内没有任何一种宝箱开成功」的轮数
+  const insufficientIds = new Set();   // 已确认「物品数量不足」的宝箱，后续轮次计划里排除
+  const MAX_CHEST_ROUNDS = 50;         // 轮数兜底上限，避免异常情况下无限循环
 
-  while (true) {
+  while (round < MAX_CHEST_ROUNDS) {
     checkStop();
     round++;
 
@@ -1072,7 +1224,7 @@ const executeChestLoop = async (tokenId, isAutoCtx = false) => {
     }
 
     // 2. 计算本轮开箱计划
-    const plan = calcChestPlan(pointGap);
+    const plan = calcChestPlan(pointGap, insufficientIds);
     if (plan.length === 0) {
       addLog(`⚠️ 宝箱不足，还剩 ${formatNum(pointGap)} 分无法达成`, 'warning');
       break;
@@ -1083,6 +1235,7 @@ const executeChestLoop = async (tokenId, isAutoCtx = false) => {
 
     // 3. 执行开箱（每种宝箱开后立即领取积分 + 刷新重算）
     let planCompleted = false; // 标记是否已达标提前结束
+    let roundSuccess = 0;      // 本轮成功开箱的种类数
     for (const chest of plan) {
       checkStop();
       try {
@@ -1092,10 +1245,18 @@ const executeChestLoop = async (tokenId, isAutoCtx = false) => {
         await executeBatch(tokenId, 'item_openbox', (qty) => ({ itemId: chest.typeId, number: qty }), chest.qty, label);
         totalOpened += chest.qty;
         totalPoints += chest.qty * chest.points;
+        roundSuccess++;
         await delay(300);
       } catch (e) {
         if (e.message === '用户停止') throw e;
         addLog(`⚠️ 开${chest.name}失败: ${e.message}，继续下一种`, 'warning');
+        if (isItemNotEnough(e.message)) {
+          // 服务器说数量不足 → 背包数量与计划不符，后续轮次不再排它，避免一直重试
+          insufficientIds.add(chest.typeId);
+        } else if (is400340(e.message)) {
+          // 被限流（executeBatch 内部已尝试换链路/更换出口IP）：退避后再继续，避免加重限流
+          await delay(2000);
+        }
         continue;
       }
 
@@ -1138,6 +1299,25 @@ const executeChestLoop = async (tokenId, isAutoCtx = false) => {
       }
       continue;
     }
+
+    // 5. 本轮一种都没开成功 → 说明已被限流 / 背包实际没有这些宝箱，不再空转下一轮
+    if (roundSuccess === 0) {
+      noProgressRounds++;
+      if (noProgressRounds >= 2) {
+        const reason = insufficientIds.size > 0
+          ? '背包中这些宝箱实际数量不足（400010）'
+          : '服务器持续限流（400340）或命令一直失败';
+        addLog(`🛑 连续 ${noProgressRounds} 轮开箱全部失败：${reason}，停止开箱`, 'error');
+        break;
+      }
+      addLog(`⚠️ 第${round}轮没有任何宝箱开成功，再试一轮后仍无进展将停止`, 'warning');
+    } else {
+      noProgressRounds = 0;
+    }
+  }
+
+  if (round >= MAX_CHEST_ROUNDS) {
+    addLog(`⚠️ 开箱轮数达到上限（${MAX_CHEST_ROUNDS} 轮）仍未达标，停止开箱`, 'warning');
   }
 
   // 最终领取一次积分（确保最后一轮的积分奖励被领取）
@@ -1179,8 +1359,110 @@ const executeAutoChest = async () => {
 };
 
 // 单账号自动完成逻辑
+/**
+ * 自动完成过程中的「连接保活」：检测到掉线就重连一次
+ * 连接被踢/换链路后若不重连，后续命令会全部超时，且大量无效请求会进一步触发风控
+ * @returns {boolean} 连接是否可用
+ */
+const ensureAliveDuringAuto = async (tokenId, token) => {
+  if (tokenStore.getWebSocketStatus(tokenId) === 'connected') return true;
+  addLog('🔄 检测到连接已断开，正在重连...', 'warning');
+  const ok = await ensureScanConnection(tokenId, token || { id: tokenId, name: tokenId });
+  if (!ok) addLog('❌ 重连失败，跳过该账号后续步骤', 'error');
+  else addLog('✅ 重连成功，继续执行', 'success');
+  return ok;
+};
+
+/**
+ * 领取消耗活动档位奖励（activity_claimtaskreward，missionId 1~100）
+ * - 不再因「连续多档无可领取」提前结束：中间档已领取/未达成不代表后面没档，固定跑满 100 档
+ * - 过程中每 15 档检查一次连接，掉线自动重连；重连失败则中止
+ */
+/** 把档位号压缩成区间串（如 1-3,7,9-12），便于在少量日志里完整展示所有档位 */
+const compressIdRanges = (ids) => {
+  const sorted = [...new Set((ids || []).filter((n) => Number.isFinite(n)))].sort((a, b) => a - b);
+  if (sorted.length === 0) return '';
+  const parts = [];
+  let start = sorted[0];
+  let prev = sorted[0];
+  for (let i = 1; i < sorted.length; i++) {
+    if (sorted[i] === prev + 1) { prev = sorted[i]; continue; }
+    parts.push(start === prev ? `${start}` : `${start}-${prev}`);
+    start = prev = sorted[i];
+  }
+  parts.push(start === prev ? `${start}` : `${start}-${prev}`);
+  return parts.join(',');
+};
+
+const claimTaskRewards = async (tokenId, tokenName, actData) => {
+  const { consumeActivityId } = resolveConsumeActivityIds(actData);
+  if (!consumeActivityId) return { claimed: 0, skipped: 0, aborted: false };
+  addLog(`🏅 开始领取档位奖励 (activityId: ${consumeActivityId})...`, 'info');
+  let claimedCount = 0;
+  let skipCount = 0;
+  let aborted = false;
+  const claimedIds = [];
+  const skippedIds = [];
+  const failedIds = [];
+  for (let missionId = 1; missionId <= 100; missionId++) {
+    if (autoStopped.value) break;
+    // 每 15 档检查一次连接
+    if (missionId > 1 && (missionId - 1) % 15 === 0) {
+      if (!(await ensureAliveDuringAuto(tokenId, { id: tokenId, name: tokenName }))) {
+        aborted = true;
+        break;
+      }
+    }
+    try {
+      await tokenStore.sendMessageWithPromise(tokenId, 'activity_claimtaskreward', { activityId: consumeActivityId, missionId }, 5000);
+      claimedCount++;
+      claimedIds.push(missionId);
+    } catch (e) {
+      if (isMilestoneSkipError(e.message)) {
+        // 「未达成/已领取/无可领取」属正常情况：不再提前结束，继续跑满 100 档
+        skipCount++;
+        skippedIds.push(missionId);
+      } else if (is400340(e.message) || isTimeoutError(e.message)) {
+        // 服务器限流或请求超时：换链路（经代理 / 更换出口IP）后重试这一档
+        if (isTimeoutError(e.message)) switchRouteFor400340(tokenId);
+        if (await reconnectForRouteSwitch(tokenId, isTimeoutError(e.message) ? '请求超时' : '[400340] 服务器限流')) {
+          try {
+            await tokenStore.sendMessageWithPromise(tokenId, 'activity_claimtaskreward', { activityId: consumeActivityId, missionId }, 5000);
+            claimedCount++;
+            claimedIds.push(missionId);
+          } catch (e2) {
+            if (!isMilestoneSkipError(e2.message)) {
+              failedIds.push(missionId);
+              addLog(`⚠️ 第${missionId}档领取失败: ${e2.message}`, 'warning');
+            } else {
+              skipCount++;
+              skippedIds.push(missionId);
+            }
+          }
+        } else {
+          failedIds.push(missionId);
+        }
+      } else {
+        failedIds.push(missionId);
+        addLog(`⚠️ 第${missionId}档领取失败: ${e.message}`, 'warning');
+      }
+    }
+    await delay(150);
+  }
+  addLog(
+    `✅ 档位领取完成: 成功${claimedCount}档 [${compressIdRanges(claimedIds) || '无'}]，跳过${skipCount}档 [${compressIdRanges(skippedIds) || '无'}]，失败${failedIds.length}档 [${compressIdRanges(failedIds) || '无'}]`,
+    'success',
+  );
+  return { claimed: claimedCount, skipped: skipCount, aborted };
+};
+
 const executeAutoCompleteForToken = async (tokenId, tokenName, idx, total) => {
+  // 自动完成期间界面跟随当前执行账号，避免用户切到其它账号后看到空数据
+  currentAutoTokenId.value = tokenId;
   addLog(`\n━━━ [${idx}/${total}] ${tokenName} ━━━`);
+
+  // 本轮消耗开始前确保走代理（代理池开启且非直连优先时）
+  await ensureProxyRoute(tokenId);
 
   // 刷新数据，确保获取最新消耗进度
   // 关键：直接把命令返回值写回 gameData（progressList/resourceCounts/hasActivityData 都基于它），
@@ -1190,14 +1472,9 @@ const executeAutoCompleteForToken = async (tokenId, tokenName, idx, total) => {
 
   const fetchAndApply = async () => {
     const actBody = await tokenStore.sendMessageWithPromise(tokenId, 'activity_get', {}, 8000);
-    if (actBody && tokenStore.gameData) {
-      tokenStore.gameData.commonActivityInfo = actBody;
-    }
+    applyActivityData(tokenId, actBody);
     const roleBody = await tokenStore.sendMessageWithPromise(tokenId, 'role_getroleinfo', {}, 8000);
-    if (tokenStore.gameData) {
-      const roleData = roleBody?.role || roleBody?.data?.role || null;
-      if (roleData) tokenStore.gameData.roleInfo = roleData;
-    }
+    applyRoleData(tokenId, roleBody);
     return actBody;
   };
 
@@ -1220,9 +1497,7 @@ const executeAutoCompleteForToken = async (tokenId, tokenName, idx, total) => {
   if (!hasActivityData.value) {
     try {
       const actBody = await tokenStore.sendMessageWithPromise(tokenId, 'activity_get', {}, 8000);
-      if (actBody && tokenStore.gameData) {
-        tokenStore.gameData.commonActivityInfo = actBody;
-      }
+      applyActivityData(tokenId, actBody);
     } catch (_) { /* 忽略，下方按无数据处理 */ }
     await delay(500);
   }
@@ -1243,6 +1518,8 @@ const executeAutoCompleteForToken = async (tokenId, tokenName, idx, total) => {
 
   for (const task of planData.plan) {
     if (autoStopped.value) break;
+    // 每个任务前确保连接可用
+    if (!(await ensureAliveDuringAuto(tokenId, { id: tokenId, name: tokenName }))) break;
 
     // --- 招募 ---
     if (task.type === 'recruit') {
@@ -1325,7 +1602,7 @@ const executeAutoCompleteForToken = async (tokenId, tokenName, idx, total) => {
         autoStep.value = `[${idx}/${total}] ${tokenName} - 领取金鱼竿...`;
         try {
           const freshRole = (await tokenStore.sendMessageWithPromise(tokenId, 'role_getroleinfo', {}, 8000));
-          const fishPoints = freshRole?.role?.statistics?.['artifact:point'] || tokenStore.gameData?.roleInfo?.role?.statistics?.['artifact:point'] || 0;
+          const fishPoints = freshRole?.role?.statistics?.['artifact:point'] || getTokenRoleData(tokenId)?.statistics?.['artifact:point'] || 0;
           const exchangeCount = Math.floor(fishPoints / 20);
           if (exchangeCount > 0) {
             addLog(`🎣 钓鱼累计积分 ${fishPoints}，可领取金鱼竿 x${exchangeCount}`);
@@ -1400,45 +1677,31 @@ const executeAutoCompleteForToken = async (tokenId, tokenName, idx, total) => {
   autoStep.value = `[${idx}/${total}] ${tokenName} - 领取档位奖励...`;
   addLog('🏅 开始领取档位奖励...', 'info');
   try {
-    await tokenStore.sendMessageWithPromise(tokenId, 'activity_get', {}, 5000);
+    // 领取前确保连接可用（前面钓鱼/开箱请求量大，容易被踢）
+    if (!(await ensureAliveDuringAuto(tokenId, { id: tokenId, name: tokenName }))) return;
+    const actBody = await tokenStore.sendMessageWithPromise(tokenId, 'activity_get', {}, 5000);
+    applyActivityData(tokenId, actBody);
     await delay(300);
-    const commonActivityInfo = tokenStore.gameData?.commonActivityInfo;
-    const activityInfo = commonActivityInfo?.activity?.commonActivityInfo || commonActivityInfo?.commonActivityInfo;
-    if (activityInfo) {
-      const entries = Object.entries(activityInfo);
-      if (entries.length >= 1) {
-        const consumeActivityId = Number(entries[0][0]);
-        let claimedCount = 0;
-        let skipCount = 0;
-        for (let missionId = 1; missionId <= 100; missionId++) {
-          try {
-            await tokenStore.sendMessageWithPromise(tokenId, 'activity_claimtaskreward', { activityId: consumeActivityId, missionId }, 5000);
-            claimedCount++;
-          } catch (e) {
-            if (e.message?.includes('700010') || e.message?.includes('3200010') || e.message?.includes('3200020') || e.message?.includes('-10006') || e.message?.includes('700011')) {
-              skipCount++;
-            }
-          }
-          await delay(100);
-        }
-        addLog(`✅ 档位领取完成: 成功${claimedCount}档，跳过${skipCount}档`, 'success');
-      }
+    const { freeActivityId, freeGoodsId } = resolveConsumeActivityIds(
+      actBody || getTokenActivityData(tokenId),
+    );
+    // 档位奖励（连续多档无可领取即提前结束，并在中途检查/恢复掉线的连接）
+    const taskResult = await claimTaskRewards(tokenId, tokenName, actBody || getTokenActivityData(tokenId));
+    if (taskResult.aborted) {
+      addLog(`⚠️ 领取奖励中断（连接不可用）`, 'warning');
+      return;
     }
+    // 里程碑进度奖励（activity_claimmilestone，独立 activityId）
+    await claimMilestoneRewards(tokenId, actBody || getTokenActivityData(tokenId));
     // 领取免费道具
-    if (activityInfo) {
-      const entries = Object.entries(activityInfo);
-      if (entries.length >= 4) {
-        const [key, val] = entries[3];
-        const freeActivityId = Number(key);
-        const recordKeys = val?.record ? Object.keys(val.record) : [];
-        const goodsId = recordKeys.length > 0 ? Number(recordKeys[0]) : Number(key + '1');
-        try {
-          await tokenStore.sendMessageWithPromise(tokenId, 'activity_commonbuygoods', { goodsId, num: 1 }, 5000);
-          addLog('✅ 免费道具领取成功', 'success');
-        } catch (e) {
-          if (!e.message?.includes('3200020')) {
-            addLog(`ℹ️ 免费道具: ${e.message}`, 'info');
-          }
+    if (freeActivityId) {
+      const goodsId = freeGoodsId || Number(String(freeActivityId) + '1');
+      try {
+        await tokenStore.sendMessageWithPromise(tokenId, 'activity_commonbuygoods', { goodsId, num: 1 }, 5000);
+        addLog('✅ 免费道具领取成功', 'success');
+      } catch (e) {
+        if (!e.message?.includes('3200020')) {
+          addLog(`ℹ️ 免费道具: ${e.message}`, 'info');
         }
       }
     }
@@ -1450,17 +1713,20 @@ const executeAutoCompleteForToken = async (tokenId, tokenName, idx, total) => {
   if (autoStopped.value) { addLog('⛔ 已手动停止', 'warning'); return; }
   autoStep.value = `[${idx}/${total}] ${tokenName} - 消耗道具...`;
   addLog('🎁 开始消耗道具...', 'info');
+  if (!(await ensureAliveDuringAuto(tokenId, { id: tokenId, name: tokenName }))) return;
   try {
-    await tokenStore.sendMessageWithPromise(tokenId, 'role_getroleinfo', {}, 8000);
+    const roleBody = await tokenStore.sendMessageWithPromise(tokenId, 'role_getroleinfo', {}, 8000);
+    applyRoleData(tokenId, roleBody);
     await delay(300);
-    const role = tokenStore.gameData?.roleInfo?.role;
-    // 使用消耗活动道具 (5279)
+    const role = getTokenRoleData(tokenId);
+    const useItemId = Number(consumeItemId.value) || 5279;
+    // 使用消耗活动道具
     if (autoUseActivityItem.value) {
-      const actItemQty = Number(role?.items?.[5279]?.quantity || 0);
+      const actItemQty = manager.getItemCount(role?.items, useItemId);
       if (actItemQty > 0) {
-        addLog(`🎁 使用消耗活动道具 x${actItemQty}...`, 'info');
+        addLog(`🎁 使用消耗活动道具(${useItemId}) x${actItemQty}...`, 'info');
         try {
-          await tokenStore.sendMessageWithPromise(tokenId, 'item_openpack', { itemId: 5279, number: actItemQty, index: 0 }, 15000);
+          await tokenStore.sendMessageWithPromise(tokenId, 'item_openpack', { itemId: useItemId, number: actItemQty, index: 0 }, 15000);
           addLog(`✅ 消耗活动道具 x${actItemQty} 使用成功`, 'success');
         } catch (e) {
           if (!e.message?.includes('3200020')) {
@@ -1468,7 +1734,7 @@ const executeAutoCompleteForToken = async (tokenId, tokenName, idx, total) => {
           }
         }
       } else {
-        addLog('ℹ️ 无消耗活动道具(5279)，跳过', 'info');
+        addLog(`ℹ️ 无消耗活动道具(${useItemId})，跳过`, 'info');
       }
     } else {
       addLog('ℹ️ 已关闭使用消耗道具，跳过', 'info');
@@ -1479,8 +1745,12 @@ const executeAutoCompleteForToken = async (tokenId, tokenName, idx, total) => {
   }
 
   // 最终刷新数据
-  await tokenStore.sendMessageWithPromise(tokenId, 'role_getroleinfo', {}, 8000).catch(() => {});
-  await tokenStore.sendMessageWithPromise(tokenId, 'activity_get', {}, 5000).catch(() => {});
+  await tokenStore.sendMessageWithPromise(tokenId, 'role_getroleinfo', {}, 8000)
+    .then((body) => applyRoleData(tokenId, body))
+    .catch(() => {});
+  await tokenStore.sendMessageWithPromise(tokenId, 'activity_get', {}, 5000)
+    .then((body) => applyActivityData(tokenId, body))
+    .catch(() => {});
 
   addLog(`✅ [${idx}/${total}] ${tokenName} 完成`, 'success');
 };
@@ -1579,6 +1849,7 @@ const executeAutoComplete = async () => {
   } finally {
     autoRunning.value = false;
     autoPaused.value = false;
+    currentAutoTokenId.value = null;
     // 恢复执行前的选中账号，避免执行完停留在最后一个执行的账号上（与扫描/查询流程保持一致）
     if (originalSelectedTokenId && tokenStore.selectedTokenId !== originalSelectedTokenId) {
       try {
@@ -1589,23 +1860,76 @@ const executeAutoComplete = async () => {
 };
 
 // 游戏数据
-const roleInfo = computed(() => tokenStore.gameData?.roleInfo || null);
+// 说明：tokenStore.gameData 是所有账号共享的单一对象，任意账号的响应都会覆盖它。
+// 多账号并发（成员扫描 3 路并发、自动完成批量循环）时读 gameData 极易拿到别的账号的数据，
+// 因此统一改为「按 tokenId 读自己的数据（tokenGameDataMap）」，取不到才回退共享 gameData。
+const selectedTokenId = computed(() => tokenStore.selectedToken?.id || null);
+// 自动完成批量循环时，界面跟随「当前正在执行的账号」，避免用户切到别的账号后
+// 看到空数据或别人的数据
+const currentAutoTokenId = ref(null);
+const displayTokenId = computed(() => currentAutoTokenId.value || selectedTokenId.value);
+
+// 取指定账号的活动数据
+// 注意：只有「当前展示的账号」才回退共享 gameData；其它账号一律只用自己的数据，
+// 否则并发扫描/成员进度查询时本账号没拉到数据会读成别的账号的数据（表现为数值不对）
+const getTokenActivityData = (tokenId) => {
+  const per = tokenId ? tokenStore.getTokenGameData(tokenId) : null;
+  if (per?.commonActivityInfo) return per.commonActivityInfo;
+  if (tokenId && tokenId === displayTokenId.value) {
+    return tokenStore.gameData?.commonActivityInfo || null;
+  }
+  return null;
+};
+// 取指定账号的角色数据（统一返回 role 对象）
+const getTokenRoleData = (tokenId) => {
+  const per = tokenId ? tokenStore.getTokenGameData(tokenId) : null;
+  const raw = per?.roleInfo || tokenStore.gameData?.roleInfo || null;
+  if (!raw) return null;
+  return raw?.role || raw;
+};
+// 从任意返回体里取出活动Map
+const normalizeActivityMap = (data) =>
+  data?.activity?.commonActivityInfo || data?.commonActivityInfo || data || {};
+// 活动条目数量（用于判断一次返回是否真的带回了活动数据）
+const activityEntryCount = (data) => Object.keys(normalizeActivityMap(data) || {}).length;
+
+// 写入指定账号的活动数据：本次没带回任何活动条目、而账号已有有效数据时保留旧数据，
+// 避免活动切换/游戏侧空返回把已获取的进度冲掉（表现为「数据失效、显示不出来」）
+const applyActivityData = (tokenId, body) => {
+  if (!body) return false;
+  const prev = tokenId ? tokenStore.getTokenGameData(tokenId)?.commonActivityInfo : null;
+  if (activityEntryCount(body) === 0 && activityEntryCount(prev) > 0) return false;
+  if (tokenId) tokenStore.updateTokenGameData(tokenId, { commonActivityInfo: body });
+  if (tokenStore.gameData) tokenStore.gameData.commonActivityInfo = body;
+  return true;
+};
+const applyRoleData = (tokenId, body) => {
+  const roleData = body?.role || body?.data?.role || body || null;
+  if (!roleData) return false;
+  if (tokenId) tokenStore.updateTokenGameData(tokenId, { roleInfo: roleData });
+  if (tokenStore.gameData) tokenStore.gameData.roleInfo = roleData;
+  return true;
+};
+
+const roleInfo = computed(() => getTokenRoleData(displayTokenId.value));
+
+// 显示层兜底：切换账号时多方同时拉 activity_get，后到的空/不完整响应会把刚拿到的有效数据冲掉，
+// 表现为「活动数据显示一下就丢失，再刷新一次才回来」。这里记住每个账号最近一次的有效数据，
+// 本次读不到有效条目时沿用最近一次的值（账号切换后 tokenId 不同，不会串到别的账号）。
+let lastGoodActivity = { tokenId: null, map: null };
 const commonActivityInfo = computed(() => {
-  const data = tokenStore.gameData?.commonActivityInfo;
-  return data?.activity?.commonActivityInfo || data?.commonActivityInfo || {};
+  const tid = displayTokenId.value;
+  const raw = normalizeActivityMap(getTokenActivityData(tid));
+  if (manager.resolveConsumeEntry(raw).activity) {
+    lastGoodActivity = { tokenId: tid, map: raw };
+    return raw;
+  }
+  if (lastGoodActivity.tokenId === tid && lastGoodActivity.map) return lastGoodActivity.map;
+  return raw;
 });
 
-// 活动数据
-const hasActivityData = computed(() => {
-  if (!commonActivityInfo.value) return false;
-  return Object.values(commonActivityInfo.value).some((activity) => {
-    if (!activity?.task) return false;
-    return Object.keys(activity.task).some((key) => {
-      const id = Number(key);
-      return id >= 1 && id <= 5;
-    });
-  });
-});
+// 活动数据（与 manager.resolveConsumeEntry 同一套识别规则：找带任务进度 task 1~5 的条目）
+const hasActivityData = computed(() => !!manager.resolveConsumeEntry(commonActivityInfo.value).activity);
 
 // 进度列表
 const progressList = computed(() => {
@@ -1617,6 +1941,21 @@ const resourceCounts = computed(() => {
   const result = manager.getResourceCounts(roleInfo.value);
   return result.data || { chests: {}, fishing: {}, recruit: {}, torch: {} };
 });
+// 直接用角色数据读取任意道具ID的背包数量，输入框改ID后数量会立即刷新
+// roleInfo 可能是 body.role 也可能是完整 body，且 items 可能有多种字段路径
+const itemCount = (itemId) => {
+  const role = roleInfo.value;
+  const items =
+    role?.role?.items ||
+    role?.items ||
+    role?.role?.itemList ||
+    role?.itemList ||
+    role?.role?.bag?.items ||
+    role?.bag?.items ||
+    role?.role?.inventory ||
+    role?.inventory;
+  return manager.getItemCount(items, itemId);
+};
 
 // 金砖当前已消耗值
 const goldBrickCurrent = computed(() => {
@@ -1694,7 +2033,7 @@ const onLogScroll = () => {
 const addLog = (msg, type = 'info') => {
   const log = { time: new Date().toISOString(), message: msg, type };
   logs.value.push(log);
-  if (logs.value.length > 100) logs.value = logs.value.slice(-100);
+  if (logs.value.length > 400) logs.value = logs.value.slice(-400);
   if (userScrolledUp.value) return;
   nextTick(() => {
     if (logAreaRef.value) {
@@ -1722,24 +2061,35 @@ const refreshData = async () => {
 
   isRefreshing.value = true;
   try {
-    // 关键：直接把命令返回值写回 gameData（进度/库存都基于它），
-    // 避免响应未落库或被其他账号消息覆盖，导致刷新后反而读不到数据
+    // 关键：把命令返回值按 tokenId 写入该账号自己的数据（进度/库存都基于它），
+    // 避免并发时共享 gameData 被其他账号消息覆盖，导致刷新后反而读到别的账号数据
     const actBody = await tokenStore.sendMessageWithPromise(tokenId, 'activity_get', {}, 8000);
-    if (actBody && tokenStore.gameData) {
-      tokenStore.gameData.commonActivityInfo = actBody;
-    }
+    applyActivityData(tokenId, actBody);
     const roleBody = await tokenStore.sendMessageWithPromise(tokenId, 'role_getroleinfo', {}, 8000);
-    if (tokenStore.gameData) {
-      const roleData = roleBody?.role || roleBody?.data?.role || null;
-      if (roleData) tokenStore.gameData.roleInfo = roleData;
-    }
-    // 输出诊断信息：活动条目数量与ID，便于判断数据是否真的拿到
-    const act = tokenStore.gameData?.commonActivityInfo;
-    const actData = act?.activity?.commonActivityInfo || act?.commonActivityInfo || {};
+    applyRoleData(tokenId, roleBody);
+    // 输出诊断信息：活动条目数量与ID、命中条目的任务键与进度值，便于判断数据是否真的拿到
+    const actData = normalizeActivityMap(getTokenActivityData(tokenId));
     const keys = Object.keys(actData || {});
+    const entry = manager.resolveConsumeEntry(actData);
+    const taskKeys = entry.taskKeys || [];
+    const taskVals = taskKeys
+      .map((id) => `${id}=${(entry.activity && getTaskMap(entry.activity)[id]) ?? 0}`)
+      .join(' ');
     addLog(
       `数据刷新完成（活动条目 ${keys.length} 个${keys.length ? `：${keys.slice(0, 8).join(', ')}` : ''}）`,
       'success',
+    );
+    if (entry.activity) {
+      addLog(`🎯 命中消耗活动条目 ${entry.key}｜任务键 ${taskKeys.join(',')}｜${taskVals}`, 'info');
+    } else {
+      const fields = keys.length
+        ? keys.slice(0, 8).map((k) => `${k}:${Object.keys(actData[k] || {}).slice(0, 6).join('/')}`).join(' | ')
+        : '无';
+      addLog(`⚠️ 未在任何活动条目里找到任务进度（task 1~5），条目字段: ${fields}`, 'warning');
+    }
+    addLog(
+      `🎒 背包道具统计：金道具(${goldItemId.value})=${itemCount(goldItemId.value)}，消耗道具(${consumeItemId.value})=${itemCount(consumeItemId.value)}，助威道具(${cheerItemId.value})=${itemCount(cheerItemId.value)}`,
+      'info',
     );
     if (keys.length === 0) {
       addLog('⚠️ 未获取到任何活动条目，请确认消耗活动当前是否开启', 'warning');
@@ -1748,8 +2098,10 @@ const refreshData = async () => {
     addLog(`刷新失败: ${err.message}，重试一次...`, 'warning');
     try {
       await delay(800);
-      await tokenStore.sendMessageWithPromise(tokenId, 'activity_get', {}, 8000);
-      await tokenStore.sendMessageWithPromise(tokenId, 'role_getroleinfo', {}, 8000);
+      const actBody2 = await tokenStore.sendMessageWithPromise(tokenId, 'activity_get', {}, 8000);
+      applyActivityData(tokenId, actBody2);
+      const roleBody2 = await tokenStore.sendMessageWithPromise(tokenId, 'role_getroleinfo', {}, 8000);
+      applyRoleData(tokenId, roleBody2);
       addLog('🔄 重试刷新成功', 'success');
     } catch (e2) {
       addLog(`❌ 刷新失败: ${e2.message}`, 'error');
@@ -1795,18 +2147,42 @@ const waitForConnected = async (tokenId, timeout = 10000) => {
   return false;
 };
 
-// 确保Token连接可用
-const ensureScanConnection = async (tokenId, tokenData) => {
-  const status = tokenStore.getWebSocketStatus(tokenId);
-  if (status === 'connected') return true;
-  // 未连接则创建连接
-  addLog(`🔌 正在连接 ${tokenData.name || tokenData.server}...`);
-  await tokenStore.createWebSocketConnection(tokenId, tokenData.token, tokenData.wsUrl);
-  const connected = await waitForConnected(tokenId, 10000);
-  if (!connected) {
-    addLog(`❌ 连接超时: ${tokenData.name || tokenData.server}`, 'error');
+// 确保Token连接可用（失败自动重试）
+// 建连失败很常见：连接锁未释放、上一次的半开连接、握手偶发超时、其它标签页已连接等，
+// 这些多数是瞬时状态，重试一次就能连上，原先只试一次 → 表现为「老是连不上某些账号」
+const ensureScanConnection = async (tokenId, tokenData, attempts = 3) => {
+  const label = tokenData.name || tokenData.server || tokenId.slice(0, 8);
+  for (let i = 0; i < attempts; i++) {
+    if (tokenStore.getWebSocketStatus(tokenId) === 'connected') return true;
+    if (i === 0) addLog(`🔌 正在连接 ${label}...`);
+    else addLog(`🔄 重试连接 ${label}（第${i + 1}次）...`, 'warning');
+    if (i > 0) {
+      // 先清掉上一次失败残留的半开连接，否则连接锁/旧会话会让重试再次失败
+      try { tokenStore.closeWebSocketConnection(tokenId); } catch (_) { /* 忽略 */ }
+      await delay(1000 * i);
+    }
+    await tokenStore.createWebSocketConnection(tokenId, tokenData.token, tokenData.wsUrl);
+    if (await waitForConnected(tokenId, 10000)) return true;
   }
-  return connected;
+  addLog(
+    `❌ 连接失败: ${label}（已重试${attempts}次，当前状态 ${tokenStore.getWebSocketStatus(tokenId)}）`,
+    'error',
+  );
+  return false;
+};
+
+// 带重试的发送：连接刚建立时第一次请求偶发超时/丢包，重试一次再判定失败
+const sendWithRetry = async (tokenId, cmd, params = {}, timeout = 8000, retries = 1) => {
+  let lastErr = null;
+  for (let i = 0; i <= retries; i++) {
+    try {
+      return await tokenStore.sendMessageWithPromise(tokenId, cmd, params, timeout);
+    } catch (e) {
+      lastErr = e;
+      if (i < retries) await delay(600);
+    }
+  }
+  throw lastErr || new Error('请求失败');
 };
 
 // 扫描单个成员
@@ -1825,15 +2201,29 @@ const scanSingleMember = async (token, idx, total) => {
   await delay(500);
 
   try {
-    await tokenStore.sendMessageWithPromise(token.id, 'activity_get', {}, 8000);
-    await tokenStore.sendMessageWithPromise(token.id, 'role_getroleinfo', {}, 8000);
+    // 并发扫描时共享 gameData 会被其它账号的响应覆盖，必须按账号存取自己的数据
+    const actBody = await sendWithRetry(token.id, 'activity_get', {}, 10000);
+    applyActivityData(token.id, actBody);
   } catch (e) {
-    addLog(`⚠️ ${name} 数据获取失败，使用缓存`, 'warning');
+    addLog(`⚠️ ${name} 活动数据获取失败: ${e?.message || '超时'}，改用本账号缓存`, 'warning');
+  }
+  try {
+    const roleBody = await sendWithRetry(token.id, 'role_getroleinfo', {}, 10000);
+    applyRoleData(token.id, roleBody);
+  } catch (e) {
+    addLog(`⚠️ ${name} 角色数据获取失败: ${e?.message || '超时'}`, 'warning');
   }
   await delay(300);
 
-  const actInfo = tokenStore.gameData?.commonActivityInfo;
-  const actData = actInfo?.activity?.commonActivityInfo || actInfo?.commonActivityInfo || {};
+  const actData = normalizeActivityMap(getTokenActivityData(token.id));
+  const entry = manager.resolveConsumeEntry(actData);
+  if (!entry.activity) {
+    const keys = Object.keys(actData || {});
+    addLog(
+      `⚠️ ${name} 未解析到消耗活动条目（条目 ${keys.length} 个${keys.length ? `: ${keys.slice(0, 8).join(',')}` : ''}）`,
+      'warning',
+    );
+  }
   const progList = manager.calculateProgressList(actData);
 
   const recruitProg = progList.find(p => p.id === 1);
@@ -1849,11 +2239,15 @@ const scanSingleMember = async (token, idx, total) => {
   const fishOk = fish >= scanTargets.value.fish || fishProg?.isCompleted === true;
 
   const qualified = recruitOk && chestOk && fishOk;
+  const noData = !entry.activity;
   const result = {
     id: token.id, name, recruit, chestPts, fish,
-    recruitOk, chestOk, fishOk, qualified
+    recruitOk, chestOk, fishOk, qualified, noData
   };
-  addLog(`${qualified ? '✅' : '❌'} ${name}: 招募${formatNum(recruit)} 宝箱${formatNum(chestPts)} 钓鱼${fish}`, qualified ? 'success' : 'warning');
+  addLog(
+    `${qualified ? '✅' : '❌'} ${name}: 招募${formatNum(recruit)} 宝箱${formatNum(chestPts)} 钓鱼${fish}${noData ? '（未取到数据）' : ''}`,
+    qualified ? 'success' : 'warning',
+  );
   return result;
 };
 
@@ -1882,8 +2276,14 @@ const scanQualifiedMembers = async () => {
   // 汇总结果
   scanResults.value = results.filter(Boolean);
   const qualifiedCount = scanResults.value.filter(r => r.qualified).length;
+  const noDataCount = scanResults.value.filter(r => r.noData).length;
   addLog(`\n🏁 扫描完成: ${qualifiedCount}/${tokens.length} 个达标`, 'success');
-  message.success(`扫描完成: ${qualifiedCount}/${tokens.length} 达标`);
+  if (noDataCount > 0) {
+    addLog(`⚠️ 其中 ${noDataCount} 个账号未取到活动数据（结果不可信，请检查连接或活动是否开启）`, 'warning');
+    message.warning(`扫描完成，但 ${noDataCount} 个账号未取到数据`);
+  } else {
+    message.success(`扫描完成: ${qualifiedCount}/${tokens.length} 达标`);
+  }
 
   // 恢复原选中Token
   if (savedTokenId) tokenStore.selectToken(savedTokenId);
@@ -1991,11 +2391,12 @@ const executeUseActivityItem = async () => {
   isRunning.value = true;
   runningType.value = 'useActivityItem';
   try {
-    // 刷新道具数量
-    await tokenStore.sendMessageWithPromise(tokenId, 'role_getroleinfo', {}, 8000);
+    // 刷新道具数量（按账号写入并读取，避免并发时被别的账号响应覆盖）
+    const roleBody = await tokenStore.sendMessageWithPromise(tokenId, 'role_getroleinfo', {}, 8000);
+    applyRoleData(tokenId, roleBody);
     await delay(300);
-    const role = tokenStore.gameData?.roleInfo?.role;
-    const owned = Number(role?.items?.[ACTIVITY_ITEM_ID]?.quantity || 0);
+    const role = getTokenRoleData(tokenId);
+    const owned = manager.getItemCount(role?.items, ACTIVITY_ITEM_ID);
     if (owned <= 0) {
       addLog(`🎁 无道具(ID:${ACTIVITY_ITEM_ID})，跳过`, 'warning');
       message.warning(`无道具(ID:${ACTIVITY_ITEM_ID})`);
@@ -2076,23 +2477,63 @@ const executeAutumnUseItem = async () => {
 // ====== 兑换购买 ======
 const showExchangeModal = ref(false);
 
-// 商品列表（14种商品，与 batchActivityExchange GOODS_MAP 保持一致）
-const exchangeGoodsList = ref([
-  { suffix: 1, name: '惊雷', maxCount: 1, checked: false, quantity: 1 },
-  { suffix: 2, name: '月华', maxCount: 1, checked: false, quantity: 1 },
-  { suffix: 3, name: '回响', maxCount: 1, checked: false, quantity: 1 },
-  { suffix: 4, name: '琴心公', maxCount: 1, checked: false, quantity: 1 },
-  { suffix: 5, name: '琴心母', maxCount: 1, checked: false, quantity: 1 },
-  { suffix: 6, name: '璇玑', maxCount: 1, checked: false, quantity: 1 },
-  { suffix: 7, name: '剑胆公', maxCount: 1, checked: false, quantity: 1 },
-  { suffix: 8, name: '剑胆母', maxCount: 1, checked: false, quantity: 1 },
-  { suffix: 9, name: '阵容编组', maxCount: 1, checked: false, quantity: 1 },
-  { suffix: 10, name: '珍珠', maxCount: 30, checked: false, quantity: 1 },
-  { suffix: 11, name: '万能红将碎片', maxCount: 200, checked: false, quantity: 1 },
-  { suffix: 12, name: '随机红将碎片', maxCount: 200, checked: false, quantity: 1 },
-  { suffix: 13, name: '白玉', maxCount: 999, checked: false, quantity: 1 },
-  { suffix: 14, name: '精铁', maxCount: 999, checked: false, quantity: 1 },
-]);
+// 兜底商品表（仅在游戏数据里识别不到商品列表时使用；真实 goodsId 一律由 activity_get 动态解析）
+const FALLBACK_EXCHANGE_GOODS = EXCHANGE_GOODS_FALLBACK.map((g) => ({
+  suffix: g.index,
+  name: g.name,
+  maxCount: g.maxCount,
+}));
+// 兑换商店商品列表：优先由「从游戏数据解析出的真实 goodsId」填充
+const exchangeGoodsList = ref(
+  FALLBACK_EXCHANGE_GOODS.map(g => ({ ...g, goodsId: null, checked: false, quantity: 1 })),
+);
+// 'game' = 来自游戏数据；'fallback' = 未识别到，使用兜底拼接ID
+const exchangeShopSource = ref('fallback');
+
+// 打开兑换弹窗：先拉一次活动数据，用游戏数据里的真实商品列表填充
+const openExchangeModal = async () => {
+  showExchangeModal.value = true;
+  const tokenId = tokenStore.selectedToken?.id;
+  if (!tokenId) return;
+  try {
+    const actBody = await tokenStore.sendMessageWithPromise(tokenId, 'activity_get', {}, 8000);
+    applyActivityData(tokenId, actBody);
+  } catch (e) {
+    addLog(`⚠️ 获取活动数据失败，使用已有数据解析商品: ${e.message}`, 'warning');
+  }
+  const shop = resolveExchangeShop(getTokenActivityData(tokenId));
+  if (shop?.goods?.length > 0) {
+    exchangeGoodsList.value = shop.goods.map(g => ({
+      goodsId: g.goodsId,
+      suffix: null,
+      index: g.index,
+      name: g.name,
+      maxCount: g.maxCount || 999,
+      checked: false,
+      quantity: 1,
+    }));
+    exchangeShopSource.value = 'game';
+    const firstId = shop.goods[0]?.goodsId;
+    const lastId = shop.goods[shop.goods.length - 1]?.goodsId;
+    addLog(
+      `🏪 兑换商店已就绪：activityId=${shop.activityId}（来源 ${shop.source}），商品 ${shop.goods.length} 个，goodsId ${firstId}~${lastId}`,
+      'success',
+    );
+  } else {
+    exchangeGoodsList.value = FALLBACK_EXCHANGE_GOODS.map(g => ({
+      ...g,
+      index: g.suffix,
+      goodsId: null,
+      checked: false,
+      quantity: 1,
+    }));
+    exchangeShopSource.value = 'fallback';
+    addLog(
+      `⚠️ 未能从游戏数据识别兑换商品列表，暂用内置兜底ID（条目结构: ${(shop?.entryFields || []).join(' | ') || '无'}）`,
+      'warning',
+    );
+  }
+};
 
 const executeActivityExchange = async () => {
   if (!tokenStore.selectedToken) { message.warning('请先选择Token'); return; }
@@ -2104,30 +2545,47 @@ const executeActivityExchange = async () => {
   try {
     // 刷新活动数据
     addLog('🔄 获取活动数据...', 'info');
-    await tokenStore.sendMessageWithPromise(tokenId, 'activity_get', {}, 5000);
+    const actBody = await tokenStore.sendMessageWithPromise(tokenId, 'activity_get', {}, 5000);
+    applyActivityData(tokenId, actBody);
     await delay(300);
 
-    // 获取兑换商店和里程碑的 activityId（与 batchActivityExchange 一致，使用 Object.entries）
-    const commonActivityInfo = tokenStore.gameData?.commonActivityInfo;
-    const activityInfo = commonActivityInfo?.activity?.commonActivityInfo || commonActivityInfo?.commonActivityInfo;
-    const entries = activityInfo ? Object.entries(activityInfo) : [];
-    const exchangeActivityId = entries.length >= 3 ? Number(entries[2][0]) : null; // 第3个位置
-    const milestoneActivityId = entries.length >= 5 ? Number(entries[4][0]) : null; // 第5个位置
+    // 兑换商店 activityId / goodsId 全部由本次 activity_get 的游戏数据动态解析（不写死、不按固定条目位置猜）
+    const shopData = actBody || getTokenActivityData(tokenId);
+    const shop = resolveExchangeShop(shopData);
+    const exchangeActivityId = shop?.activityId || null;
+    // 里程碑 activityId（抓包：activity_claimmilestone { activityId: 2609255 }，仅一个字段）
+    const milestone = resolveMilestoneActivityId(shopData, exchangeActivityId, true);
+    const milestoneActivityId = milestone?.activityId || null;
 
     if (!exchangeActivityId) {
       addLog('❌ 未找到兑换商店活动ID', 'error');
       message.error('未找到兑换商店，请确认活动是否开启');
       return;
     }
+    const sourceText = {
+      list: '游戏数据商品列表',
+      record: '购买记录',
+      slot: '同日期前缀…3槽位',
+      position: '第3个条目位置',
+    };
+    addLog(
+      `🏪 兑换商店 activityId=${exchangeActivityId}（来源: ${sourceText[shop?.source] || shop?.source || '未识别'}${shop?.listKey ? `，字段 ${shop.listKey}` : ''}），里程碑 activityId=${milestoneActivityId || '无'}（来源: ${MILESTONE_SOURCE_TEXT[milestone?.source] || milestone?.source || '未识别'}）`,
+      'info',
+    );
 
     const selectedItems = exchangeGoodsList.value.filter(i => i.checked);
     addLog(`🏪 开始购买 ${selectedItems.length} 个商品...`, 'info');
 
-    // 购买选中商品
+    // 购买选中商品（goodsId 优先取游戏数据里解析出的真实ID，取不到才按「activityId+两位序号」拼接）
     let successCount = 0;
     for (const item of selectedItems) {
-      const goodsId = Number(String(exchangeActivityId) + String(item.suffix).padStart(2, '0'));
-      addLog(`🛒 购买 ${item.name} (x${item.quantity})`, 'info');
+      let goodsId = Number(item.goodsId) || null;
+      if (!goodsId) goodsId = resolveExchangeGoodsId(shop, item.index ?? item.suffix ?? item.name);
+      if (!goodsId) {
+        addLog(`⚠️ ${item.name}: 未能解析出 goodsId，跳过`, 'warning');
+        continue;
+      }
+      addLog(`🛒 购买 ${item.name}（goodsId=${goodsId}，x${item.quantity}）`, 'info');
       try {
         await tokenStore.sendMessageWithPromise(tokenId, 'activity_exchange', {
           activityId: exchangeActivityId, goodsId, quantity: item.quantity
@@ -2143,20 +2601,8 @@ const executeActivityExchange = async () => {
       }
     }
 
-    // 领取里程碑进度奖励
-    if (milestoneActivityId) {
-      addLog('🎯 领取里程碑进度奖励...', 'info');
-      try {
-        await tokenStore.sendMessageWithPromise(tokenId, 'activity_claimmilestone', { activityId: milestoneActivityId }, 5000);
-        addLog('✅ 里程碑进度奖励领取成功', 'success');
-      } catch (e) {
-        if (e.message?.includes('700010') || e.message?.includes('未达标')) {
-          addLog('ℹ️ 里程碑进度暂无可领取', 'info');
-        } else {
-          addLog(`⚠️ 里程碑领取失败: ${e.message}`, 'warning');
-        }
-      }
-    }
+    // 领取里程碑进度奖励（请求体只有 activityId；达标多档时逐档领取）
+    await claimMilestoneRewards(tokenId, shopData);
 
     message.success(`兑换完成: 成功${successCount}/${selectedItems.length}`);
     // 刷新数据
@@ -2181,30 +2627,21 @@ const executeClaimFreeItem = async () => {
   isRunning.value = true;
   runningType.value = 'claimFreeItem';
   try {
-    // 获取活动数据
-    await tokenStore.sendMessageWithPromise(tokenId, 'activity_get', {}, 5000);
+    // 获取活动数据（按账号写入并读取，goodsId 从本次返回的游戏数据推导）
+    const actBody = await tokenStore.sendMessageWithPromise(tokenId, 'activity_get', {}, 5000);
+    applyActivityData(tokenId, actBody);
     await delay(300);
-    const commonActivityInfo = tokenStore.gameData?.commonActivityInfo;
-    const activityInfo = commonActivityInfo?.activity?.commonActivityInfo || commonActivityInfo?.commonActivityInfo;
-    if (!activityInfo) {
-      addLog('⚠️ 无消耗活动数据', 'warning');
-      message.warning('无消耗活动数据');
-      return;
-    }
-    const entries = Object.entries(activityInfo);
-    // 第4个位置 - 免费道具
-    if (entries.length < 4) {
-      addLog('⚠️ 未找到免费道具活动条目', 'warning');
+    const { freeActivityId, freeGoodsId, entryKeys } = resolveConsumeActivityIds(
+      actBody || getTokenActivityData(tokenId),
+    );
+    if (!freeActivityId || !freeGoodsId) {
+      addLog(`⚠️ 未找到免费道具活动条目（活动条目: ${entryKeys.slice(0, 10).join(',') || '无'}）`, 'warning');
       message.warning('未找到免费道具活动');
       return;
     }
-    const [key, val] = entries[3];
-    const freeActivityId = Number(key);
-    const recordKeys = val?.record ? Object.keys(val.record) : [];
-    const goodsId = recordKeys.length > 0 ? Number(recordKeys[0]) : Number(key + '1');
-    addLog(`🎁 领取免费道具 (activityId: ${freeActivityId}, goodsId: ${goodsId})...`, 'info');
+    addLog(`🎁 领取免费道具 (界面ID: ${freeActivityId}, goodsId: ${freeGoodsId})...`, 'info');
     try {
-      await tokenStore.sendMessageWithPromise(tokenId, 'activity_commonbuygoods', { goodsId, num: 1 }, 5000);
+      await tokenStore.sendMessageWithPromise(tokenId, 'activity_commonbuygoods', { goodsId: freeGoodsId, num: 1 }, 5000);
       addLog('✅ 免费道具领取成功', 'success');
       message.success('免费道具领取成功');
     } catch (e) {
@@ -2227,6 +2664,57 @@ const executeClaimFreeItem = async () => {
   }
 };
 
+// 里程碑 activityId 来源文案
+const MILESTONE_SOURCE_TEXT = {
+  slot5: '同日期前缀…5槽位',
+  'exchange+2': '兑换ID+2',
+  field: '里程碑字段',
+  position5: '第5个条目位置',
+  derive: '兑换ID+2(无活动数据)',
+  none: '未识别',
+};
+
+/**
+ * 领取里程碑进度奖励（activity_claimmilestone）
+ * 抓包依据（2026-09-25）：activity_claimmilestone { activityId: 2609255 }
+ * 请求体只有 activityId 一个字段；达标多档时重复调用逐档领取，直到返回「无可领取」
+ * @returns {number} 成功领取的档数
+ */
+const claimMilestoneRewards = async (tokenId, actData) => {
+  const data = actData || getTokenActivityData(tokenId);
+  const exchange = resolveExchangeShop(data);
+  const milestone = resolveMilestoneActivityId(data, exchange?.activityId || null, true);
+  const activityId = milestone?.activityId || null;
+  if (!activityId) {
+    addLog('ℹ️ 未识别到里程碑活动ID，跳过里程碑领取', 'info');
+    return 0;
+  }
+  addLog(
+    `🎯 领取里程碑进度奖励 (activityId: ${activityId}，来源: ${MILESTONE_SOURCE_TEXT[milestone?.source] || milestone?.source || '未识别'})...`,
+    'info',
+  );
+  let claimed = 0;
+  for (let i = 0; i < MILESTONE_CLAIM_MAX_TIMES; i++) {
+    try {
+      await tokenStore.sendMessageWithPromise(tokenId, 'activity_claimmilestone', { activityId }, 5000);
+      claimed++;
+      await delay(resolveClaimStepDelay());
+    } catch (e) {
+      const notReached = isMilestoneNotReachedError(e.message);
+      if (notReached || isMilestoneSkipError(e.message)) {
+        if (claimed === 0) {
+          addLog(notReached ? 'ℹ️ 里程碑进度奖励: 当前奖励未达标' : 'ℹ️ 里程碑进度暂无可领取', 'info');
+        }
+        break;
+      }
+      addLog(`⚠️ 里程碑领取失败: ${e.message}`, 'warning');
+      break;
+    }
+  }
+  if (claimed > 0) addLog(`✅ 里程碑进度奖励领取成功 x${claimed}`, 'success');
+  return claimed;
+};
+
 // 领取消耗档位奖励 (1-100档)
 const executeClaimTaskRewards = async () => {
   if (!tokenStore.selectedToken) { message.warning('请先选择Token'); return; }
@@ -2235,42 +2723,22 @@ const executeClaimTaskRewards = async () => {
   isRunning.value = true;
   runningType.value = 'claimTaskRewards';
   try {
-    // 获取活动数据
-    await tokenStore.sendMessageWithPromise(tokenId, 'activity_get', {}, 5000);
+    // 获取活动数据（按账号写入并读取，避免读到旧数据或其它账号的数据）
+    const actBody = await tokenStore.sendMessageWithPromise(tokenId, 'activity_get', {}, 5000);
+    applyActivityData(tokenId, actBody);
     await delay(300);
-    const commonActivityInfo = tokenStore.gameData?.commonActivityInfo;
-    const activityInfo = commonActivityInfo?.activity?.commonActivityInfo || commonActivityInfo?.commonActivityInfo;
-    if (!activityInfo) {
-      addLog('⚠️ 无消耗活动数据', 'warning');
-      message.warning('无消耗活动数据');
-      return;
-    }
-    const entries = Object.entries(activityInfo);
-    // 第1个位置 - 档位消耗奖励
-    if (entries.length < 1) {
-      addLog('⚠️ 未找到消耗活动条目', 'warning');
+    const { consumeActivityId, entryKeys } = resolveConsumeActivityIds(actBody || getTokenActivityData(tokenId));
+    if (!consumeActivityId) {
+      addLog(`⚠️ 未找到消耗活动条目（活动条目: ${entryKeys.slice(0, 10).join(',') || '无'}）`, 'warning');
       message.warning('未找到消耗活动');
       return;
     }
-    const consumeActivityId = Number(entries[0][0]);
-    addLog(`🏅 开始领取档位奖励 (activityId: ${consumeActivityId})...`, 'info');
-    let claimedCount = 0;
-    let skipCount = 0;
-    for (let missionId = 1; missionId <= 100; missionId++) {
-      try {
-        await tokenStore.sendMessageWithPromise(tokenId, 'activity_claimtaskreward', { activityId: consumeActivityId, missionId }, 5000);
-        claimedCount++;
-      } catch (e) {
-        if (e.message?.includes('700010') || e.message?.includes('3200010') || e.message?.includes('3200020') || e.message?.includes('-10006') || e.message?.includes('700011')) {
-          skipCount++;
-        } else {
-          addLog(`⚠️ 第${missionId}档领取失败: ${e.message}`, 'warning');
-        }
-      }
-      await delay(100);
-    }
-    addLog(`✅ 档位领取完成: 成功${claimedCount}档，跳过${skipCount}档`, 'success');
-    message.success(`领取完成: 成功${claimedCount}档`);
+    // 档位奖励（跑满 100 档）
+    const tokenObj = tokenStore.selectedToken;
+    const taskResult = await claimTaskRewards(tokenId, tokenObj?.name || '', actBody || getTokenActivityData(tokenId));
+    // 里程碑进度奖励（activity_claimmilestone，独立 activityId）
+    const milestoneClaimed = await claimMilestoneRewards(tokenId, actBody || getTokenActivityData(tokenId));
+    message.success(`领取完成: 成功${taskResult.claimed}档${milestoneClaimed > 0 ? `，里程碑${milestoneClaimed}档` : ''}`);
     // 刷新数据
     await tokenStore.sendMessageWithPromise(tokenId, 'role_getroleinfo', {}, 8000);
     await tokenStore.sendMessageWithPromise(tokenId, 'activity_get', {}, 5000);
@@ -2330,20 +2798,40 @@ const debouncedRefresh = () => {
   refreshTimer = setTimeout(() => refreshData(), 1000);
 };
 
-watch(() => tokenStore.selectedToken, async (newToken) => {
+// 自动完成结束/异常中断时兜底清理，避免界面一直停留在旧的执行账号上（表现为数据失效）
+watch(autoRunning, (v) => {
+  if (!v) currentAutoTokenId.value = null;
+});
+
+// 只按 tokenId 监听：selectedToken 是对象，selectToken() 内部会 updateToken(token,{lastUsed})
+// 生成新的对象引用，按对象监听会立刻二次触发，导致「切换账号连续拉 2 次活动数据」
+let lastAutoRefreshTokenId = null;
+let lastAutoRefreshAt = 0;
+// 切换账号时正在拉取活动数据的账号（同一账号不并发重复拉，避免空响应覆盖有效数据）
+const switchRefreshingIds = new Set();
+watch(() => tokenStore.selectedToken?.id, async (newId) => {
   // 扫描或执行中不自动刷新
   if (isScanning.value || isRunning.value || autoRunning.value) return;
-  if (!newToken) return;
-  const tokenId = newToken.id;
+  if (!newId) return;
+  // 同一账号 3 秒内的重复触发直接忽略
+  if (newId === lastAutoRefreshTokenId && Date.now() - lastAutoRefreshAt < 3000) return;
+  // 该账号正在拉活动数据时不重复发起（切换账号时可能有多处同时触发，重复请求易被限流，
+  // 且后到的空响应会覆盖先到的有效数据 → 数据闪一下就没了）
+  if (switchRefreshingIds.has(newId)) return;
+  lastAutoRefreshTokenId = newId;
+  lastAutoRefreshAt = Date.now();
+  switchRefreshingIds.add(newId);
+  // 中途又切走则放弃本次，避免把数据写脏
+  const abandonIfSwitched = () => tokenStore.selectedToken?.id !== newId;
 
   // 等待 WebSocket 连接建立（最多等 8 秒）
-  const wsStatus = tokenStore.getWebSocketStatus(tokenId);
+  const wsStatus = tokenStore.getWebSocketStatus(newId);
   if (wsStatus !== 'connected') {
     isRefreshing.value = true;
     addLog(`⏳ 切换账号，等待连接...`, 'info');
     const connected = await new Promise((resolve) => {
       const timer = setInterval(() => {
-        const s = tokenStore.getWebSocketStatus(tokenId);
+        const s = tokenStore.getWebSocketStatus(newId);
         if (s === 'connected') { clearInterval(timer); resolve(true); }
         else if (s === 'error' || s === 'disconnected') { clearInterval(timer); resolve(false); }
       }, 500);
@@ -2354,17 +2842,28 @@ watch(() => tokenStore.selectedToken, async (newToken) => {
       isRefreshing.value = false;
       return;
     }
+    // 等待期间又切走了，放弃本次拉取，避免写脏其它账号的展示数据
+    if (abandonIfSwitched()) { isRefreshing.value = false; switchRefreshingIds.delete(newId); return; }
   }
 
   // 连接已就绪，获取活动数据
   try {
-    await tokenStore.sendMessageWithPromise(tokenId, 'activity_get', {}, 5000);
-    await tokenStore.sendMessageWithPromise(tokenId, 'role_getroleinfo', {}, 8000);
-    addLog(`✅ 已获取 ${newToken.name || '当前账号'} 的活动数据`, 'success');
+    // 该账号已有有效活动数据时不再重复拉取（切回账号时避免二次刷新把界面闪空）
+    if (!manager.resolveConsumeEntry(normalizeActivityMap(getTokenActivityData(newId))).activity) {
+      const actBody = await tokenStore.sendMessageWithPromise(newId, 'activity_get', {}, 5000);
+      if (abandonIfSwitched()) { switchRefreshingIds.delete(newId); return; }
+      applyActivityData(newId, actBody);
+    }
+    const roleBody = await tokenStore.sendMessageWithPromise(newId, 'role_getroleinfo', {}, 8000);
+    if (abandonIfSwitched()) { switchRefreshingIds.delete(newId); return; }
+    applyRoleData(newId, roleBody);
+    const token = tokenStore.selectedToken;
+    addLog(`✅ 已获取 ${token?.name || '当前账号'} 的活动数据`, 'success');
   } catch (err) {
     addLog(`刷新失败: ${err.message}`, 'error');
   } finally {
     isRefreshing.value = false;
+    switchRefreshingIds.delete(newId);
   }
 });
 
@@ -2403,7 +2902,10 @@ const memberProgressColumns = [
   {
     title: '成员', key: 'name', width: 120, fixed: 'left',
     ellipsis: { tooltip: true },
-    render: (row) => h('span', { style: 'font-weight:600' }, row.name),
+    render: (row) => h('span', {
+      style: `font-weight:600${row.error ? ';color:#d03050' : ''}`,
+      title: row.error ? row.errorMsg : undefined,
+    }, row.error ? `${row.name} ⚠` : row.name),
   },
   {
     title: '招募进度', key: 'recruit', width: 110,
@@ -2470,14 +2972,28 @@ const scanMemberProgress = async (token) => {
   // 直接使用返回值，避免从共享gameData读取导致并发数据错乱
   let actBody = null;
   let roleBody = null;
+  let errMsg = null;
   try {
-    actBody = await tokenStore.sendMessageWithPromise(tokenId, 'activity_get', {}, 8000);
-  } catch { /* 无活动数据 */ }
+    actBody = await sendWithRetry(tokenId, 'activity_get', {}, 10000);
+    applyActivityData(tokenId, actBody);
+  } catch (e) {
+    errMsg = `活动数据获取失败: ${e?.message || '超时'}`;
+    addLog(`⚠️ ${name} ${errMsg}`, 'warning');
+  }
   try {
-    roleBody = await tokenStore.sendMessageWithPromise(tokenId, 'role_getroleinfo', {}, 8000);
-  } catch { /* 无角色数据 */ }
+    roleBody = await sendWithRetry(tokenId, 'role_getroleinfo', {}, 10000);
+    applyRoleData(tokenId, roleBody);
+  } catch (e) {
+    addLog(`⚠️ ${name} 角色数据获取失败: ${e?.message || '超时'}`, 'warning');
+  }
 
-  const actData = actBody?.activity?.commonActivityInfo || actBody?.commonActivityInfo || actBody || {};
+  const actData = normalizeActivityMap(actBody || getTokenActivityData(tokenId));
+  const entry = manager.resolveConsumeEntry(actData);
+  if (!entry.activity) {
+    const keys = Object.keys(actData || {});
+    errMsg = errMsg || `未解析到消耗活动条目（条目 ${keys.length} 个${keys.length ? `: ${keys.slice(0, 8).join(',')}` : ''}）`;
+    addLog(`⚠️ ${name} ${errMsg}`, 'warning');
+  }
   const progList = manager.calculateProgressList(actData);
 
   const recruitProg = progList.find(p => p.id === 1);
@@ -2486,12 +3002,13 @@ const scanMemberProgress = async (token) => {
   const torchProg = progList.find(p => p.id === 4);
   const goldProg = progList.find(p => p.id === 5);
 
-  const items = roleBody?.role?.items || {};
-  const ordinaryItem = manager.getItemCount(items, 5279); // 消耗活动道具（item_openpack调用）
-  const goldItem = manager.getItemCount(items, 5280);     // 活动金道具
+  const items = roleBody?.role?.items || getTokenRoleData(tokenId)?.items || {};
+  const ordinaryItem = manager.getItemCount(items, Number(consumeItemId.value) || 5279); // 消耗活动道具（item_openpack调用）
+  const goldItem = manager.getItemCount(items, Number(goldItemId.value) || 5280);         // 活动金道具
 
   return {
-    id: tokenId, name, error: false,
+    id: tokenId, name, error: !!errMsg, errorMsg: errMsg || '',
+    entryKey: entry?.key || null,
     recruit: recruitProg?.current || 0, recruitTarget: recruitProg?.nextTarget || 0,
     chest: chestProg?.current || 0, chestTarget: chestProg?.nextTarget || 0,
     gold: goldProg?.current || 0, goldTarget: goldProg?.nextTarget || 0,
@@ -2528,9 +3045,27 @@ const queryAllMembersProgress = async () => {
   );
   await Promise.all(workers);
 
+  // 并发阶段未拿到数据的账号串行重查一轮：3 路并发建连时握手失败较常见，
+  // 串行重连不再争抢连接资源，绝大多数「连不上」的账号这一轮就能补上
+  const failedIdx = results.map((r, i) => (r?.error ? i : -1)).filter((i) => i >= 0);
+  if (failedIdx.length > 0) {
+    addLog(`🔁 ${failedIdx.length} 个账号未取到数据，串行重查一轮...`, 'warning');
+    for (const i of failedIdx) {
+      if (isQueryingMembers.value === false) break;
+      results[i] = await scanMemberProgress(tokens[i]);
+      await delay(500);
+    }
+  }
+
   memberProgressList.value = results.filter(Boolean);
   saveLS(LS_MEMBER_PROGRESS_KEY, memberProgressList.value);
-  message.success(`查询完成，共 ${memberProgressList.value.length} 个成员`);
+  const failCount = memberProgressList.value.filter(m => m.error).length;
+  if (failCount > 0) {
+    addLog(`⚠️ 成员进度查询完成，但有 ${failCount}/${memberProgressList.value.length} 个账号未拿到活动数据（表格里标红 ⚠，悬停看原因）`, 'warning');
+    message.warning(`查询完成，${failCount} 个账号未拿到数据`);
+  } else {
+    message.success(`查询完成，共 ${memberProgressList.value.length} 个成员`);
+  }
 
   if (savedTokenId) tokenStore.selectToken(savedTokenId);
   isQueryingMembers.value = false;
@@ -2747,7 +3282,8 @@ const queryAllMembersProgress = async () => {
 /* ---- Log ---- */
 .ca-section-log { border-bottom: none !important; margin-bottom: 0; }
 .ca-log {
-  max-height: 90px;
+  /* 日志区高度提升：原来 90px 只能看到 5~6 行，领取/自动完成的完整输出会被截断 */
+  max-height: 240px;
   overflow-y: auto;
   font-size: 10px;
   font-family: var(--font-mono);

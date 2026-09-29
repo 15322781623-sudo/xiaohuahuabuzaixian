@@ -175,6 +175,40 @@ export const useTokenStore = defineStore("tokens", () => {
     return tokenActivityMap.value[tokenId] ?? 0;
   };
 
+  /**
+   * 从活动返回体里取出活动条目 Map（兼容 body.activity.commonActivityInfo 与 body.commonActivityInfo）
+   */
+  const extractActivityMap = (body: any): Record<string, any> | null => {
+    const map = body?.activity?.commonActivityInfo || body?.commonActivityInfo;
+    if (!map || typeof map !== "object") return null;
+    return map;
+  };
+
+  /**
+   * 合并活动数据：服务器主动推送(activity_notify)常常只包含变化的单个活动条目，
+   * 若直接整体覆盖，已获取的完整活动数据会被"冲掉"（表现为消耗活动数据失效/显示不出来）。
+   * 因此推送数据采用「同 key 覆盖、其余保留」的合并方式；新数据里没有任何活动条目时保留旧数据。
+   * @param prevBody 该账号已有的活动数据（完整 body）
+   * @param nextBody 本次收到的活动数据（完整 body）
+   * @param forceReplace true=完整覆盖（主动 activity_get 的响应），false=合并（服务器推送）
+   */
+  const mergeActivityBody = (prevBody: any, nextBody: any, forceReplace = false) => {
+    const nextMap = extractActivityMap(nextBody);
+    if (!prevBody) return nextBody;
+    if (forceReplace) return nextBody;
+    // 新数据没有活动条目 → 保留旧数据，避免被空推送清空
+    if (!nextMap || Object.keys(nextMap).length === 0) return prevBody;
+
+    const prevMap = extractActivityMap(prevBody);
+    if (!prevMap || Object.keys(prevMap).length === 0) return nextBody;
+
+    const merged = { ...prevMap, ...nextMap };
+    if (nextBody?.activity?.commonActivityInfo) {
+      return { ...nextBody, activity: { ...nextBody.activity, commonActivityInfo: merged } };
+    }
+    return { ...nextBody, commonActivityInfo: merged };
+  };
+
   // 设置指定token的活跃度
   const setTokenActivity = (tokenId: string, activity: number) => {
     tokenActivityMap.value[tokenId] = activity;
@@ -1133,39 +1167,54 @@ export const useTokenStore = defineStore("tokens", () => {
           updateTokenGameData(tokenId, { nmextInfo: nmextData });
         }
       } else if (cmd === "activity_getresp" || cmd === "activity_notify") {
-        // 更新活动数据（当前选中token）
+        // 更新活动数据（按 tokenId 存入该账号自己的数据）
         if (body) {
+          // 主动请求(activity_getresp)的响应是完整快照 → 整体覆盖；
+          // 服务器推送(activity_notify)通常只含变化的单个活动条目 → 合并，避免把已获取的完整数据冲掉
+          const isNotify = cmd === "activity_notify";
+          const prevBody = tokenGameDataMap.value[tokenId]?.commonActivityInfo;
+          // 本次没带回任何活动条目（限流/空响应/只有错误码）而该账号已有有效数据时保留旧数据。
+          // 切换账号时往往有多方同时拉 activity_get，若不保护，后到的空响应会把先到的有效数据冲掉，
+          // 表现为「活动数据显示一下就丢失，要再刷新一次才回来」。
+          const nextMap = extractActivityMap(body);
+          const prevMap = extractActivityMap(prevBody);
+          const nextHasEntry = !!nextMap && Object.keys(nextMap).length > 0;
+          const prevHasEntry = !!prevMap && Object.keys(prevMap).length > 0;
+          const effectiveBody
+            = !nextHasEntry && prevHasEntry
+              ? prevBody
+              : mergeActivityBody(prevBody, body, !isNotify);
+
           // 完整body保持向后兼容
-          gameData.value.commonActivityInfo = body;
+          gameData.value.commonActivityInfo = effectiveBody;
           gameData.value.lastUpdated = new Date().toISOString();
 
-          // 提取 activity 子对象中的各活动数据
-          const activity = body.activity || body;
+          // 提取 activity 子对象中的各活动数据（只取本次数据里有的字段，避免把别的账号的数据写进本账号）
+          const activity = effectiveBody?.activity || effectiveBody;
           if (activity) {
             gameData.value.activityInfo = activity;
-
-            if (activity.myMonthInfo) {
-              gameData.value.myMonthInfo = activity.myMonthInfo;
-            }
-            if (activity.myArenaInfo) {
-              gameData.value.myArenaInfo = activity.myArenaInfo;
-            }
-            if (activity.warOrderActivityInfo) {
-              gameData.value.warOrderActivityInfo = activity.warOrderActivityInfo;
-            }
-            if (activity.actEGameInfo) {
-              gameData.value.actEGameInfo = activity.actEGameInfo;
-            }
+            if (activity.myMonthInfo) gameData.value.myMonthInfo = activity.myMonthInfo;
+            if (activity.myArenaInfo) gameData.value.myArenaInfo = activity.myArenaInfo;
+            if (activity.warOrderActivityInfo) gameData.value.warOrderActivityInfo = activity.warOrderActivityInfo;
+            if (activity.actEGameInfo) gameData.value.actEGameInfo = activity.actEGameInfo;
           }
 
-          wsLogger.debug(`更新活动数据 [${tokenId}]`);
+          wsLogger.debug(`更新活动数据 [${tokenId}]${isNotify ? "（推送，已合并）" : ""}`);
 
           // 同时更新到tokenGameDataMap（用于批量显示）
-          const updateData: any = { commonActivityInfo: body, activityInfo: gameData.value.activityInfo };
-          if (gameData.value.myMonthInfo) updateData.myMonthInfo = gameData.value.myMonthInfo;
-          if (gameData.value.myArenaInfo) updateData.myArenaInfo = gameData.value.myArenaInfo;
-          if (gameData.value.warOrderActivityInfo) updateData.warOrderActivityInfo = gameData.value.warOrderActivityInfo;
-          if (gameData.value.actEGameInfo) updateData.actEGameInfo = gameData.value.actEGameInfo;
+          const perToken = tokenGameDataMap.value[tokenId] || {};
+          const updateData: any = {
+            commonActivityInfo: effectiveBody,
+            activityInfo: gameData.value.activityInfo,
+          };
+          if (activity?.myMonthInfo) updateData.myMonthInfo = activity.myMonthInfo;
+          else if (perToken.myMonthInfo) updateData.myMonthInfo = perToken.myMonthInfo;
+          if (activity?.myArenaInfo) updateData.myArenaInfo = activity.myArenaInfo;
+          else if (perToken.myArenaInfo) updateData.myArenaInfo = perToken.myArenaInfo;
+          if (activity?.warOrderActivityInfo) updateData.warOrderActivityInfo = activity.warOrderActivityInfo;
+          else if (perToken.warOrderActivityInfo) updateData.warOrderActivityInfo = perToken.warOrderActivityInfo;
+          if (activity?.actEGameInfo) updateData.actEGameInfo = activity.actEGameInfo;
+          else if (perToken.actEGameInfo) updateData.actEGameInfo = perToken.actEGameInfo;
           updateTokenGameData(tokenId, updateData);
         }
       } else if (cmd === "store_setpurchaseresp" || cmd === "store_getpurchaseresp") {
@@ -1828,12 +1877,47 @@ export const useTokenStore = defineStore("tokens", () => {
     return rec;
   };
 
-  const sendMessageWithPromise = async (
+  /** 供页面侧补跑逻辑「消费」超时记录：已登记进轮跑队列后调用，避免同一条记录被反复登记 */
+  const clearLastTimeoutError = (tokenId: string) => {
+    lastTimeoutErrors.delete(tokenId);
+  };
+
+  /**
+   * 400340 换链路后主动断开重连，让新链路（经代理 / 更换出口IP）立即生效。
+   * 背景：代理是在「建连时」分配的，批量日常页等功能按钮执行期间连接一直保持，
+   * 只打标记不重连的话仍是原链路，会持续 400340。
+   * @returns {Promise<boolean>} 是否已按新链路重新连上
+   */
+  const ROUTE_SWITCH_WAIT_MS = 15000;
+  const reconnectForRouteSwitch = async (tokenId: string) => {
+    try {
+      const t = gameTokens.value.find((x: any) => x.id === tokenId);
+      if (!t) return false;
+      wsLogger.info(`🔌 [400340] 断开重连以切换链路（经代理 / 更换出口IP） [${tokenId}]`);
+      closeWebSocketConnection(tokenId);
+      await new Promise((r) => setTimeout(r, 1200));
+      await createWebSocketConnection(tokenId, t.token, t.wsUrl);
+      const start = Date.now();
+      while (Date.now() - start < ROUTE_SWITCH_WAIT_MS) {
+        const st = wsConnections.value[tokenId]?.status;
+        if (st === "connected") return true;
+        if (st === "error" || st === "disconnected") return false;
+        await new Promise((r) => setTimeout(r, 300));
+      }
+      return false;
+    } catch (e: any) {
+      wsLogger.warn(`⚠️ [400340] 换链路重连失败 [${tokenId}]: ${e?.message || e}`);
+      return false;
+    }
+  };
+
+  const _sendMessageWithPromiseRaw = async (
     tokenId: string,
     cmd: string,
     params = {},
     timeout = 5000,
-  ) => {
+    allowRouteSwitchRetry = true,
+  ): Promise<any> => {
     const connection = wsConnections.value[tokenId];
     if (!connection || connection.status !== "connected") {
       return Promise.reject(new Error(`WebSocket未连接 [${tokenId}]`));
@@ -1907,8 +1991,11 @@ export const useTokenStore = defineStore("tokens", () => {
         wsLogger.info(`🗼 [咸将塔] 收到爬塔响应 [${tokenId}]:`, result);
       }
 
-      // ✅ 命令成功：清除该账号的「最近一次请求超时」记录（供批量补跑队列判定用）
-      lastTimeoutErrors.delete(tokenId);
+      // ⚠️ 命令成功时不再清除「最近一次请求超时」记录：
+      //    账号超时后通常还会执行其它命令（刷新角色信息、关闭连接前的查询等），一旦成功就把记录清掉，
+      //    页面侧 runStreaming 的补跑兜底就读不到「该账号本轮发生过请求超时」，于是超时中断的账号
+      //    不会被登记进轮跑队列、直接判失败。现在改由补跑逻辑登记后显式消费
+      //    （见 clearLastTimeoutError），30 分钟未消费的记录也会自动失效。
       return result;
     } catch (error) {
       // ✅ 命令级请求超时：记录下来。批量任务模块大多在内部 catch 吞掉异常（只置 failed 不抛出），
@@ -1918,20 +2005,40 @@ export const useTokenStore = defineStore("tokens", () => {
       if (/请求超时|timeout/i.test(errMsg)) {
         lastTimeoutErrors.set(tokenId, { cmd, message: errMsg, at: Date.now() });
       }
-      // ✅ 400340（服务器限流/内部错误）→ 切换链路：直连→代理 / 代理→换 IP，
-      //    下次建连生效（任务重试均先关旧连接再重连，届时自动套用新链路）。
+      // ✅ 400340（服务器限流/内部错误）→ 切换链路：直连→代理 / 代理→换 IP。
       //    直连优先模式下仅被标记的账号走代理；全部走代理模式下换一个出口 IP 重试。
+      //    链路只在「建连时」生效，因此切换后立即断开重连，再重试一次该命令
+      //    （批量日常页等功能按钮执行时连接一直保持，不重连的话标记了也还是原链路）。
       if (/400340/.test(String((error as any)?.message || ""))) {
+        let switched: any = null;
         try {
-          const r = switchRouteFor400340(tokenId);
-          if (r) {
-            wsLogger.warn(
-              r.mode === "to-proxy"
-                ? `🔀 [400340] 服务器限流，账号切换为经代理执行（下次建连生效） [${tokenId}]`
-                : `🔀 [400340] 服务器限流，更换代理出口 IP（避开 ${r.proxy}，下次建连生效） [${tokenId}]`,
-            );
-          }
+          switched = switchRouteFor400340(tokenId);
         } catch (_e) { /* 代理池未启用/无可用代理时忽略 */ }
+        if (switched) {
+          wsLogger.warn(
+            switched.mode === "to-proxy"
+              ? `🔀 [400340] 服务器限流，账号切换为经代理执行 [${tokenId}]`
+              : `🔀 [400340] 服务器限流，更换代理出口 IP（避开 ${switched.proxy}） [${tokenId}]`,
+          );
+          if (allowRouteSwitchRetry && (await reconnectForRouteSwitch(tokenId))) {
+            try {
+              const retried = await _sendMessageWithPromiseRaw(
+                tokenId,
+                cmd,
+                params,
+                timeout,
+                false, // 重试只做一次，避免递归重连
+              );
+              wsLogger.info(`✅ [400340] 换链路重连后命令成功 [${cmd}] [${tokenId}]`);
+              return retried;
+            } catch (retryErr: any) {
+              wsLogger.warn(
+                `⚠️ [400340] 换链路重连后仍失败 [${cmd}] [${tokenId}]: ${retryErr?.message || retryErr}`,
+              );
+              return Promise.reject(retryErr);
+            }
+          }
+        }
       }
       // 特殊日志：fight_starttower 错误
       if (cmd === "fight_starttower") {
@@ -1939,6 +2046,44 @@ export const useTokenStore = defineStore("tokens", () => {
       }
       return Promise.reject(error);
     }
+  };
+
+  // activity_get 在途合并：切换账号时多个卡片/模块会同时拉活动数据（消耗活动、月度任务、
+  // 宝箱、钓鱼、招募、TokenCard…），同一账号并发的重复请求合并为一次，避免请求放大被限流，
+  // 也避免后到的响应反复覆盖（表现为界面数据闪一下就没）。只在「请求还在途」时复用，
+  // 不返回陈旧缓存，保证需要最新数据的流程不受影响。
+  const ACTIVITY_GET_DEDUPE_MS = 3000;
+  const activityGetInflight = new Map<string, { at: number; promise: Promise<any> }>();
+  const sendMessageWithPromise = async (
+    tokenId: string,
+    cmd: string,
+    params = {},
+    timeout = 5000,
+  ) => {
+    if (cmd !== "activity_get") {
+      return _sendMessageWithPromiseRaw(tokenId, cmd, params, timeout);
+    }
+    const now = Date.now();
+    const inflight = activityGetInflight.get(tokenId);
+    if (inflight && now - inflight.at < ACTIVITY_GET_DEDUPE_MS) {
+      wsLogger.debug(`合并重复的 activity_get 请求 [${tokenId}]`);
+      return inflight.promise;
+    }
+    // 诊断：打印调用来源，便于定位「切换账号刷了 4 次活动数据」是谁发起的
+    wsLogger.debug(
+      `发起 activity_get [${tokenId}]\n${(new Error().stack || "")
+        .split("\n")
+        .slice(2, 6)
+        .join("\n")}`,
+    );
+    const p = _sendMessageWithPromiseRaw(tokenId, cmd, params, timeout);
+    activityGetInflight.set(tokenId, { at: now, promise: p });
+    const clear = () => {
+      const cur = activityGetInflight.get(tokenId);
+      if (cur && cur.promise === p) activityGetInflight.delete(tokenId);
+    };
+    p.then(clear, clear);
+    return p;
   };
 
   // 发送心跳消息
@@ -2741,6 +2886,7 @@ export const useTokenStore = defineStore("tokens", () => {
     sendMessage,
     sendMessageWithPromise,
     getLastTimeoutError, // ✅ 最近一次命令级请求超时（批量补跑队列登记用）
+    clearLastTimeoutError, // ✅ 补跑登记后消费超时记录
     setMessageListener,
     setShowMsg,
     sendHeartbeat,

@@ -60,8 +60,10 @@ export const ENHANCEMENTS = [
   { key: 'gameEnhancePanel', name: '增强面板', desc: '游戏内增强浮动面板', file: 'enhance-scripts/game_enhance_panel.js', group: '辅助' },
   { key: 'achievementReward', name: '成就奖励', desc: '自动领取成就奖励', file: 'enhance-scripts/achievement_reward.js', group: '辅助' },
   // ★ 旧版 fish_hero_star.js 已删除（见 changelog v2.51.x「升星助手整体升级」），
-  //   改指向游戏同款新版 star_upgrade.js；旧配置键 fishHeroStar 在 migrateEnhancementConfig 中迁移
-  { key: 'starUpgrade', name: '升星助手', desc: '武将/图鉴/鱼灵自动升星（新版）', file: 'enhance-scripts/star_upgrade.js', group: '升级' },
+  //   升星助手现已被「图鉴升星助手」取代（star_upgrade.js 内容已替换为 图鉴升星助手.js）；
+  //   旧配置键 fishHeroStar / starUpgrade 的开关在 migrateEnhancementConfig 中迁移
+  { key: 'starUpgrade', name: '图鉴升星助手', desc: '英雄升星/批量图鉴升星（鱼灵·皮肤 club=0）/领奖/四圣升级', file: 'enhance-scripts/star_upgrade.js', group: '升级' },
+  { key: 'consumeActivity', name: '消耗活动', desc: '消耗活动助手：招募/宝箱/钓鱼/盐罐/金砖自动消耗、领奖、兑换', file: 'enhance-scripts/consume_activity.js', group: '活动' },
   { key: 'petMerge', name: '宠物合成', desc: '游戏内宠物合成增强', file: 'enhance-scripts/pet_merge.js', group: '升级' },
   { key: 'itemUse', name: '道具使用', desc: '批量使用道具/宝箱', file: 'enhance-scripts/item_use.js', group: '辅助' },
   { key: 'opponentWash', name: '对手洗练', desc: '自动查询对手洗练+历史记录', file: 'enhance-scripts/opponent_wash.js', group: '洗炼' },
@@ -183,7 +185,7 @@ export async function ensureEnhanceCodesCached() {
         const hasLocalRes = parsed.some(c => c && c.name === '本地资源');
         // 旧缓存里可能残留把 HTML 报错页当脚本存进去的脏条目（执行时报 Unexpected token '<'）
         const hasDirty = parsed.some(c => c && typeof c.code === 'string' && /^\s*</.test(c.code));
-        const hasOldStar = parsed.some(c => c && c.name === '升星助手' && /fish_hero_star/.test(c.code || ''));
+        const hasOldStar = parsed.some(c => c && c.name === '升星助手');
         if (!hasLegacy && !hasDirty && !hasOldStar && hasLocalRes === isLocalResEnabled()) return; // 已有缓存且无过期条目
       }
     }

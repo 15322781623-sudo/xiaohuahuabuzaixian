@@ -143,6 +143,11 @@ const isAutoMode = computed(() => !!presetId.value && !!presetData.value);
 
 // ====== 战斗状态 ======
 const battlePhase = ref('idle'); // 'idle' | 'fighting' | 'cooling'
+// 自动模式保护：连续出战失败计数 + 已停止标志。
+// 此前出战失败会把状态改回 idle，而 watch 又会在 1 秒后再次 autoAttack，
+// 限流(7100140)等情况下会 1 秒一次无限重试，界面长期停在「自动挑战中」像卡死。
+const autoFailStreak = ref(0);
+const autoStopped = ref(false);
 const battleCountdown = ref(0);
 const currentLevel = ref(0);
 const lastMonsterId = ref(0);
@@ -368,8 +373,15 @@ const startAttack = async (member) => {
       recordMemberFought(member.roleId);
     } else if (errMsg.includes('7100140')) {
       addBattleLog(`${member.name} 出战失败，限流中，等待恢复即可`, 'warning');
+      autoFailStreak.value += 1;
     } else {
       addBattleLog(`出战失败: ${errMsg}`, 'error');
+      autoFailStreak.value += 1;
+    }
+    // 连续失败达到上限：停止自动挑战，避免 idle 后 1 秒一次地无限重试
+    if (autoFailStreak.value >= 3) {
+      autoStopped.value = true;
+      addBattleLog('连续出战失败 3 次，已停止自动挑战（确认后可手动出战）', 'error');
     }
     battlePhase.value = 'idle';
     return;
@@ -392,11 +404,17 @@ const startAttack = async (member) => {
     }
     if (!completeOk) {
       addBattleLog('leadercomplete 失败', 'error');
+      autoFailStreak.value += 1;
+      if (autoFailStreak.value >= 3) {
+        autoStopped.value = true;
+        addBattleLog('连续失败 3 次，已停止自动挑战（确认后可手动出战）', 'error');
+      }
       battlePhase.value = 'idle';
       return;
     }
     // 刷新房间信息
     await fetchRoomInfo();
+    autoFailStreak.value = 0; // 本轮出战成功，清空连续失败计数
 
     // 检查第8关是否全员阵亡 → 直接结束并解散房间
     const allMembersDead = members.value.length > 0 && members.value.every(m => m.isAllHeroesDead);
@@ -588,9 +606,12 @@ const shouldAutoFullRage = (member, priorityEntry) => {
 };
 
 const autoAttack = async () => {
+  if (autoStopped.value) return;
   const result = getAutoAttacker();
   if (!result) {
-    addBattleLog('自动模式：无可用出战成员', 'warning');
+    // 此前只打日志就 return，状态停在 idle 且 watch 不会再次触发，界面表现为永久卡住
+    autoStopped.value = true;
+    addBattleLog('自动模式：无可用出战成员，已停止自动挑战（请检查成员状态或手动出战）', 'warning');
     return;
   }
   const { member: attacker, entry: attackerEntry } = result;
@@ -610,7 +631,7 @@ const autoAttack = async () => {
 };
 
 watch(battlePhase, (newPhase) => {
-  if (newPhase === 'idle' && isAutoMode.value && !isCompleted.value) {
+  if (newPhase === 'idle' && isAutoMode.value && !isCompleted.value && !autoStopped.value) {
     setTimeout(() => { autoAttack(); }, 1000);
   }
 });

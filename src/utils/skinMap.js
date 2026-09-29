@@ -5,7 +5,7 @@
 
 /**
  * 皮肤字典：skinId → { heroId, name }
- * heroId: 对应英雄ID（101-121为橙将，201-228为紫将，301-314为红将）
+ * heroId: 对应英雄ID（101-121为橙将，122为红将张辽，201-228为紫将）
  * name: 皮肤中文名称
  */
 export const SKIN_DICT = {
@@ -191,6 +191,9 @@ export const SKIN_DICT = {
   12103: { heroId: 121, name: "机甲·鲁肃" },
   12104: { heroId: 121, name: "朱雀·鲁肃" },
   12105: { heroId: 121, name: "财神·鲁肃" },
+
+  // ===== 张辽 122（红将） =====
+  12203: { heroId: 122, name: "机甲·张辽" },
 };
 
 /**

@@ -68,6 +68,7 @@ export class NightmareAutoBattleService {
     this._recoverUsed = 0;           // 本轮已使用的恢复次数（全队共享：开局 1 次，通关第 4/6殿各 +1）
     this._recoverCounts = {};        // { roleId: 恢复次数 } 用于 UI 展示恢复效果
     this._levelFailedAttempts = {};  // { [level]: count } 记录每关失败次数（第 1-7 关允许重试 1 次）
+    this._noAttackerAttempts = {};   // { [level]: count } 记录「无人出战」重试次数，超过上限即结束，避免无限空转
     this._restoreRecoverState();     // ✅ 页面刷新/重连后按 roomId 恢复已用次数，避免 UI 显示归零
 
     // 解析预设队伍成员 roleId 列表（用于队长变更检测）
@@ -342,7 +343,8 @@ export class NightmareAutoBattleService {
               
         this._onLog(`️ 无可用出战成员诊断：总成员${totalMembers}人，阵亡${deadMembers}人，存活${aliveMembers}人，已出战${foughtCount}人`, 'warning');
               
-        // 第 1-7 关全员出战但未通关：允许重试 1 次
+        // 第 1-7 关无可用出战成员：允许重试，但每次重试都必须让出主线程并重新拉取房间状态，
+        // 否则会形成「无任何 await 的同步忙循环」，把界面彻底卡死（此前计数到 2 后 delete 再 continue 就是这种死循环）
         if (this._currentLevel > 0 && this._currentLevel < 8) {
           // ✅ 检查是否真的有成员出战过
           if (foughtCount === 0 && aliveMembers > 0) {
@@ -356,33 +358,45 @@ export class NightmareAutoBattleService {
             } else {
               this._onLog(`第${this._currentLevel}关预设顺序${priority.length}人，但都未匹配到成员`, 'error');
             }
-              
+
+            // 重试上限：连续 3 次仍无人出战说明预设/成员匹配有问题，结束挑战而不是一直空转到 2 小时超时
+            this._noAttackerAttempts[this._currentLevel] = (this._noAttackerAttempts[this._currentLevel] || 0) + 1;
+            if (this._noAttackerAttempts[this._currentLevel] > 3) {
+              this._onLog(`❌ 第${this._currentLevel}关连续多次无成员出战，结束挑战并解散房间（请检查预设出战顺序与成员是否匹配）`, 'error');
+              await this._dismissRoom(this._activeBattles);
+              this._status = 'failed';
+              this._onStatusChange({ status: 'failed', presetName: this._presetData?.name, reason: 'no_attacker' });
+              this._onError({ message: `第${this._currentLevel}关无成员出战，请检查预设配置`, reason: 'no_attacker' });
+              return;
+            }
+
             // 等待 10 秒后重试，不要立即解散
-            this._onLog(`等待 10 秒后重新检查...`, 'warning');
+            this._onLog(`等待 10 秒后重新检查（第${this._noAttackerAttempts[this._currentLevel]}次）...`, 'warning');
             await sleep(10000);
+            if (this._stopped) return;
             await this._fetchRoomInfo();
             continue;
           }
                 
-          // ✅ 有成员出战但失败了，尝试重试（允许每关连续失败 2 次后仍继续下一关）
+          // ✅ 有成员出战但失败了：每关最多重试 2 次，重试前重新拉取房间状态（关卡由服务器推进，本地无法跳关）
           const failedAttempts = this._levelFailedAttempts[this._currentLevel] || 0;
           if (failedAttempts < 2) {
-            // 失败次数少于 2 次，标记并跳过本关，进入下一关
             this._levelFailedAttempts[this._currentLevel] = failedAttempts + 1;
-            this._onLog(`第${this._currentLevel}关挑战失败（失败${this._levelFailedAttempts[this._currentLevel]}次），跳过继续下一关...`, 'warning');
-            
-            // 跳过本关，不返回失败状态
-            continue;
-          } else {
-            // ✅ 连续 2 次失败仍然允许继续，只是标记警告
-            this._onLog(`⚠️ 第${this._currentLevel}关已尝试 2 次，强制跳过并继续下一关`, 'error');
-            
-            // 清空该关失败计数，避免无限循环
-            delete this._levelFailedAttempts[this._currentLevel];
-            
-            // 直接继续下一关
+            this._onLog(`第${this._currentLevel}关挑战失败（第${this._levelFailedAttempts[this._currentLevel]}次），等待后重新检查房间状态...`, 'warning');
+            await sleep(10000);
+            if (this._stopped) return;
+            await this._fetchRoomInfo();
             continue;
           }
+
+          // ✅ 已达上限：结束挑战。此前是「delete 计数 + 直接 continue」，计数清零后再次命中同一分支，
+          //    形成无 await 的同步死循环，界面会完全无响应（表现为十殿挑战卡死）
+          this._onLog(`❌ 第${this._currentLevel}关已重试 2 次仍无可用出战成员，结束挑战并解散房间`, 'error');
+          await this._dismissRoom(this._activeBattles);
+          this._status = 'failed';
+          this._onStatusChange({ status: 'failed', presetName: this._presetData?.name, reason: 'no_available_member' });
+          this._onError({ message: `第${this._currentLevel}关无可出战成员，挑战结束`, reason: 'no_available_member' });
+          return;
         }
         // 第8关：区分"全员阵亡"和"全员已出战但BOSS存活"
         if (this._currentLevel === 8) {
@@ -442,8 +456,20 @@ export class NightmareAutoBattleService {
         
         if (foughtCount === 0 && aliveMembers > 0) {
           // 没有任何成员出战过，但还有活人 → 可能是配置问题
-          this._onLog(`存活${aliveMembers}人但未出战，等待 10 秒后重试...`, 'warning');
+          // 同样需要重试上限，否则会 10 秒一轮无限空转到 2 小时超时
+          const attemptKey = `lv${this._currentLevel}`;
+          this._noAttackerAttempts[attemptKey] = (this._noAttackerAttempts[attemptKey] || 0) + 1;
+          if (this._noAttackerAttempts[attemptKey] > 3) {
+            this._onLog(`❌ 关卡状态异常（currentLevel=${this._currentLevel}）且连续多次无成员出战，结束挑战并解散房间`, 'error');
+            await this._dismissRoom(this._activeBattles);
+            this._status = 'failed';
+            this._onStatusChange({ status: 'failed', presetName: this._presetData?.name, reason: 'abnormal_level' });
+            this._onError({ message: `关卡状态异常（currentLevel=${this._currentLevel}），无成员出战`, reason: 'abnormal_level' });
+            return;
+          }
+          this._onLog(`存活${aliveMembers}人但未出战，等待 10 秒后重试（第${this._noAttackerAttempts[attemptKey]}次）...`, 'warning');
           await sleep(10000);
+          if (this._stopped) return;
           await this._fetchRoomInfo();
           continue;
         }
@@ -482,7 +508,9 @@ export class NightmareAutoBattleService {
       // 出战
       const fightOk = await this._fight(attacker);
       if (fightOk === 'already_fought') {
-        // 6100070: 已出战，直接换下一个成员
+        // 6100070: 已出战，直接换下一个成员（短暂让出主线程，避免同一成员被反复选中时高频重复请求）
+        await sleep(1000);
+        if (this._stopped) return;
         continue;
       }
       if (!fightOk) {
@@ -1200,6 +1228,13 @@ export class NightmareAutoBattleService {
     this._onStatusChange({ status: 'waiting_midnight', currentLevel: this._currentLevel });
     this._onLog(`第7关完成，等待周一00:01后继续挑战第8关...`, 'info');
 
+    // 卡点等待可能长达十几小时：日志与心跳必须节流，
+    // 否则每 30 秒一条日志 + 一次请求，几千轮下来会把界面拖到无响应（表现为卡死）
+    const HEARTBEAT_INTERVAL = 5 * 60 * 1000; // 心跳间隔：5 分钟
+    let lastLoggedRemain = -1;
+    let lastHeartbeatAt = 0;
+    let heartbeatFailStreak = 0;
+
     while (!this._stopped) {
       const now = new Date();
       const day = now.getDay(); // 0=周日, 1=周一
@@ -1217,7 +1252,14 @@ export class NightmareAutoBattleService {
         ? new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 1, 5)
         : new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 1, 5);
       const msToTarget = target - now;
-      this._onLog(`⏳ 距周一00:01还剩 ${Math.max(0, Math.ceil(msToTarget / 60000))} 分钟`, 'info');
+      // 日志节流：剩余分钟每变化 ≥10 分钟才打一条，避免长时间等待刷爆日志与界面
+      const remainMinutes = Math.max(0, Math.ceil(msToTarget / 60000));
+      if (lastLoggedRemain < 0 || Math.abs(lastLoggedRemain - remainMinutes) >= 10) {
+        lastLoggedRemain = remainMinutes;
+        this._onLog(`⏳ 距周一00:01还剩 ${remainMinutes} 分钟`, 'info');
+        // 同步刷新状态带上剩余时间，让界面能显示倒计时（而不是只有「等待 00:00」看起来像卡住）
+        this._onStatusChange({ status: 'waiting_midnight', currentLevel: this._currentLevel, remainMinutes });
+      }
 
       // 23:59 主动断开重连（仅执行一次）
       if (hours === 23 && minutes >= 59 && !this._preMidnightReconnectDone) {
@@ -1230,16 +1272,29 @@ export class NightmareAutoBattleService {
         this._preMidnightReconnectDone = true;
       }
 
-      // 心跳保活（静默模式，失败不中断等待）
-      try {
-        await this._tokenStore.sendMessageWithPromise(
-          this._captainTokenId, 'nightmare_getroominfo',
-          { roomId: this._roomId }, 10000
-        );
-      } catch { /* 心跳失败不中断等待 */ }
+      // 心跳保活：每 5 分钟一次（静默模式，失败不中断等待）
+      if (Date.now() - lastHeartbeatAt >= HEARTBEAT_INTERVAL) {
+        lastHeartbeatAt = Date.now();
+        try {
+          await this._tokenStore.sendMessageWithPromise(
+            this._captainTokenId, 'nightmare_getroominfo',
+            { roomId: this._roomId }, 10000
+          );
+          heartbeatFailStreak = 0;
+        } catch {
+          // 心跳失败不中断等待，但连续失败说明可能已断连，尝试重连一次
+          heartbeatFailStreak += 1;
+          if (heartbeatFailStreak >= 3) {
+            heartbeatFailStreak = 0;
+            this._onLog('卡点等待心跳连续失败，尝试重连队长...', 'warning');
+            const ok = await this._forceReconnectCaptain();
+            if (ok) await this._fetchRoomInfo();
+          }
+        }
+      }
 
-      // 每30秒检查一次
-      for (let i = 0; i < 30 && !this._stopped; i++) {
+      // 每 5 秒检查一次（保持秒级粒度，点「停止」能及时响应）
+      for (let i = 0; i < 5 && !this._stopped; i++) {
         await sleep(1000);
       }
     }

@@ -1027,6 +1027,78 @@
                     </n-button>
                   </div>
                 </n-popover>
+                <n-popover trigger="click" placement="bottom">
+                  <template #trigger>
+                    <n-button
+                      size="small"
+                      :disabled="isRunning || selectedTokens.length === 0"
+                    >
+                      批量图鉴升星 ▾
+                    </n-button>
+                  </template>
+                  <div style="padding: 4px; min-width: 160px;">
+                    <div style="margin-bottom: 8px; font-weight: 500;">选择升星类型：</div>
+                    <n-checkbox-group v-model:value="bookBatchTypes">
+                      <n-space vertical :size="4">
+                        <n-checkbox
+                          v-for="opt in bookBatchTypeOptions"
+                          :key="opt.value"
+                          :value="opt.value"
+                        >
+                          {{ opt.label }}
+                        </n-checkbox>
+                      </n-space>
+                    </n-checkbox-group>
+                    <template v-if="bookBatchTypes.includes('hero')">
+                      <div style="margin-top: 8px; font-weight: 500;">选择阵营（仅英雄图鉴）：</div>
+                      <n-checkbox-group v-model:value="bookBatchClubs">
+                        <n-space vertical :size="4">
+                          <n-checkbox
+                            v-for="opt in bookClubOptions"
+                            :key="opt.value"
+                            :value="opt.value"
+                          >
+                            {{ opt.label }}
+                          </n-checkbox>
+                        </n-space>
+                      </n-checkbox-group>
+                    </template>
+                    <div style="margin-top: 4px; font-size: 12px; color: var(--text-tertiary);">
+                      鱼灵 / 皮肤图鉴按抓包协议使用 club=0 整批升星，不需要选择阵营
+                    </div>
+                    <div style="margin-top: 8px;">
+                      <n-checkbox v-model:checked="bookBatchClaimReward">
+                        升星后领取图鉴奖励
+                      </n-checkbox>
+                    </div>
+                    <div style="margin-top: 8px; display: flex; align-items: center; gap: 6px;">
+                      <span style="font-size: 12px; color: var(--text-secondary); white-space: nowrap;">请求间隔：</span>
+                      <n-input-number
+                        v-model:value="bookBatchDelay"
+                        :min="0"
+                        :max="10000"
+                        :step="100"
+                        size="small"
+                        style="width: 110px;"
+                        placeholder="0"
+                      />
+                      <span style="font-size: 12px; color: var(--text-tertiary);">毫秒</span>
+                    </div>
+                    <div style="margin-top: 4px; font-size: 12px; color: var(--text-tertiary);">
+                      0 = 跟随全局延迟设置；并发数使用批量设置的「最大并发数」
+                    </div>
+                    <n-button
+                      type="primary"
+                      size="small"
+                      block
+                      style="margin-top: 8px;"
+                      :disabled="bookBatchTypes.length === 0 || (bookBatchTypes.includes('hero') && bookBatchClubs.length === 0)"
+                      @click="executeBatchBookUpgrade"
+                    >
+                      执行
+                    </n-button>
+                  </div>
+                </n-popover>
                 <n-button
                   size="small"
                   @click="executeManualTaskWithRecord('batchFishUpgrade', '一键鱼灵升星', batchFishUpgrade)"
@@ -1758,32 +1830,35 @@
               >
                 <!-- 搜索用 v-show 控制显隐，保持卡片挂载，避免删除关键词时整列表重新挂载卡顿 -->
                 <n-grid-item
-                  v-for="token in sortedAllTokens"
+                  v-for="(token, tokenIndex) in sortedAllTokens"
                   v-show="searchVisibleTokenIds.has(token.id)"
                   :key="token.id"
                 >
-                  <TokenCard
-                    :token="token"
-                    :is-selected="selectedTokens.includes(token.id)"
-                    :is-tower-expanded="isTowerExpandedForAll"
-                    :is-car-expanded="isCarExpandedForAll"
-                    :is-climb-tower-expanded="isClimbTowerExpandedForAll"
-                    :is-weird-tower-expanded="isWeirdTowerExpandedForAll"
-                    :show-status-tags="showStatusTags"
-                    :show-module-grid="showModuleGrid"
-                    :show-daily-progress="showDailyProgress"
-                    :show-monthly-progress="showMonthlyProgress"
-                    :is-drop-target="targetTokenId === token.id"
-                    @select="handleTokenSelect"
-                    @settings="openSettings"
-                    @toggleConnection="handleToggleConnection"
-                    @drag-start="handleTokenDragStart"
-                    @drag-end="handleTokenDragEnd"
-                    @drop="handleTokenDrop"
-                    @drag-query="handleTokenDragQuery"
-                    @drag-update-target="handleTokenDragUpdateTarget"
-                    @drag-get-target="handleTokenDragGetTarget"
-                  />
+                  <!-- 可视区懒挂载：账号卡片体量大，只挂载进入/接近视口的，降低首屏与滚动开销 -->
+                  <LazyMount :eager="tokenIndex < 8" placeholder-height="360px">
+                    <TokenCard
+                      :token="token"
+                      :is-selected="selectedTokens.includes(token.id)"
+                      :is-tower-expanded="isTowerExpandedForAll"
+                      :is-car-expanded="isCarExpandedForAll"
+                      :is-climb-tower-expanded="isClimbTowerExpandedForAll"
+                      :is-weird-tower-expanded="isWeirdTowerExpandedForAll"
+                      :show-status-tags="showStatusTags"
+                      :show-module-grid="showModuleGrid"
+                      :show-daily-progress="showDailyProgress"
+                      :show-monthly-progress="showMonthlyProgress"
+                      :is-drop-target="targetTokenId === token.id"
+                      @select="handleTokenSelect"
+                      @settings="openSettings"
+                      @toggleConnection="handleToggleConnection"
+                      @drag-start="handleTokenDragStart"
+                      @drag-end="handleTokenDragEnd"
+                      @drop="handleTokenDrop"
+                      @drag-query="handleTokenDragQuery"
+                      @drag-update-target="handleTokenDragUpdateTarget"
+                      @drag-get-target="handleTokenDragGetTarget"
+                    />
+                  </LazyMount>
                 </n-grid-item>
               </n-grid>
               </div>
@@ -3123,6 +3198,9 @@
           </div>
           <div class="setting-item" v-if="helperType === 'fragmentPack'" style="flex-direction: column; align-items: flex-start;">
             <label class="setting-label" style="margin-bottom: 8px;">选择要开启的碎片礼包（可多选）</label>
+            <div style="margin-bottom: 8px;">
+              <n-checkbox :checked="isFragmentPackAllSelected" :indeterminate="isFragmentPackIndeterminate" @update:checked="toggleFragmentPackAll">全选</n-checkbox>
+            </div>
             <n-checkbox-group v-model:value="helperSettings.fragmentPackItems">
               <n-space item-style="display: flex;" vertical>
                 <n-checkbox :value="3007">随机红将碎片</n-checkbox>
@@ -3194,11 +3272,11 @@
             </n-space>
           </div>
           <div class="setting-item" v-if="helperType === 'cheer'" style="flex-direction: column; align-items: flex-start;">
-            <label class="setting-label" style="margin-bottom: 8px;">助威数量（0 = 使用全部道具，上限3000）</label>
+            <label class="setting-label" style="margin-bottom: 8px;">助威数量（最低 1；填 0 = 使用全部道具，单次上限 3000）</label>
             <n-input-number
               v-model:value="helperSettings.cheerQty"
               :min="0"
-              :max="99999"
+              :max="3000"
               :step="100"
               size="small"
               placeholder="0=全部使用"
@@ -4896,6 +4974,65 @@
                 <n-checkbox value="fish">鱼灵升星</n-checkbox>
                 <n-checkbox value="skin">皮肤激活</n-checkbox>
               </n-checkbox-group>
+            </div>
+          </div>
+
+          <!-- 批量图鉴升星：阵营选择 -->
+          <div v-if="taskForm.selectedTasks.includes('batchBookBatchUpgrade')" class="task-config-card">
+            <div class="config-card-header">
+              <span class="config-card-title">📖 批量图鉴升星 - 选择类型与阵营</span>
+            </div>
+            <div class="config-card-content">
+              <n-alert type="info" size="small" style="margin-bottom: 12px;">
+                英雄图鉴按阵营（魏/蜀/吴/群雄）整批升星，勾选几个就执行几个；鱼灵 / 皮肤图鉴按 club=0 整批升星
+              </n-alert>
+              <div style="margin-bottom: 8px;">升星类型：</div>
+              <n-checkbox-group v-model:value="taskForm.bookBatchTypes">
+                <n-space :size="12">
+                  <n-checkbox
+                    v-for="opt in bookBatchTypeOptions"
+                    :key="opt.value"
+                    :value="opt.value"
+                  >
+                    {{ opt.label }}
+                  </n-checkbox>
+                </n-space>
+              </n-checkbox-group>
+              <template v-if="taskForm.bookBatchTypes.includes('hero')">
+                <div style="margin-top: 10px;">阵营（仅英雄图鉴）：</div>
+                <n-checkbox-group v-model:value="taskForm.bookBatchClubs">
+                  <n-space :size="12">
+                    <n-checkbox
+                      v-for="opt in bookClubOptions"
+                      :key="opt.value"
+                      :value="opt.value"
+                    >
+                      {{ opt.label }}
+                    </n-checkbox>
+                  </n-space>
+                </n-checkbox-group>
+              </template>
+              <div style="margin-top: 8px;">
+                <n-checkbox v-model:checked="taskForm.bookBatchClaimReward">
+                  升星后领取图鉴奖励
+                </n-checkbox>
+              </div>
+              <div style="margin-top: 8px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                <span style="white-space: nowrap; font-size: 13px;">每次请求间隔：</span>
+                <n-input-number
+                  v-model:value="taskForm.bookBatchDelay"
+                  :min="0"
+                  :max="10000"
+                  :step="100"
+                  size="small"
+                  style="width: 120px;"
+                  placeholder="0"
+                />
+                <span style="font-size: 12px; color: var(--text-tertiary);">毫秒（0 = 跟随全局延迟分组设置）</span>
+              </div>
+              <div style="font-size: 12px; color: var(--text-tertiary); margin-top: 6px;">
+                并发数使用上方「⚡ 并发控制」里设置的并发数（0 = 跟随全局「最大并发数」）
+              </div>
             </div>
           </div>
 
@@ -7184,6 +7321,8 @@ import {
   bossTimesOptions,
   dailyBossTimesOptions,
   availableTasks,
+  bookClubOptions,
+  bookBatchTypeOptions,
   CarresearchItem,
   FISH_TARGET,
   ARENA_TARGET,
@@ -9311,6 +9450,14 @@ const helperSettings = reactive({
   cheerItemId: null,  // 消耗助威道具ID（必填，自动同步消耗活动卡片设置）
 });
 
+// 碎片礼包全选/取消全选
+const FRAGMENT_PACK_OPTIONS = [3007, 3005, 3006, 3008, 3009, 3011, 3012, 35011, 3001, 3002, 3010, 37005];
+const isFragmentPackAllSelected = computed(() => FRAGMENT_PACK_OPTIONS.length > 0 && FRAGMENT_PACK_OPTIONS.every(id => helperSettings.fragmentPackItems.includes(id)));
+const isFragmentPackIndeterminate = computed(() => helperSettings.fragmentPackItems.length > 0 && !isFragmentPackAllSelected.value);
+const toggleFragmentPackAll = (checked) => {
+  helperSettings.fragmentPackItems = checked ? [...FRAGMENT_PACK_OPTIONS] : [];
+};
+
 // 「使用消耗活动道具」：已设置道具ID则直接执行，未设置则弹窗要求先输入ID再执行
 const requestUseActivityItem = () => {
   const saved = Number(localStorage.getItem('consume_activity_item_id')) || 0;
@@ -9373,6 +9520,7 @@ const heroOptions = [
   { label: "赵云", value: 118 },
   { label: "张角", value: 120 },
   { label: "鲁肃", value: 121 },
+  { label: "张辽", value: 122 },
 ];
 
 const openHeroFourSaintsModal = () => {
@@ -10535,6 +10683,10 @@ const taskForm = reactive({
   saltRoadLegionId: null, // 天宫助威预选军团ID
   saltRoadLegionName: '', // 天宫助威预选军团名（显示用）
   bookUpgradeTypes: ['hero', 'fish', 'skin'], // 图鉴升星类型: hero=英雄, fish=鱼灵, skin=皮肤
+  bookBatchTypes: bookBatchTypeOptions.map(o => o.value), // 批量图鉴升星类型: hero=英雄, fish=鱼灵, skin=皮肤
+  bookBatchClubs: bookClubOptions.map(o => o.value), // 批量图鉴升星阵营: 1魏/2蜀/3吴/4群雄（仅英雄图鉴）
+  bookBatchClaimReward: true, // 批量图鉴升星后是否领取图鉴奖励
+  bookBatchDelay: 0, // 批量图鉴升星每次请求间隔（毫秒，0=跟随全局延迟分组设置）
   campClaimTypes: [...DEFAULT_CAMP_CLAIM_TYPES], // 营地奖励领取类型: task=任务奖励, prestige=声望, bonfire=篝火抽奖（默认前两项）
   xuanwuClaimTypes: [...DEFAULT_XUANWU_CLAIM_TYPES], // 玄武活动领取项: free/sign/lottery/daily/phase/pass（默认勾选），lotteryMulti=多次赐福抽奖（默认不勾选）
   xuanwuShopItems: {}, // 玄武商店购买配置（key=goodsId，条目由任务配置卡片按需创建，见 taskXuanwuShopItem）
@@ -10614,7 +10766,7 @@ const taskGroupDefinitions = [
   { name: 'welfare', label: '福利', tasks: ['charge_claimaddup_rewards', 'collection_claimfreereward', 'gacha_drawreward', 'claim_recruit_welfare', 'pkroom_appoint', 'saltcup26_openstarpack_use'] },
   { name: 'dungeon', label: '副本', tasks: ['climbTower', 'batchmengjing', 'skinChallenge', 'skinTreasure', 'newSkinChallenge', 'newSkinTreasure', 'batchClaimPeachTasks', 'batchBuyDreamItems', 'batchGenieChallenge', 'batchDeepSeaChallenge'] },
   { name: 'weirdTower', label: '怪异塔', tasks: ['climbWeirdTower', 'batchUseItems', 'batchMergeItems', 'batchClaimFreeEnergy', 'claim_weird_tower_all', 'claim_weird_tower_pass'] },
-  { name: 'illustration', label: '图鉴', tasks: ['openHeroFourSaintsModal', 'batchHeroUpgrade', 'batchBookUpgrade', 'batchFishUpgrade', 'batchClaimStarRewards', 'batchCollectionActivate'] },
+  { name: 'illustration', label: '图鉴', tasks: ['openHeroFourSaintsModal', 'batchHeroUpgrade', 'batchBookUpgrade', 'batchBookBatchUpgrade', 'batchFishUpgrade', 'batchClaimStarRewards', 'batchCollectionActivate'] },
   { name: 'club', label: '俱乐部', tasks: ['batchclubsign', 'batchLegionSignup', 'batchClubSignup', 'batchAirdropChallenge', 'batchAirdropClaim', 'batchSaltFieldDig', 'batchSaltFieldLineup', 'batchPayloadSignup', 'switchSaltFieldPeachFormation', 'batchCampChallenge'] },
   { name: 'pet', label: '宠物', tasks: ['legion_buy_spotted_egg', 'use_spotted_egg', 'claim_pet_book', 'batch_pet_merge', 'egg_merge_cycle', 'batch_pet_upgrade'] },
   { name: 'nightmare', label: '十殿', tasks: ['batchNightmareChallengePresets', 'nightmare_draw_lottery', 'nightmare_claim_book_reward', 'star_drawturntable', 'batch_star_challenge'] },
@@ -11049,6 +11201,10 @@ const cancelTaskEdit = () => {
     taskForm.saltRoadLegionId = null;
     taskForm.saltRoadLegionName = '';
     taskForm.bookUpgradeTypes = ['hero', 'fish', 'skin'];
+    taskForm.bookBatchTypes = bookBatchTypeOptions.map(o => o.value);
+    taskForm.bookBatchClubs = bookClubOptions.map(o => o.value);
+    taskForm.bookBatchClaimReward = true;
+    taskForm.bookBatchDelay = 0;
     taskForm.campClaimTypes = [...DEFAULT_CAMP_CLAIM_TYPES];
     taskForm.xuanwuClaimTypes = [...DEFAULT_XUANWU_CLAIM_TYPES];
     taskForm.xuanwuShopItems = {};
@@ -11403,6 +11559,10 @@ const editTask = (task) => {
     saltRoadLegionId: task.saltRoadLegionId || null,
     saltRoadLegionName: task.saltRoadLegionName || '',
     bookUpgradeTypes: task.bookUpgradeTypes && task.bookUpgradeTypes.length > 0 ? [...task.bookUpgradeTypes] : ['hero', 'fish', 'skin'],
+    bookBatchTypes: Array.isArray(task.bookBatchTypes) && task.bookBatchTypes.length > 0 ? [...task.bookBatchTypes] : bookBatchTypeOptions.map(o => o.value),
+    bookBatchClubs: Array.isArray(task.bookBatchClubs) && task.bookBatchClubs.length > 0 ? [...task.bookBatchClubs] : bookClubOptions.map(o => o.value),
+    bookBatchClaimReward: task.bookBatchClaimReward !== false,
+    bookBatchDelay: Number(task.bookBatchDelay) > 0 ? Number(task.bookBatchDelay) : 0,
     campClaimTypes: task.campClaimTypes && task.campClaimTypes.length > 0 ? [...task.campClaimTypes] : [...DEFAULT_CAMP_CLAIM_TYPES],
     xuanwuClaimTypes: task.xuanwuClaimTypes && task.xuanwuClaimTypes.length > 0 ? [...task.xuanwuClaimTypes] : [...DEFAULT_XUANWU_CLAIM_TYPES],
     // 玄武商店购买配置（老任务无该字段时为空对象，配置卡片按需补全条目）
@@ -11736,6 +11896,10 @@ const saveTask = () => {
     saltRoadLegionId: taskForm.saltRoadLegionId || null,
     saltRoadLegionName: taskForm.saltRoadLegionName || '',
     bookUpgradeTypes: [...(taskForm.bookUpgradeTypes || ['hero', 'fish', 'skin'])],
+    bookBatchTypes: [...(taskForm.bookBatchTypes || bookBatchTypeOptions.map(o => o.value))],
+    bookBatchClubs: [...(taskForm.bookBatchClubs || bookClubOptions.map(o => o.value))],
+    bookBatchClaimReward: taskForm.bookBatchClaimReward !== false,
+    bookBatchDelay: Number(taskForm.bookBatchDelay) || 0,
     campClaimTypes: [...(taskForm.campClaimTypes || DEFAULT_CAMP_CLAIM_TYPES)],
     xuanwuClaimTypes: [...(taskForm.xuanwuClaimTypes || DEFAULT_XUANWU_CLAIM_TYPES)],
     xuanwuShopItems: JSON.parse(JSON.stringify(taskForm.xuanwuShopItems || {})),
@@ -15130,6 +15294,16 @@ onBeforeUnmount(() => {
     healthCheckInterval = null;
   }
 
+  // ✅ 清理推图状态检查与定时控制倒计时的 1 秒定时器（否则每次进出页面都会泄漏叠加，越用越卡）
+  if (_pushCheckTimer) {
+    clearInterval(_pushCheckTimer);
+    _pushCheckTimer = null;
+  }
+  if (_pushCountdownInterval) {
+    clearInterval(_pushCountdownInterval);
+    _pushCountdownInterval = null;
+  }
+
   // ✅ 清理执行记录写入节流定时器（避免卸载后仍触发一次写入）
   if (_recordsSaveTimer) {
     clearTimeout(_recordsSaveTimer);
@@ -16556,6 +16730,25 @@ const executeScheduledTask = async (task, options = {}) => {
                 type: "info",
               });
               await taskFunction(types);
+            } else if (taskName === 'batchBookBatchUpgrade') {
+              // 批量图鉴升星，传入升星类型 + 勾选的阵营（老任务无该字段时按默认全选）+ 是否领取图鉴奖励
+              const types = Array.isArray(task.bookBatchTypes) && task.bookBatchTypes.length > 0
+                ? task.bookBatchTypes
+                : bookBatchTypeOptions.map(o => o.value);
+              const clubs = Array.isArray(task.bookBatchClubs) && task.bookBatchClubs.length > 0
+                ? task.bookBatchClubs
+                : bookClubOptions.map(o => o.value);
+              const typeLabels = types.map(t => bookBatchTypeOptions.find(o => o.value === t)?.label || t).join('+');
+              const clubLabels = clubs.map(c => bookClubOptions.find(o => o.value === c)?.label || c).join('+');
+              const delayMs = Number(task.bookBatchDelay) > 0 ? Number(task.bookBatchDelay) : 0;
+              // ✅ 任务级并发数显式传给 runStreaming（0=跟随全局），避免仅靠 batchSettings.maxActive 隐式中继导致并发不生效（表现为串行）
+              const bookConcurrency = Number(task.maxActive) > 0 ? Number(task.maxActive) : 0;
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `📖 批量图鉴升星：执行【${typeLabels}】${types.includes('hero') ? `（阵营${clubLabels}）` : ''}${task.bookBatchClaimReward === false ? '' : ' + 领取图鉴奖励'}${delayMs > 0 ? `（间隔${delayMs}ms）` : ''}`,
+                type: "info",
+              });
+              await taskFunction({ types, clubs, claimReward: task.bookBatchClaimReward !== false, delay: delayMs }, { concurrency: bookConcurrency });
             } else if (taskName === 'batchAirdropClaim') {
               // 营地奖励领取，传入勾选的领取类型（老任务无该字段时按默认「任务奖励领取+声望领取」）
               const claimLabels = Object.fromEntries(campClaimOptions.map(o => [o.value, o.label]));
@@ -18427,6 +18620,12 @@ const bookUpgradeOptions = [
   { label: '皮肤升星', value: 'skin' },
 ];
 
+// 批量图鉴升星：升星类型（英雄/鱼灵/皮肤）+ 阵营选择（1魏/2蜀/3吴/4群雄，仅英雄图鉴）+ 升星后是否领取图鉴奖励 + 每次请求间隔（0=跟随全局延迟设置）
+const bookBatchTypes = ref(bookBatchTypeOptions.map(o => o.value));
+const bookBatchClubs = ref(bookClubOptions.map(o => o.value));
+const bookBatchClaimReward = ref(true);
+const bookBatchDelay = ref(0);
+
 const executeBookUpgrade = () => {
   if (bookUpgradeTypes.value.length === 0) {
     message.warning('请至少选择一种升星类型');
@@ -18435,6 +18634,31 @@ const executeBookUpgrade = () => {
   const typeLabels = { hero: '英雄', fish: '鱼灵', skin: '皮肤' };
   const selectedLabels = bookUpgradeTypes.value.map(t => typeLabels[t]).join('+');
   executeManualTaskWithRecord('batchBookUpgrade', `图鉴升星(${selectedLabels})`, () => batchBookUpgrade(bookUpgradeTypes.value));
+};
+
+const executeBatchBookUpgrade = () => {
+  if (bookBatchTypes.value.length === 0) {
+    message.warning('请至少选择一种升星类型');
+    return;
+  }
+  // 只有英雄图鉴按阵营请求，鱼灵 / 皮肤走 club=0，无需阵营
+  if (bookBatchTypes.value.includes('hero') && bookBatchClubs.value.length === 0) {
+    message.warning('英雄图鉴请至少选择一个阵营');
+    return;
+  }
+  const typeLabels = bookBatchTypes.value
+    .map(t => bookBatchTypeOptions.find(o => o.value === t)?.label || t)
+    .join('+');
+  const clubLabels = bookBatchClubs.value
+    .map(v => bookClubOptions.find(o => o.value === v)?.label || v)
+    .join('+');
+  executeManualTaskWithRecord('batchBookBatchUpgrade', `批量图鉴升星(${typeLabels}${bookBatchTypes.value.includes('hero') ? `·${clubLabels}` : ''})`, () =>
+    batchBookBatchUpgrade({
+      types: [...bookBatchTypes.value],
+      clubs: [...bookBatchClubs.value],
+      claimReward: bookBatchClaimReward.value,
+      delay: Number(bookBatchDelay.value) || 0,
+    }));
 };
 
 // 营地奖励领取类型选择（与「一键图鉴升星」同一交互：勾选后点执行）
@@ -19714,6 +19938,23 @@ const getGroupTokenList = (groupId) => {
 
 // 注: pickArenaTargetId, FISH_TARGET, ARENA_TARGET, getTodayStartSec, isTodayAvailable, calculateMonthProgress 已从 @/utils/batch 导入
 
+// 自动滚动节流：批量执行时日志高频到来，逐条 nextTick 读 scrollHeight 会造成强制同步布局（layout thrash）。
+// 合并到每帧最多滚动一次，显著降低执行期间的卡顿。
+let _logScrollRaf = 0;
+const scrollLogToBottom = () => {
+  if (_logScrollRaf) return;
+  _logScrollRaf = requestAnimationFrame(() => {
+    _logScrollRaf = 0;
+    try {
+      if (logContainer.value && autoScrollLog.value === true) {
+        logContainer.value.scrollTop = logContainer.value.scrollHeight;
+      }
+    } catch (error) {
+      // 忽略DOM操作错误，确保日志数据仍然被记录
+    }
+  });
+};
+
 const addLog = (log) => {
   // ✅ 记录全局日志活动时间：任务执行必然持续产生日志，
   // 长时间「进度无推进 + 无任何日志」即可判定定时任务异步链已断裂（用于互斥状态卡死自愈）
@@ -19727,21 +19968,9 @@ const addLog = (log) => {
     logs.value = logs.value.slice(-maxLogEntries);
   }
 
-  // 只有在启用自动滚动时才执行滚动
+  // 只有在启用自动滚动时才执行滚动（rAF 节流，每帧最多一次）
   if (autoScrollLog.value && logContainer.value) {
-    try {
-      // 使用nextTick确保DOM已更新
-      nextTick(() => {
-        // 检查自动滚动是否仍然启用
-        if (logContainer.value && autoScrollLog.value === true) {
-          // 滚动到底部
-          logContainer.value.scrollTop = logContainer.value.scrollHeight;
-        }
-      });
-    } catch (error) {
-      // 忽略DOM操作错误，确保日志数据仍然被记录
-      console.warn("Failed to scroll log container:", error);
-    }
+    scrollLogToBottom();
   }
 };
 
@@ -20411,15 +20640,21 @@ const runStreaming = async (tokenIds, processFn, maxConcurrent) => {
     // ✅ 兜底补登记：任务模块（罐子/竞技场/爬塔/盐场…）普遍在回调内部 catch 掉异常，
     //    只置 tokenStatus=failed 而不向外抛，导致上面的 runPass catch 拿不到「请求超时」
     //    错误、账号直接判失败跳过。这里用 tokenStore 记录的「最近一次命令级请求超时」
-    //    把这类账号也登记进补跑队列（任何命令成功都会清除记录，业务错误不会误登记）。
+    //    把这类账号也登记进补跑队列。
+    //    放宽两点：①不再要求状态必须是 failed——只要本轮没跑完（非 completed）就值得补跑，
+    //    覆盖「超时后直接 return/break，状态还停在 running/waiting」的模块；
+    //    ②除 tokenStore 的超时记录外，也认账号失败原因里的「请求超时」。
     if (isTopLevel) {
       for (const tokenId of tokenIds) {
         if (connectionRetryRegistry.has(tokenId)) continue; // 已登记过（含直接抛出的连接错误）
-        if (tokenStatus.value[tokenId] !== "failed") continue; // 只有失败的账号才需要补跑
+        if (tokenStatus.value[tokenId] === "completed") continue; // 本轮已跑完，不需要补跑
         const rec = tokenStore.getLastTimeoutError?.(tokenId);
-        if (rec && rec.at > Date.now() - 30 * 60 * 1000) {
-          registerConnectionRetry(tokenId, `请求超时: ${rec.cmd}`);
-        }
+        const reasonText = String(tokenFailReasons.value?.[tokenId] || "");
+        const timedOut = (rec && rec.at > Date.now() - 30 * 60 * 1000) || reasonText.includes("请求超时");
+        if (!timedOut) continue;
+        registerConnectionRetry(tokenId, `请求超时: ${rec?.cmd || "命令超时"}`);
+        // 消费掉该记录，避免同一条超时在多个功能模块里被反复登记
+        tokenStore.clearLastTimeoutError?.(tokenId);
       }
     }
     if (isTopLevel) await retryConnectionFailedAccounts(processFn, effectiveMaxConcurrent);
@@ -20883,6 +21118,7 @@ const {
   batchRecruit,
   batchHeroUpgrade,
   batchBookUpgrade,
+  batchBookBatchUpgrade,
   batchFishUpgrade,
   batchClaimStarRewards,
   batchClaimPeachTasks,

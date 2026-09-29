@@ -803,6 +803,17 @@ export function attachFailureReason(tokenId, proxyUrl) {
 // ────────────────────────── 400340 链路切换（直连 ⇄ 代理共用）──────────────────────────
 
 /**
+ * 该账号当前是否已分配到代理（即连接是否经代理隧道建立）
+ * 注意：代理是在「建连时」分配的，开启代理池之前建立的连接仍是直连，需要重连才会生效。
+ * @param {string} tokenId
+ * @returns {boolean}
+ */
+export function isProxied(tokenId) {
+  if (!tokenId) return false;
+  return proxyEnabled.value === true && assignedMap.has(tokenId);
+}
+
+/**
  * 检测到 400340（服务器限流/内部错误）时调用，为该账号切换链路（下次建连生效，
  * 任务重试都会先关旧连接再重连，届时自动套用新链路）：
  * - 直连中的账号 → 标记为「走代理」（直连优先模式下生效，会话内保持）

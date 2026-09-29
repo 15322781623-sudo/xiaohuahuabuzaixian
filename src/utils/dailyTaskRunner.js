@@ -1,5 +1,6 @@
 import { useTokenStore } from "@/stores/tokenStore";
 import { SINGLE_ACCOUNT_COMMAND_DELAY_CAP, MODULE_DELAY_GROUP_MAP, DELAY_GROUPS } from "@/utils/batch/delayManager";
+import { merchantConfig } from "@/utils/dreamConstants";
 
 // ==================== 常量定义 ====================
 
@@ -1212,13 +1213,109 @@ export class DailyTaskRunner {
 
   /**
    * 梦境任务
+   * 与「一键购买梦境商品」保持同一套逻辑：按批量设置的购买清单（dreamPurchaseList，
+   * 形如 "商人ID-商品序号"）拉取梦境商店并用 dungeon_buymerchant 逐个购买。
+   * 未配置购买清单时才退回原来的「咸王梦境」选英雄指令，避免无清单时空跑。
    */
   buildDreamWorldTask() {
     if (!isDreamWorldDay()) return [];
 
-    return [() => this.sendCommandSafe('dungeon_selecthero', 
-      { battleTeam: { 0: 107 } }, 
-      { description: '咸王梦境', context: 'dreamWorld' })];
+    const purchaseList = Array.isArray(this.batchSettings?.dreamPurchaseList)
+      ? this.batchSettings.dreamPurchaseList
+      : [];
+
+    if (purchaseList.length === 0) {
+      return [() => this.sendCommandSafe('dungeon_selecthero', 
+        { battleTeam: { 0: 107 } }, 
+        { description: '咸王梦境', context: 'dreamWorld' })];
+    }
+
+    return [async () => {
+      // 1. 进入梦境（与原来一致，失败不阻断后续购买）
+      try {
+        await this.sendCommandSafe('dungeon_selecthero',
+          { battleTeam: { 0: 107 } },
+          { description: '咸王梦境', context: 'dreamWorld' });
+      } catch {
+        /* 进入梦境失败不影响商品购买 */
+      }
+
+      // 2. 拉取角色数据，取梦境商店与关卡数
+      let roleInfo = null;
+      try {
+        roleInfo = await this.sendCommand('role_getroleinfo', {}, {
+          description: '获取梦境商店数据',
+          timeout: this.getTimeout('role_getroleinfo'),
+        });
+      } catch (error) {
+        this.info(`梦境商品购买跳过：获取角色数据失败（${error.message || '未知错误'}）`);
+        return;
+      }
+
+      const merchantData = roleInfo?.role?.dungeon?.merchant;
+      const levelId = roleInfo?.role?.levelId || 0;
+
+      if (!merchantData) {
+        this.info('梦境商品购买跳过：未获取到梦境商店数据');
+        return;
+      }
+      if (levelId < 4000) {
+        this.info('梦境商品购买跳过：关卡数小于4000，无法购买');
+        return;
+      }
+
+      // 3. 组装购买操作（商人ID升序、位置降序，与一键购买梦境商品一致）
+      const operations = [];
+      for (const itemKey of purchaseList) {
+        const [targetMerchantId, targetItemIndex] = String(itemKey).split('-').map(Number);
+        const merchantItems = merchantData[targetMerchantId];
+        if (!merchantItems) continue;
+        for (let pos = 0; pos < merchantItems.length; pos++) {
+          if (merchantItems[pos] === targetItemIndex) {
+            operations.push({ merchantId: targetMerchantId, index: targetItemIndex, pos });
+          }
+        }
+      }
+
+      if (operations.length === 0) {
+        this.info('梦境商品购买跳过：当前商店没有清单中的商品');
+        return;
+      }
+
+      operations.sort((a, b) => {
+        if (a.merchantId !== b.merchantId) return a.merchantId - b.merchantId;
+        return b.pos - a.pos;
+      });
+
+      // 4. 逐个购买
+      const buyDelay = this._accelerateDelay(this.batchSettings?.moduleDelays?.treasure || 500, 100);
+      let successCount = 0;
+      let failCount = 0;
+
+      for (const op of operations) {
+        try {
+          const response = await this.sendCommandSafe('dungeon_buymerchant', {
+            id: op.merchantId,
+            index: op.index,
+            pos: op.pos,
+          }, { description: `梦境购买 ${op.merchantId}-${op.index}`, context: 'dreamWorld' });
+
+          if (response && response.reward) {
+            successCount++;
+            const merchantName = merchantConfig[op.merchantId]?.name || `商人${op.merchantId}`;
+            const itemName = merchantConfig[op.merchantId]?.items?.[op.index] || `商品${op.index}`;
+            this.info(`梦境购买成功: ${merchantName} - ${itemName}`);
+          } else {
+            failCount++;
+          }
+        } catch {
+          failCount++;
+        }
+        await delay(buyDelay);
+      }
+
+      this.info(`咸王梦境购买完成：成功${successCount}，失败${failCount}`);
+    }];
   }
 
   /**

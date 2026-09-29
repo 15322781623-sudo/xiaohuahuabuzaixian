@@ -281,7 +281,12 @@
       </div>
     </n-drawer>
     <div class="main">
-      <router-view></router-view>
+      <!-- keep-alive 缓存大体量页面，避免每次切换整页重挂载（含 BatchDailyTasks 的账号卡片、GameLogin 的游戏 iframe） -->
+      <router-view v-slot="{ Component }">
+        <keep-alive :include="['BatchDailyTasks', 'GameLogin']">
+          <component :is="Component" />
+        </keep-alive>
+      </router-view>
     </div>
 
     <!-- 云端配置同步弹窗 -->

@@ -919,6 +919,17 @@ export function createTasksArena(deps) {
               return;
             }
 
+            // ✅ 4100010：竞技场报名已结束（本周已结束），重试无意义，按完成处理
+            if (errorMsg.includes("4100010")) {
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `${token.name} 当前竞技场报名已结束，请下周再来`,
+                type: "warning",
+              });
+              tokenStatus.value[tokenId] = "completed";
+              return;
+            }
+
             // arena_startarea超时，记录到重试列表，由统一重试逻辑处理
             if (errorMsg.includes("arena_startarea") && errorMsg.includes("请求超时")) {
               addLog({

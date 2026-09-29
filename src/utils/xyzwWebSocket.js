@@ -60,6 +60,7 @@ const errorCodeMap = {
   12800040: "已参与竞猜，无需重复参与",
   3200010: "档位未达标无法领取",
   3200020: "已领取消耗道具",
+  4100010: "当前竞技场报名已结束，请下周再来",
   [-10006]: "当前未满足无法领取",
   1100010: "道具已领取",
 };
@@ -247,7 +248,7 @@ export function registerDefaultCommands(reg) {
     .register("item_consume", { itemId: 1008, quantity: 10 }) // 火把等消耗道具
     .register("activity_exchange") // 消耗活动兑换商店购买
     .register("activity_claimmilestone") // 消耗活动领取里程碑进度奖励
-    .register("autumn_useitem") // 挥鼓助威消耗
+    .register("autumn_useitem") // 消耗助威道具消耗
     .register("collection_exchange") // 图鉴积分珍宝阁商店购买
 
     // 折扣
@@ -436,6 +437,7 @@ export function registerDefaultCommands(reg) {
     .register("book_upgradeartifact")
     .register("artifact_upgradestar")
     .register("book_claimpointreward")
+    .register("book_batchupgrade") // 图鉴按阵营批量升星（club: 1魏/2蜀/3吴/4群雄）
 
     // 排名相关
     .register("rank_getroleinfo")
@@ -1628,6 +1630,7 @@ export class XyzwWebSocketClient {
       book_upgradeartifactresp: "book_upgradeartifact",
       artifact_upgradestarresp: "artifact_upgradestar",
       book_claimpointrewardresp: "book_claimpointreward",
+      book_batchupgraderesp: "book_batchupgrade",
       // 军团信息
       legion_getinforesp: "legion_getinfo",
       legion_getinforresp: "legion_getinfo",

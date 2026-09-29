@@ -18,6 +18,22 @@ export const boxTypeOptions = [
   { label: "钻石宝箱", value: 2005 },
 ];
 
+// 图鉴阵营选项（book_batchupgrade 的 club 参数）
+export const bookClubOptions = [
+  { label: "魏国", value: 1 },
+  { label: "蜀国", value: 2 },
+  { label: "吴国", value: 3 },
+  { label: "群雄", value: 4 },
+];
+
+// 批量图鉴升星类型（book_batchupgrade 的 isArtifact / isSkin 参数）
+// 英雄图鉴按阵营 1~4 逐个请求；鱼灵 / 皮肤抓包为 club=0（不区分阵营），byClub=false 时只发 club 0
+export const bookBatchTypeOptions = [
+  { label: "英雄图鉴", value: "hero", isArtifact: false, isSkin: false, byClub: true },
+  { label: "鱼灵图鉴", value: "fish", isArtifact: true, isSkin: false, byClub: false },
+  { label: "皮肤图鉴", value: "skin", isArtifact: false, isSkin: true, byClub: false },
+];
+
 // 鱼竿类型选项
 export const fishTypeOptions = [
   { label: "普通鱼竿", value: 1 },
@@ -106,6 +122,7 @@ export const availableTasks = [
   { label: "英雄四圣升级", value: "openHeroFourSaintsModal" },
   { label: "一键英雄升星", value: "batchHeroUpgrade" },
   { label: "一键领取英雄图鉴", value: "batchBookUpgrade" },
+  { label: "批量图鉴升星（按阵营）", value: "batchBookBatchUpgrade" },
   { label: "一键鱼灵升星", value: "batchFishUpgrade" },
   { label: "一键领取宠物图鉴", value: "batchClaimStarRewards" },
   { label: "橱窗咸将激活", value: "batchCollectionActivate" },

@@ -31,8 +31,26 @@ const SNAPSHOT_BLACKLIST = new Set([
 ]);
 const SNAPSHOT_BLACKLIST_PREFIX = ["ws_connection_"];
 
+/** 账号「任务设置 → 安全设置」的功法赠送验证密码汇总表（快照内专用，不写回 localStorage） */
+const LEGACY_PASSWORD_SNAPSHOT_KEY = "cloud-legacy-passwords";
+const DAILY_SETTINGS_PREFIX = "daily-settings:";
+
 const isBlacklistedKey = (key) =>
   SNAPSHOT_BLACKLIST.has(key) || SNAPSHOT_BLACKLIST_PREFIX.some((p) => key.startsWith(p));
+
+/** 从快照数据里汇总各账号的功法赠送验证密码：{ [tokenId]: password } */
+const collectLegacyPasswords = (data) => {
+  const pwMap = {};
+  Object.keys(data || {}).forEach((key) => {
+    if (!key.startsWith(DAILY_SETTINGS_PREFIX)) return;
+    try {
+      const settings = JSON.parse(data[key] || "{}");
+      const tokenId = key.slice(DAILY_SETTINGS_PREFIX.length);
+      if (settings?.legacyGiftPassword) pwMap[tokenId] = settings.legacyGiftPassword;
+    } catch { /* 单个账号设置解析失败不影响其它账号 */ }
+  });
+  return pwMap;
+};
 
 /** 轻量哈希（djb2，用于自动同步变更检测） */
 const quickHash = (str) => {
@@ -478,6 +496,11 @@ export const collectSnapshot = async () => {
     if (!key || isBlacklistedKey(key)) continue;
     data[key] = localStorage.getItem(key);
   }
+  // ✅ 账号「任务设置 → 安全设置」的功法赠送验证密码单独汇总一份：
+  //    它本身随 daily-settings:<tokenId> 一起上传，额外成表可在恢复时按账号回写，
+  //    避免个别账号设置被覆盖/缺失后密码丢失（功法赠送任务会因此要求手动输密码）
+  const pwMap = collectLegacyPasswords(data);
+  if (Object.keys(pwMap).length) data[LEGACY_PASSWORD_SNAPSHOT_KEY] = JSON.stringify(pwMap);
   // BIN 二进制数据存于 IndexedDB，需一并纳入快照（否则恢复后 BIN 账号无法连接/刷新）
   const bins = await collectBinData();
   if (Object.keys(bins).length) data[BIN_SNAPSHOT_KEY] = JSON.stringify(bins);
@@ -537,8 +560,24 @@ export const applySnapshot = async (data, adoptDeviceName) => {
       }
       return;
     }
+    // 密码汇总表只用于回写各账号设置，本身不落到 localStorage
+    if (key === LEGACY_PASSWORD_SNAPSHOT_KEY) return;
     localStorage.setItem(key, value);
   });
+  // ✅ 回写功法赠送验证密码：按账号合并进 daily-settings:<tokenId>，仅在本地为空时补齐
+  try {
+    const pwMap = JSON.parse(typeof data?.[LEGACY_PASSWORD_SNAPSHOT_KEY] === "string" ? data[LEGACY_PASSWORD_SNAPSHOT_KEY] : "{}");
+    Object.entries(pwMap || {}).forEach(([tokenId, pwd]) => {
+      if (!pwd) return;
+      const key = `${DAILY_SETTINGS_PREFIX}${tokenId}`;
+      let settings = {};
+      try { settings = JSON.parse(localStorage.getItem(key) || "{}"); } catch { settings = {}; }
+      if (!settings.legacyGiftPassword) {
+        settings.legacyGiftPassword = pwd;
+        localStorage.setItem(key, JSON.stringify(settings));
+      }
+    });
+  } catch { /* 密码回写失败不影响其它配置恢复 */ }
   const { succeeded, failed } = await restoreBinData(binMap || {});
   // 恢复后自动补齐 localStorage BIN 备份（兜底保护：即使 IndexedDB 异常，备份仍在）
   if (succeeded.length) {
@@ -601,8 +640,13 @@ export const pushConfig = async (deviceName = getDeviceName()) => {
   try {
     tokenCount = (JSON.parse(data["gameTokens"] || "[]")).length;
   } catch { /* ignore */ }
+  let legacyPasswordCount = 0;
+  try {
+    const pwRaw = data[LEGACY_PASSWORD_SNAPSHOT_KEY];
+    if (pwRaw) legacyPasswordCount = Object.keys(JSON.parse(pwRaw)).length;
+  } catch { /* ignore */ }
 
-  console.info(`[云同步] 待上传原始数据：${(rawBytes / 1024 / 1024).toFixed(2)} MB（Token: ${tokenCount}, BIN: ${binCount}）`);
+  console.info(`[云同步] 待上传原始数据：${(rawBytes / 1024 / 1024).toFixed(2)} MB（Token: ${tokenCount}, BIN: ${binCount}, 功法密码: ${legacyPasswordCount}）`);
 
   let options;
   let compressedBytes = rawBytes;
@@ -677,13 +721,13 @@ export const pushConfig = async (deviceName = getDeviceName()) => {
       throw new Error((respData && respData.error) || `请求失败（${capResult.status}）`);
     }
     lastPushedHash = quickHash(jsonStr);
-    return { result: respData, details: { binCount, tokenCount, rawBytes, compressedBytes, compressed } };
+    return { result: respData, details: { binCount, tokenCount, legacyPasswordCount, rawBytes, compressedBytes, compressed } };
   }
 
   console.info("[云同步] 正在上传至云端...");
   const result = await cloudRequest(`/api/cloud/config?device=${encodeURIComponent(deviceName)}`, options);
   lastPushedHash = quickHash(jsonStr);
-  return { result, details: { binCount, tokenCount, rawBytes, compressedBytes, compressed, encrypted } };
+  return { result, details: { binCount, tokenCount, legacyPasswordCount, rawBytes, compressedBytes, compressed, encrypted } };
 };
 
 /** 字符串 → gzip 字节（CompressionStream） */

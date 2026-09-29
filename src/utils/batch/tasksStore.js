@@ -2083,9 +2083,16 @@ const apexShopConfig = ref([
     });
 
     // ✅ 可重试错误码：400340、200750、11800010
+    // 另外「请求超时」同样视为可重试：超时只是本次命令没等到响应，账号本身没问题，
+    // 之前会被当成不可恢复错误直接标记 failed，导致该账号本轮直接中断、不再重跑
     const RETRYABLE_CODES = ["400340", "200750", "11800010"];
-    const isRetryable = (msg) => RETRYABLE_CODES.some(code => msg.includes(code));
-    const getErrorCode = (msg) => RETRYABLE_CODES.find(code => msg.includes(code)) || '';
+    const isTimeoutError = (msg) => String(msg || "").includes("请求超时");
+    const isRetryable = (msg) =>
+      isTimeoutError(msg) || RETRYABLE_CODES.some(code => String(msg || "").includes(code));
+    const getErrorCode = (msg) =>
+      isTimeoutError(msg)
+        ? "请求超时"
+        : (RETRYABLE_CODES.find(code => String(msg || "").includes(code)) || '');
     const retryableTokens = [];
     // ✅ 统一走「⚙️ 高级配置」面板里的重试设置（不再硬编码）
     const maxRetries = batchSettings.defaultRetryCount ?? 2;
@@ -2329,11 +2336,15 @@ const apexShopConfig = ref([
               // 重试时也要走「领取次数 → 抽奖」完整流程，否则仍会因没领次数而空转
               try {
                 await claimWithRetry(tokenId, tokenName, "nightmare_claimweekreward", "重试-领取周奖励次数");
-              } catch (_) { /* 已领取也无妨，继续 */ }
+              } catch (e2) {
+                addLog({ time: new Date().toLocaleTimeString(), message: `${tokenName} 重试-领取周奖励失败: ${e2.message}（继续尝试抽奖）`, type: "warning" });
+              }
               await new Promise((r) => setTimeout(r, _getModuleDelay('nightmare')));
               try {
                 await claimWithRetry(tokenId, tokenName, "nightmare_claimturnrewardtimes", "重试-领取寻宝次数");
-              } catch (_) { /* 已领取也无妨，继续 */ }
+              } catch (e2) {
+                addLog({ time: new Date().toLocaleTimeString(), message: `${tokenName} 重试-领取寻宝次数失败: ${e2.message}（继续尝试抽奖）`, type: "warning" });
+              }
               await new Promise((r) => setTimeout(r, _getModuleDelay('nightmare')));
 
               const { totalDraws } = await doDrawLoop(tokenId, tokenName);

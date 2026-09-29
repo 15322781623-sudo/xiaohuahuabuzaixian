@@ -557,6 +557,7 @@ import { getBinBackupWithFallback } from "@/utils/binBackup";
 import { g_utils } from "@/utils/bonProtocol";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { useGameWindowManager } from "@/composables/useGameWindowManager";
+import { useSharedTick } from "@/composables/useSharedTick";
 import { ensureEnhanceCodesCached } from "@/utils/gameEnhanceConfig";
 import { isTauri, invoke } from "@tauri-apps/api/core";
 import { WX_MINI_1_UA } from "@/utils/wxUserAgent";
@@ -1359,10 +1360,12 @@ const checkWeeklyReset = (savedAt, now) => {
 };
 
 // 监听状态变化，自动保存（使用防抖避免频繁保存）
+// 注：盐罐/挂机的 remainingTime、elapsedTime 是每秒倒计时的显示插值，且每次数据同步都会由服务器时间重算，
+//     故保存触发签名中剔除这两个 ticking 字段，避免挂机期间每张卡每秒触发一次 localStorage 写入。
 let saveTimer = null;
 watch([
-  saltJar,
-  hangUp,
+  () => `${saltJar.value.isRunning}|${saltJar.value.stopTime}`,
+  () => `${hangUp.value.isActive}|${hangUp.value.lastTime}|${hangUp.value.hangUpTime}|${hangUp.value.endTime ? +new Date(hangUp.value.endTime) : 0}`,
   dailyTask,
   monthlyTask,
   legacyStatus,
@@ -2007,7 +2010,9 @@ watch(() => props.token.id, (newTokenId, oldTokenId) => {
 }, { immediate: false });
 
 // 监听游戏数据变化
-watch(() => tokenGameData.value, syncGameData, { deep: true, immediate: true });
+// 注：tokenStore.updateTokenGameData 每次都会展开为新顶层对象，浅监听引用变化即可触发，
+// deep:true 会让 Vue 对每张卡片的整棵游戏数据树建立依赖、每次更新都全树 diff，纯属浪费，故移除。
+watch(() => tokenGameData.value, syncGameData, { immediate: true });
 
 // 监听连接状态变化，加载星级挑战数据
 watch(() => isConnected.value, (connected) => {
@@ -2836,8 +2841,34 @@ const handleHeaderAction = (key) => {
   }
 };
 
-// 定时器更新
-let timer = null;
+// 盐罐/挂机倒计时：订阅全局共享 1 秒心跳（所有卡片合并为一个定时器，卸载自动退订，避免 N 卡 = N 次/秒唤醒）
+useSharedTick(() => {
+  // 更新盐罐剩余时间
+  if (saltJar.value.isRunning && saltJar.value.remainingTime > 0) {
+    saltJar.value.remainingTime = Math.max(0, saltJar.value.remainingTime - 1);
+    if (saltJar.value.remainingTime <= 0) {
+      saltJar.value.isRunning = false;
+    }
+  }
+  // 更新挂机剩余时间
+  if (hangUp.value.isActive && hangUp.value.remainingTime > 0) {
+    hangUp.value.remainingTime = Math.max(0, hangUp.value.remainingTime - 1);
+
+    // ✅ 关键修复:只在 elapsedTime < hangUpTime 时才累加
+    const hangUpTime = hangUp.value.hangUpTime || 0;
+    if (hangUp.value.elapsedTime < hangUpTime) {
+      hangUp.value.elapsedTime++;
+    } else {
+      // elapsedTime 已达到上限,不再累加
+      hangUp.value.elapsedTime = hangUpTime;
+    }
+
+    if (hangUp.value.remainingTime <= 0) {
+      hangUp.value.isActive = false;
+    }
+  }
+});
+
 onMounted(async () => {
   // 监听卡片宽度，按钮溢出时自动切换为下拉菜单
   if (typeof ResizeObserver !== "undefined" && cardRootRef.value) {
@@ -2852,38 +2883,11 @@ onMounted(async () => {
 
   // 恢复卡片状态
   await restoreCardStatus();
-
-  timer = setInterval(() => {
-    // 更新盐罐剩余时间
-    if (saltJar.value.isRunning && saltJar.value.remainingTime > 0) {
-      saltJar.value.remainingTime = Math.max(0, saltJar.value.remainingTime - 1);
-      if (saltJar.value.remainingTime <= 0) {
-        saltJar.value.isRunning = false;
-      }
-    }
-    // 更新挂机剩余时间
-    if (hangUp.value.isActive && hangUp.value.remainingTime > 0) {
-      hangUp.value.remainingTime = Math.max(0, hangUp.value.remainingTime - 1);
-
-      // ✅ 关键修复:只在 elapsedTime < hangUpTime 时才累加
-      const hangUpTime = hangUp.value.hangUpTime || 0;
-      if (hangUp.value.elapsedTime < hangUpTime) {
-        hangUp.value.elapsedTime++;
-      } else {
-        // elapsedTime 已达到上限,不再累加
-        hangUp.value.elapsedTime = hangUpTime;
-      }
-
-      if (hangUp.value.remainingTime <= 0) {
-        hangUp.value.isActive = false;
-      }
-    }
-  }, 1000);
 });
 
 onUnmounted(() => {
-  if (timer)
-    clearInterval(timer);
+  // 卸载时保存一次最新状态（ticking 字段已不参与自动保存，避免关闭前状态丢失）
+  saveCardStatus();
   if (autoCloseTimer)
     clearTimeout(autoCloseTimer);
   if (syncGameDataTimer)
