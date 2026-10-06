@@ -6,7 +6,14 @@
           <n-dialog-provider>
             <ApkUpdateHandler>
               <div id="app">
-                <router-view></router-view>
+                <!-- 激活检测完成且已激活才渲染正常页面；未激活/检测中只显示激活界面，避免背后露出「添加游戏Token」页 -->
+                <router-view v-if="activationChecked && !showCardKeyDialog"></router-view>
+                <div v-else class="app-activation-splash">
+                  <div class="splash-inner">
+                    <div class="splash-title">肝王之王</div>
+                    <div class="splash-sub">{{ showCardKeyDialog ? "请先输入激活码以继续使用" : "正在初始化…" }}</div>
+                  </div>
+                </div>
               </div>
             </ApkUpdateHandler>
             <CardKeyDialog
@@ -25,14 +32,16 @@ import { computed, onMounted, onUnmounted, ref } from "vue";
 import { darkTheme } from "naive-ui";
 import { useTheme } from "@/composables/useTheme";
 import { useTokenStore } from "@/stores/tokenStore";
+import router from "@/router";
 import ApkUpdateHandler from "@/components/ApkUpdateHandler.vue";
 import CardKeyDialog from "@/components/CardKeyDialog.vue";
-import { isActivated } from "@/utils/deviceFingerprint";
+import { isActivated, revalidateActivation } from "@/utils/deviceFingerprint";
 
 const { isDark, initTheme, setupSystemThemeListener, updateReactiveState }
   = useTheme();
 
 const showCardKeyDialog = ref(false);
+const activationChecked = ref(false); // 激活检测是否完成（用于决定首屏是否渲染正常页面）
 
 // Naive UI 主题
 const naiveTheme = computed(() => {
@@ -119,13 +128,32 @@ onMounted(() => {
   const checkActivation = async () => {
     try {
       console.log('[App] 开始检查激活状态...');
-      const activated = await isActivated();
+      // ⚡ 纯本地校验：有本地激活记录立即进入主界面，不等网络
+      // 同时等待首个路由完全就绪（懒加载 chunk 全部解析完），避免 router-view 短暂渲染空白
+      const [activated] = await Promise.all([
+        isActivated(),
+        router.isReady().catch(() => {}),
+      ]);
       console.log('[App] 激活检查结果:', activated);
       showCardKeyDialog.value = !activated;
       console.log('[App] showCardKeyDialog:', showCardKeyDialog.value);
+
+      // 已激活 → 后台异步核实卡密是否被重置（不阻塞首屏）；
+      // 仅当服务端明确返回「未激活 / 设备不匹配」时才清除本地记录并弹框重新激活。
+      if (activated) {
+        revalidateActivation().then((valid) => {
+          if (!valid) {
+            console.warn('[App] 卡密已被重置/设备不匹配，需要重新激活');
+            showCardKeyDialog.value = true;
+          }
+        }).catch(() => { /* 后台核实异常不影响使用 */ });
+      }
     } catch (e) {
       console.error('[App] 激活检查失败:', e);
       showCardKeyDialog.value = true;
+    } finally {
+      // 无论结果如何都标记检测完成，首屏据此决定是否渲染正常页面
+      activationChecked.value = true;
     }
   };
 
@@ -300,6 +328,29 @@ body[data-theme="dark"] .n-popover-container {
   transition:
     background 0.3s ease,
     color 0.3s ease;
+}
+
+/* 激活检测中 / 未激活时的首屏占位（激活框会覆盖其上） */
+.app-activation-splash {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--app-background);
+  color: #fff;
+}
+.app-activation-splash .splash-inner {
+  text-align: center;
+}
+.app-activation-splash .splash-title {
+  font-size: 32px;
+  font-weight: 700;
+  letter-spacing: 2px;
+  margin-bottom: 12px;
+}
+.app-activation-splash .splash-sub {
+  font-size: 14px;
+  opacity: 0.85;
 }
 
 /* 全局样式重置 */

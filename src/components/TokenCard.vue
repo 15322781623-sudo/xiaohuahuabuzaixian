@@ -518,7 +518,10 @@
         <span class="logs-title">执行日志</span>
         <n-button size="tiny" type="text" @click="clearTaskLogs">清空</n-button>
       </div>
-      <div ref="logsContentRef" class="logs-content" @scroll="handleLogScroll">
+      <div
+        ref="logsContentRef"
+        class="logs-content"
+      >
         <div v-for="(log, index) in taskLogs" :key="index" class="log-item" :class="`log-${log.type}`">
           <span class="log-time">{{ log.time }}</span>
           <span class="log-message">{{ log.message }}</span>
@@ -1492,28 +1495,6 @@ const autoCloseLogs = () => {
 const scrollLogsToBottom = () => {
   if (logsContentRef.value && autoScrollEnabled.value) {
     logsContentRef.value.scrollTop = logsContentRef.value.scrollHeight;
-  }
-};
-
-// ✅ 监听滚动事件，智能控制自动滚动
-const handleLogScroll = () => {
-  if (!logsContentRef.value)
-    return;
-
-  const element = logsContentRef.value;
-  const scrollTop = element.scrollTop;
-  const scrollHeight = element.scrollHeight;
-  const clientHeight = element.clientHeight;
-
-  // 计算距离底部的距离
-  const distanceToBottom = scrollHeight - scrollTop - clientHeight;
-
-  // 如果距离底部小于50px，认为用户已滚动到底部，启用自动滚动
-  if (distanceToBottom < 50) {
-    autoScrollEnabled.value = true;
-  } else {
-    // 否则用户正在查看历史日志，禁用自动滚动
-    autoScrollEnabled.value = false;
   }
 };
 

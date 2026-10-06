@@ -206,7 +206,6 @@ router.beforeEach((to, from, next) => {
   // 设置页面标题
   document.title = to.meta.title ? `${to.meta.title} - 肝王之王` : "肝王之王";
   if (to.name === "LegionWar" && !isNowInLegionWarTime()) {
-  // if(to.name==="LegionWar"&&isNowInLegionWarTime()){
     next("/admin/dashboard");
     return;
   }

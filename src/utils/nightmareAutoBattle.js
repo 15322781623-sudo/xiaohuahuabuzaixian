@@ -23,6 +23,39 @@ const BOSS_NAME = {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/**
+ * 读取「十殿挑战失败后自动重新挑战次数」（0=不重试，默认1，最大10）
+ * 挑战卡片 UI 与定时任务共用同一个 localStorage 配置，
+ * 保证「卡片里设置的次数」对定时任务的十殿预设同样生效。
+ */
+export const getNightmareFailRetryLimit = () => {
+  try {
+    const v = parseInt(localStorage.getItem('nightmare-fail-retry-limit'), 10);
+    return Number.isFinite(v) && v >= 0 ? Math.min(v, 10) : 1;
+  } catch {
+    return 1;
+  }
+};
+
+/**
+ * 判断错误是否为「连接/网络不稳定」类（被其它设备挤掉队长连接、断网、重连失败等），
+ * 应识别断线、等待稳定后继续，而【不应】当作真实战斗失败去「失败重试/重开房间」。
+ * 与真实战斗失败（全员阵亡 level8_all_dead、无可用成员、预设配置错误等）区分开，
+ * 避免跨设备抢占连接时被误判为重挑战，进而与另一台设备抢房间。
+ */
+export const isConnectionError = (err) => {
+  if (!err) return false;
+  const reason = err.reason;
+  if (reason) {
+    // 这些 reason 都属连接/网络/超时类，不是战斗结果，不触发重挑战
+    if (['reconnect_failed', 'room_invalid', 'room_info_failed', 'timeout'].includes(reason)) {
+      return true;
+    }
+  }
+  const msg = String(err.message || err || '').toLowerCase();
+  return /连接|重连|断开|disconnect|websocket|网络|挤|异地|被踢|kick|token失效|连接已关闭|closed|login|登录/.test(msg);
+};
+
 export class NightmareAutoBattleService {
   /**
    * @param {Object} opts
@@ -309,7 +342,7 @@ export class NightmareAutoBattleService {
         await this._waitForMidnight();
         if (this._stopped) return;
         // 等待结束后确保队长连接（长时间等待可能导致断连）
-        const reconnected = await this._ensureCaptainConnection();
+        const reconnected = await this._waitForStableConnection();
         if (!reconnected) {
           this._onLog('队长重连失败，无法继续第8关', 'error');
           this._status = 'failed';
@@ -508,9 +541,33 @@ export class NightmareAutoBattleService {
       // 出战
       const fightOk = await this._fight(attacker);
       if (fightOk === 'already_fought') {
-        // 6100070: 已出战，直接换下一个成员（短暂让出主线程，避免同一成员被反复选中时高频重复请求）
+        // 6100070 / 7100020：成员已在出战状态，说明本关/本轮在服务器侧实际已完成。
+        // 必须及时刷新房间信息并判定通关，否则会逐个成员空转、始终不遣散房间，
+        // 表现为「挑战已打完却一直在转、成员卡在出战状态」。
         await sleep(1000);
         if (this._stopped) return;
+        // 刷新服务器房间状态，据此尝试判定是否已通关
+        const roomOk = await this._fetchRoomInfo();
+        if (roomOk && this._checkCompletion()) {
+          this._isCompleted = true;
+          this._onLog('🎉 十殿阎罗挑战已通关（服务器判定），遣散房间释放成员', 'success');
+          await this._dismissRoom(this._activeBattles);
+          this._status = 'completed';
+          this._onComplete({ level: 8, presetName: this._presetData?.name });
+          this._onStatusChange({ status: 'completed', presetName: this._presetData?.name });
+          return;
+        }
+        // 兜底：当前关卡所有成员都已标记出战（服务器确认全部已打），视为本关已完成
+        const foughtList = this._attackRecords[this._currentLevel] || [];
+        if (this._members.length > 0 && foughtList.length >= this._members.length) {
+          this._isCompleted = true;
+          this._onLog('🎉 当前关卡成员均已出战（服务器确认已完成），判定通关并遣散房间', 'success');
+          await this._dismissRoom(this._activeBattles);
+          this._status = 'completed';
+          this._onComplete({ level: this._currentLevel, presetName: this._presetData?.name });
+          this._onStatusChange({ status: 'completed', presetName: this._presetData?.name });
+          return;
+        }
         continue;
       }
       if (!fightOk) {
@@ -527,7 +584,7 @@ export class NightmareAutoBattleService {
           return;
         }
         // 检查连接状态，必要时重连
-        const connOk = await this._ensureCaptainConnection();
+        const connOk = await this._waitForStableConnection();
         if (!connOk) {
           this._onLog('队长重连失败，无法继续战斗', 'error');
           this._status = 'failed';
@@ -560,7 +617,7 @@ export class NightmareAutoBattleService {
           return;
         }
         // 房间有效，检查连接状态
-        const connOk = await this._ensureCaptainConnection();
+        const connOk = await this._waitForStableConnection();
         if (!connOk) {
           this._onLog('队长重连失败，无法继续战斗', 'error');
           this._status = 'failed';
@@ -602,7 +659,7 @@ export class NightmareAutoBattleService {
         await this._waitForMidnight();
         if (this._stopped) return;
         // 等待结束后确保队长连接（长时间等待可能导致断连）
-        const reconnected = await this._ensureCaptainConnection();
+        const reconnected = await this._waitForStableConnection();
         if (!reconnected) {
           this._onLog('队长重连失败，无法继续第8关', 'error');
           this._status = 'failed';
@@ -659,6 +716,28 @@ export class NightmareAutoBattleService {
     // 重连后等待2秒让连接稳定
     await sleep(2000);
     return true;
+  }
+
+  /**
+   * 等待队长连接恢复稳定（应对「被其它设备定时任务挤掉连接 / 网络抖动」）。
+   * 不立即判定为失败：周期性尝试重连，给被挤方释放连接的缓冲时间；
+   * 一旦连上即返回 true，战斗循环会以【同一房间】continue 续战，
+   * 不会解散房间、也不会被上层「失败重试」误判为重开。
+   * 仅在多次重试仍连不上时才返回 false（由调用方按 reconnect_failed 处理）。
+   */
+  async _waitForStableConnection(maxAttempts = 4, intervalMs = 15000) {
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      if (this._stopped) return false;
+      const ok = await this._ensureCaptainConnection();
+      if (ok) return true;
+      this._onLog(
+        `队长连接未恢复（${attempt}/${maxAttempts}），等待${intervalMs / 1000}秒后重试（其它设备占用队长时可自动待其释放）...`,
+        'warning'
+      );
+      await sleep(intervalMs);
+      if (this._stopped) return false;
+    }
+    return false;
   }
 
   // ====== 强制断开重连队长（等待期间专用） ======

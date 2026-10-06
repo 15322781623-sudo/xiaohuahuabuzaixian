@@ -350,8 +350,13 @@ async function listCloudCfgSnapshots(env, username) {
       const page = await env.CFG_BUCKET.list({ prefix: CFG_SNAPSHOT_PREFIX(username) });
       for (const obj of page.objects) {
         let updatedAt = (obj.customMetadata && obj.customMetadata.updatedAt) || '';
+        // 兼容旧版 Worker：旧快照未写 customMetadata，需回源取对象并解析正文里的 updatedAt。
+        // 注意 list() 返回的 obj 没有 .text()/.arrayBuffer()，必须用 get() 重新取完整对象。
         if (!updatedAt) {
-          try { updatedAt = JSON.parse(await obj.text()).updatedAt || ''; } catch { /* ignore */ }
+          try {
+            const full = await env.CFG_BUCKET.get(obj.key);
+            if (full) updatedAt = JSON.parse(await full.text()).updatedAt || '';
+          } catch { /* ignore */ }
         }
         list.push({ name: obj.key.slice(CFG_SNAPSHOT_PREFIX(username).length), updatedAt, size: obj.size });
       }
@@ -682,6 +687,7 @@ export default {
       const versionInfo = await getVersionInfo(env);
       return new Response(JSON.stringify({
         ...versionInfo,
+        buildTag: 'cfg-updatedat-20261004', // 部署标记：验证线上是否为本版（含云端配置 updatedAt）
         checkTime: new Date().toISOString(),
       }), {
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },

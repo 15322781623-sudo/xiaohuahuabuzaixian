@@ -150,13 +150,15 @@ export async function getDeviceId() {
 }
 
 /**
- * 检查当前设备是否已激活（需向服务器校验设备指纹）
+ * 检查当前设备是否已激活
+ * ⚡ 纯本地校验：本地有激活记录即视为已激活，立即返回（不请求服务器、不等待网络）。
+ *    首屏据此直接进入主界面；卡密是否被服务端重置由 revalidateActivation() 在后台异步核实。
  */
 export async function isActivated() {
   try {
-    console.log('[设备激活] 开始检查激活状态...');
-    
-    // 会话级缓存：本页面生命周期内已验证通过，不再重复请求
+    console.log('[设备激活] 检查本地激活记录...');
+
+    // 会话级缓存：本页面生命周期内已验证通过，不再重复检查
     if (sessionActivated) {
       console.log('[设备激活] 使用会话缓存，已激活');
       return true;
@@ -164,65 +166,93 @@ export async function isActivated() {
 
     const data = JSON.parse(localStorage.getItem('xyzw_activated') || 'null');
     console.log('[设备激活] 本地激活记录:', data ? '有' : '无');
-    
-    // 本地没有激活记录，直接返回 false
+
+    // 本地没有激活记录（或卡密已被重置清除），需要输入卡密
     if (!data?.activated || !data.cardKey) {
       console.log('[设备激活] 本地无激活记录，需要输入卡密');
       return false;
     }
 
-    console.log('[设备激活] 本地有激活记录，向服务器校验...');
-    // 本地有激活记录 → 向服务器校验设备指纹是否匹配
+    sessionActivated = true;
+    sessionChecked = true;
+    return true;
+  } catch (e) {
+    console.error('[设备激活] 检查失败:', e);
+    return false;
+  }
+}
+
+/**
+ * 后台核实激活状态（不阻塞首屏，App 启动进入主界面后异步调用）
+ * ⚠️ 仅当服务端明确返回「卡密未激活 / 设备不匹配」（即卡密被重置或被其他设备占用）时，
+ *    才清除本地记录并返回 false——此时调用方应弹出激活框要求重新激活。
+ *    网络错误 / 超时 / 其他服务端错误：一律保留本地记录（本地优先策略，断网可用）。
+ */
+export async function revalidateActivation() {
+  try {
+    const data = JSON.parse(localStorage.getItem('xyzw_activated') || 'null');
+    // 本地无记录时无需核实（isActivated 已会弹框）
+    if (!data?.activated || !data.cardKey) return false;
+
     const deviceId = await getDeviceId();
     const WORKER_BASE = 'https://apk.xiaohuaxyzw.top';
 
+    // ⏱ 超时保护：旧安卓 WebView（如 Android 9）弱网/握手停滞时 fetch 会无限期 pending，
+    //    用手动 AbortController（不用 AbortSignal.timeout，老 WebView 不支持）。
+    const CHECK_TIMEOUT_MS = 8000;
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => { try { controller.abort(); } catch { /* ignore */ } }, CHECK_TIMEOUT_MS) : null;
+    let resp;
     try {
-      const resp = await fetch(`${WORKER_BASE}/api/card/check`, {
+      resp = await fetch(`${WORKER_BASE}/api/card/check`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ cardKey: data.cardKey, deviceId, appVersionCode: APP_VERSION_CODE }),
+        ...(controller ? { signal: controller.signal } : {}),
       });
-      const result = await resp.json();
-      console.log('[设备激活] 服务器响应:', result);
-      
-      if (!result.success) {
-        // 设备不匹配：清除本地记录并弹窗
-        if (result.error?.includes('设备不匹配')) {
-          console.warn('[设备激活] 设备不匹配，清除本地激活记录');
-          localStorage.removeItem('xyzw_activated');
-          sessionActivated = false;
-          sessionChecked = false;
-          return false;
-        }
-        // 卡密未激活：清除本地记录并弹窗
-        if (result.error?.includes('未激活')) {
-          console.warn('[设备激活] 卡密未激活，清除本地激活记录');
-          localStorage.removeItem('xyzw_activated');
-          sessionActivated = false;
-          sessionChecked = false;
-          return false;
-        }
-        // 其他服务端错误：保留本地记录，允许使用
-        console.warn('[设备激活] 服务端返回其他错误，保留本地激活记录:', result.error);
-        sessionActivated = true;
-        sessionChecked = true;
-        return true;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+    const result = await resp.json();
+    console.log('[设备激活] 后台核实响应:', result);
+
+    if (!result.success) {
+      // 卡密被重置（未激活）：清除本地记录，需要重新激活
+      if (result.error?.includes('未激活')) {
+        console.warn('[设备激活] 卡密已未激活（被重置），清除本地激活记录');
+        localStorage.removeItem('xyzw_activated');
+        sessionActivated = false;
+        sessionChecked = false;
+        return false;
       }
-      // 服务器验证通过
-      console.log('[设备激活] 服务器验证通过');
-      sessionActivated = true;
-      sessionChecked = true;
-      return true;
-    } catch (error) {
-      // 网络错误时回退到本地检查，避免断网无法使用
-      console.warn('[设备激活] 网络错误，使用本地激活记录:', error.message || error);
+      // 设备不匹配：卡密被绑定到其他设备，清除本地记录并弹窗
+      if (result.error?.includes('设备不匹配')) {
+        console.warn('[设备激活] 设备不匹配，清除本地激活记录');
+        localStorage.removeItem('xyzw_activated');
+        sessionActivated = false;
+        sessionChecked = false;
+        return false;
+      }
+      // 其他服务端错误：本地优先，保留记录继续使用
+      console.warn('[设备激活] 服务端返回其他错误，保留本地激活记录:', result.error);
       sessionActivated = true;
       sessionChecked = true;
       return true;
     }
-  } catch (e) {
-    console.error('[设备激活] 检查失败:', e);
-    return false;
+    // 服务器验证通过
+    console.log('[设备激活] 后台核实通过');
+    sessionActivated = true;
+    sessionChecked = true;
+    return true;
+  } catch (error) {
+    // 网络错误 / 超时：本地优先，保留记录继续使用（不阻塞、不弹框）
+    const hint = isDnsHijackError(error)
+      ? '（疑似 DNS 劫持：证书主机名不匹配，请检查网络或开启系统私人 DNS）'
+      : '';
+    console.warn('[设备激活] 后台核实失败（网络/超时），保留本地激活记录:', error.message || error, hint);
+    sessionActivated = true;
+    sessionChecked = true;
+    return true;
   }
 }
 
@@ -240,6 +270,31 @@ export async function saveActivation(cardKey) {
   localStorage.setItem('xyzw_activated', JSON.stringify(data));
   sessionActivated = true;
   sessionChecked = true;
+}
+
+/**
+ * 判断错误是否为 DNS 劫持 / TLS 证书主机名不匹配
+ *
+ * Capacitor(APK) 原生 OkHttp 在服务器证书 SAN 不含访问域名时会抛出：
+ *   "Hostname apk.xiaohuaxyzw.top not verified: certificate: ... subjectAltNames: [...]"
+ * 判定到劫持后，调用方应提示用户「更换网络 / 开启系统私人 DNS」，
+ * 而非笼统的「网络错误」（服务端本身是正常的）。
+ */
+export function isDnsHijackError(error) {
+  const msg = (error && (error.message || error.toString())) || '';
+  if (!msg) return false;
+  const keywords = [
+    'not verified',
+    'subjectaltnames',
+    'hostname',
+    'certificate',
+    'sslhandshake',
+    'certpathvalidator',
+    'trust anchor',
+    'x509',
+  ];
+  const lower = msg.toLowerCase();
+  return keywords.some((k) => lower.includes(k));
 }
 
 /**

@@ -22,6 +22,20 @@
     </div>
     <div class="pp-hint">每个IP连接数达到此值后尝试其他IP</div>
 
+    <!-- 最大延迟过滤 -->
+    <div class="pp-row">
+      <span class="pp-label" title="仅使用到游戏服延迟 ≤ 该值的代理；0 = 不限制。可剔除明显慢于直连的出口 IP，让整体速度更接近直连">最大延迟(ms)</span>
+      <n-input-number
+        v-model:value="proxyMaxLatencyMs"
+        size="small"
+        :min="0"
+        :max="2000"
+        :step="50"
+        class="pp-num"
+      />
+    </div>
+    <div class="pp-hint">0 = 不限；设如 300 则只用 ≤300ms 的快代理</div>
+
     <!-- 直连优先（400340 自动切换代理） -->
     <div class="pp-row">
       <span
@@ -199,7 +213,9 @@
       <template #footer>
         <div class="pp-hint">
           订阅更新：抓取订阅全部 IP → 逐个连通性测试 → 只保留有效 IP，并替换该订阅上次导入的 IP；
-          手动导入的 IP 不受影响。订阅里的 ss / vmess / trojan 等协议本隧道不支持，会被跳过。
+          手动导入的 IP 不受影响。ss / vmess / vless / trojan / hysteria2 / tuic 等协议已支持
+          （由内置 sing-box 内核转成本地 SOCKS5 使用；放一个 sing-box 到程序目录或设置
+          SING_BOX_BIN 即可）。ssr / wireguard 等个别协议仍不支持。
         </div>
       </template>
     </n-modal>
@@ -242,6 +258,7 @@ import {
   proxyEnabled,
   proxyDirectFirst,
   proxyMaxConnPerIp,
+  proxyMaxLatencyMs,
   proxyStats,
   parseProxyText,
   verifyProxiesViaTunnel,

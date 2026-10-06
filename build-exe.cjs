@@ -133,8 +133,55 @@ function ensureYybService() {
   }
 }
 
+// ========== sing-box 内核 ==========
+// 自动下载 sing-box 内核（ss/vmess/vless/trojan 等协议经它转成本地 SOCKS5 所需）。
+// 复用 scripts/fetch-singbox.cjs --exe：下载到项目根目录并复制到 Go 隧道 exe 同目录。
+// 下载失败（如离线/被墙）仅告警、不阻断整体构建——用户可后续手动把 sing-box 放到程序目录。
+function ensureSingBox() {
+  logStep('4.5', '检查 sing-box 内核');
+
+  const sbName = process.platform === 'win32' ? 'sing-box.exe' : 'sing-box';
+  const sbExe = path.join(ROOT_DIR, sbName);
+
+  if (fs.existsSync(sbExe)) {
+    log('sing-box 已存在，跳过下载', 'success');
+    return true;
+  }
+
+  log('未找到 sing-box，尝试自动下载 (fetch-singbox --exe)...', 'info');
+  try {
+    execSync('node scripts/fetch-singbox.cjs --exe', {
+      cwd: ROOT_DIR,
+      stdio: 'inherit',
+    });
+    if (fs.existsSync(sbExe)) {
+      log('sing-box 下载并安装完成', 'success');
+      return true;
+    }
+    log('sing-box 下载后未找到，本次打包不含 sing-box（可后续手动放入程序目录）', 'warn');
+    return false;
+  } catch (e) {
+    log(`sing-box 自动下载失败（可忽略，手动下载即可）: ${e.message}`, 'warn');
+    return false;
+  }
+}
+
+// 复制 sing-box.exe 到 EXE 产物同目录（直接运行 target/release 主程序时能被代理内核找到）
+function copySingBoxNextToExe(withSingBox) {
+  if (!withSingBox) return;
+  const sbName = process.platform === 'win32' ? 'sing-box.exe' : 'sing-box';
+  const src = path.join(ROOT_DIR, sbName);
+  const dest = path.join(ROOT_DIR, 'src-tauri', 'target', BUILD_TYPE, sbName);
+  try {
+    fs.copyFileSync(src, dest);
+    log(`sing-box 已复制到 ${dest}`, 'success');
+  } catch (e) {
+    log(`复制 sing-box 到产物目录失败: ${e.message}`, 'warn');
+  }
+}
+
 // ========== Tauri 构建 ==========
-function buildTauri(withYyb) {
+function buildTauri(withYyb, withSingBox) {
   logStep('5', '开始构建 Tauri EXE');
 
   let buildCmd = isDebug ? 'tauri build --debug' : 'tauri build';
@@ -145,7 +192,10 @@ function buildTauri(withYyb) {
   //    在受限环境下会被批量删除保护拦截，导致整个构建失败。
   // 2) 不打包应用宝服务时清空 resources，避免 tauri 因资源文件缺失报错。
   const override = { build: { beforeBuildCommand: '' } };
-  if (!withYyb) override.bundle = { resources: [] };
+  const resources = {};
+  if (withYyb) resources['../yyb_go.rar/yyb-go.exe'] = 'yyb-go.exe';
+  if (withSingBox) resources['../sing-box.exe'] = 'sing-box.exe';
+  override.bundle = { resources };
 
   const overridePath = path.join(ROOT_DIR, '.tools', 'tauri-exe-override.json');
   fs.mkdirSync(path.dirname(overridePath), { recursive: true });
@@ -236,11 +286,17 @@ async function main() {
     // 确保应用宝服务可用
     const withYyb = ensureYybService();
 
+    // 确保 sing-box 内核可用（自动下载，可降级）
+    const withSingBox = ensureSingBox();
+
     // 构建 Tauri
-    buildTauri(withYyb);
+    buildTauri(withYyb, withSingBox);
 
     // 复制应用宝服务到产物目录
     copyYybNextToExe(withYyb);
+
+    // 复制 sing-box 内核到产物目录
+    copySingBoxNextToExe(withSingBox);
 
     // 显示结果
     showBuildResult();

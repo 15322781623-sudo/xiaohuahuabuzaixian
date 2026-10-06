@@ -103,7 +103,7 @@
 <script setup>
 import { ref, watch } from 'vue';
 import { NModal, NInput, NButton, NAlert } from 'naive-ui';
-import { getDeviceId, saveActivation, resetActivationSessionCache } from '@/utils/deviceFingerprint';
+import { getDeviceId, saveActivation, resetActivationSessionCache, isDnsHijackError } from '@/utils/deviceFingerprint';
 import sponsorQrcode from '@/assets/sponsor-qrcode.png';
 
 const props = defineProps({
@@ -209,7 +209,9 @@ const handleActivate = async () => {
       errorMsg.value = data.error || '激活失败';
     }
   } catch (e) {
-    errorMsg.value = `网络错误：${e.message}`;
+    errorMsg.value = isDnsHijackError(e)
+      ? '当前网络存在 DNS 劫持，请更换网络或开启系统私人 DNS'
+      : `网络错误：${e.message}`;
   } finally {
     loading.value = false;
   }
@@ -259,7 +261,9 @@ const handleReset = async () => {
       errorMsg.value = data.error || '重置失败';
     }
   } catch (e) {
-    errorMsg.value = `网络错误：${e.message}`;
+    errorMsg.value = isDnsHijackError(e)
+      ? '当前网络存在 DNS 劫持，请更换网络或开启系统私人 DNS'
+      : `网络错误：${e.message}`;
   } finally {
     resetLoading.value = false;
   }

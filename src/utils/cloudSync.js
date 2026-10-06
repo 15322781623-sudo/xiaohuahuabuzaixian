@@ -250,7 +250,7 @@ const deriveEncKey = async (password, username) => {
     { name: "PBKDF2", salt, iterations: 100000, hash: "SHA-256" },
     baseKey,
     { name: "AES-GCM", length: 256 },
-    false,
+    true, // 需可提取：saveEncKey 要用 exportKey 把密钥导出存 localStorage
     ["encrypt", "decrypt"]
   );
 };

@@ -5555,6 +5555,15 @@ const apexShopConfig = ref([
       },
     ];
 
+    // ✅ 显式传并发数：只靠 batchSettings.maxActive 隐式中继时并发可能不生效（表现为串行，
+    //    同「玄武奖励领取 / 图鉴升星」的修复方式），并输出实际生效并发便于排查
+    const welfareConcurrency = batchSettings.maxActive || 5;
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: `📊 开始领取周免费礼：共 ${selectedTokens.value.length} 个账号，并发数:${welfareConcurrency}`,
+      type: "info",
+    });
+
     await runStreaming(selectedTokens.value, async (tokenId) => {
       if (shouldStop.value)
         return;
@@ -5930,7 +5939,7 @@ const apexShopConfig = ref([
           type: "info",
         });
       }
-    });
+    }, welfareConcurrency);
 
     isRunning.value = false;
     currentRunningTokenId.value = null;

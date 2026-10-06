@@ -23,6 +23,8 @@ export const proxyList = useLocalStorage("xyzw_proxy_pool", []);
 export const proxyEnabled = useLocalStorage("xyzw_proxy_enabled", false);
 /** 单 IP 安全连接数：每个代理 IP 同时承载的最大 WS 连接数，达到后换下一个 IP */
 export const proxyMaxConnPerIp = useLocalStorage("xyzw_proxy_max_conn_per_ip", 3);
+// 仅使用「到游戏服延迟 <= 该值」的代理（ms），0 表示不限；用于剔除把整体速度拖慢的慢出口 IP
+export const proxyMaxLatencyMs = useLocalStorage("xyzw_proxy_max_latency_ms", 0);
 /**
  * 直连优先模式（需同时开启「启用」）：
  * - 关闭（默认）：所有账号经代理建连（原行为）
@@ -95,6 +97,14 @@ export function parseProxyLine(line) {
   if (s.includes("#")) s = s.split("#")[0].trim();
   if (/\s/.test(s)) s = s.split(/\s+/)[0];
   if (!s) return null;
+  // ss/vmess/vless/trojan/hysteria2/tuic 等内核协议：原样保留，
+  // 使用时代由隧道借 sing-box 转成局部 SOCKS5（见 proxycore.go / proxy-core.cjs）。
+  const coreMatch = /^([a-z][a-z0-9+.-]*):\/\//i.exec(s);
+  if (coreMatch) {
+    const t = coreMatch[1].toLowerCase();
+    const CORE = ["ss", "vmess", "vless", "trojan", "hysteria2", "hy2", "hysteria", "hy", "tuic"];
+    if (CORE.includes(t)) return { url: s, type: t };
+  }
   // 带协议前缀的行：正则手工解析。
   // 不能依赖 new URL() —— socks5 不是 special scheme，旧版 Android WebView
   // （APK 内 Chrome 70）对其 hostname/port 的解析结果与新版浏览器不一致，
@@ -682,13 +692,20 @@ export function assignProxyFor(tokenId) {
     const filtered = candidates.filter((p) => !avoid.has(p.url));
     if (filtered.length) candidates = filtered;
   }
+  // 延迟上限：剔除到游戏服明显偏慢的出口 IP（0 = 不限）；latency 为 0 表示尚未测速，保留
+  const maxLatency = Number(proxyMaxLatencyMs.value) || 0;
+  if (maxLatency > 0) {
+    const kept = candidates.filter((p) => !p.latency || p.latency <= maxLatency);
+    if (kept.length) candidates = kept;
+  }
   if (candidates.length === 0) return null;
-  // 优先选活跃数最少的，其次延迟低的
+  // 优先选延迟最低的（延迟才是到游戏服的真实速度，直接决定每帧往返快慢），
+  // 其次活跃连接最少的——避免慢 IP 拖累整体，同时不把单点最快 IP 压爆。
   candidates.sort((a, b) => {
-    const ca = activeCount.get(a.url) || 0;
-    const cb = activeCount.get(b.url) || 0;
-    if (ca !== cb) return ca - cb;
-    return (a.latency || 9999) - (b.latency || 9999);
+    const la = a.latency || 9999;
+    const lb = b.latency || 9999;
+    if (la !== lb) return la - lb;
+    return (activeCount.get(a.url) || 0) - (activeCount.get(b.url) || 0);
   });
   const chosen = candidates[0];
   assignedMap.set(tokenId, chosen);
@@ -739,11 +756,13 @@ export function reportProxyFailure(tokenId, reason) {
   if (reason && /HTTP\s*5\d\d/.test(reason)) {
     return { url: p.url, fails: failCount.get(p.url) || 0, disabled: false };
   }
-  // ★ 只对真正可判定为代理死亡的硬错误即时拉黑（IP 不可达 / 被拒绝 / DNS 失败）；
-  //   超时、握手失败等可能是网络/上游抖动，不算代理的锅——这类错误仅累计计数，
-  //   达到 PROXY_FAIL_THRESHOLD 才拉黑，留更多机会让偶尔抖动的代理继续服务后续连接。
-  //   上游 5xx 已在函数开头提前豁免，不会走到这一步。
-  const fatalReason = !!reason && /拒绝|refused|no such host|enotfound|eai_again|ENETUNREACH/i.test(reason);
+  // ★ 对「建连阶段」的硬失败即时拉黑（IP 不可达 / 被拒绝 / DNS 失败 / 代理连不上游 /
+  //   上游 WS 握手超时）。这些失败意味着代理根本没法在合理时间内把连接送到游戏服，
+  //   属于真死代理，继续留着只会在批量里反复试、刷一堆「连接超时」；即时拉黑后，
+  //   后台巡检（默认每 5 分钟）会重新探活，误杀的代理会被自动复活，不会永久流失。
+  //   仅「上游握手返回非 5xx 的 HTTP 状态码（如账号被封 403/429）」仍按非致命累计，
+  //   避免把账号/令牌问题算到代理头上；上游 5xx 已在函数开头提前豁免。
+  const fatalReason = !!reason && /拒绝|refused|no such host|enotfound|eai_again|ENETUNREACH|上游连接失败|上游\s*WS\s*握手超时/i.test(reason);
   const fails = (failCount.get(p.url) || 0) + 1;
   failCount.set(p.url, fails);
   const disabled = fatalReason || fails >= PROXY_FAIL_THRESHOLD;

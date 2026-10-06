@@ -4831,7 +4831,7 @@ export function createTasksItem(deps) {
    * @param {Array} selectedGoods - 选中的商品后缀ID列表 [1, 2, 3, ...]
    * @param {Object} buyCounts - 每个商品的购买次数 { 1: 1, 2: 1, 10: 30 }
    */
-  const batchActivityExchange = async (selectedGoods = [], buyCounts = {}, isScheduledTask = false) => {
+  const batchActivityExchange = async (selectedGoods = [], buyCounts = {}, isScheduledTask = false, goldItemId = null, runMilestone = false) => {
     if (selectedTokens.value.length === 0) return;
     if (selectedGoods.length === 0) {
       message.warning("请至少选择一个商品");
@@ -4901,6 +4901,30 @@ export function createTasksItem(deps) {
         let successCount = 0;
         let failCount = 0;
 
+        // 按 token 懒取「金道具」背包数量：仅当某个商品 count 设为 0 时才请求 role_getroleinfo
+        // 金道具ID 优先用传入参数，否则回退消耗活动卡片配置（consume_gold_item_id，默认 5280）
+        const goldItemIdForToken = Number(goldItemId) > 0
+          ? Number(goldItemId)
+          : getLocalItemId('consume_gold_item_id', 5280);
+        let goldItemCountForToken = null;
+        const fetchGoldItemCount = async () => {
+          if (goldItemCountForToken !== null) return goldItemCountForToken;
+          const goldId = goldItemIdForToken;
+          let count = 0;
+          try {
+            const roleRes = await tokenStore.sendMessageWithPromise(tokenId, 'role_getroleinfo', {}, 8000);
+            const roleBody = roleRes?.body || roleRes;
+            const items = (roleBody && roleBody.role && roleBody.role.items) || {};
+            const mgr = new ConsumeActivityManager();
+            count = mgr.getItemCount(items, goldId);
+            addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 🟡 金道具(ID=${goldId})背包数量=${count}`, type: 'info' });
+          } catch (e) {
+            addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 读取金道具数量失败: ${e?.message || e}`, type: 'warning' });
+          }
+          goldItemCountForToken = count;
+          return count;
+        };
+
         for (const suffix of selectedGoods) {
           if (shouldStop.value) break;
 
@@ -4914,7 +4938,19 @@ export function createTasksItem(deps) {
             failCount++;
             continue;
           }
-          const quantity = Math.min(buyCounts[suffix] || 1, goods.maxCount);
+          // 数量为 0 表示「按消耗活动金道具数量自动购买」：使用背包中金道具的实际数量
+          let quantity;
+          if (buyCounts[suffix] === 0) {
+            const goldCount = await fetchGoldItemCount();
+            if (goldCount <= 0) {
+              addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 金道具数量为 0，${goods.name} 跳过`, type: 'warning' });
+              continue;
+            }
+            quantity = Math.min(goldCount, goods.maxCount);
+            addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} ${goods.name}: count=0 → 按金道具数量 x${quantity}`, type: 'info' });
+          } else {
+            quantity = Math.min(buyCounts[suffix] || 1, goods.maxCount);
+          }
 
           try {
             await tokenStore.sendMessageWithPromise(tokenId, 'activity_exchange', {
@@ -4940,7 +4976,13 @@ export function createTasksItem(deps) {
         addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 兑换购买完成: 成功${successCount}，失败${failCount}`, type: successCount > 0 ? "success" : "warning" });
 
         // 3. 领取里程碑进度奖励（只有 activityId 一个参数；达标多档时重复调用逐档领取）
-        if (globalMilestoneActivityId) {
+        // 仅当勾选「启动执行里程碑逻辑」(runMilestone) 时才执行，默认不执行
+        if (!runMilestone) {
+          addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 未勾选执行里程碑，跳过里程碑领取`, type: 'info' });
+        } else if (!globalMilestoneActivityId) {
+          addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 未找到里程碑活动ID，跳过里程碑领取`, type: 'warning' });
+        }
+        if (runMilestone && globalMilestoneActivityId) {
           let claimed = 0;
           for (let i = 0; i < MILESTONE_CLAIM_MAX_TIMES; i++) {
             try {

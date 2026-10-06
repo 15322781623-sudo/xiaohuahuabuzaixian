@@ -1191,8 +1191,9 @@
                 </n-popover>
                 <n-button
                   size="small"
-                  @click="executeManualTaskWithRecord('batchSaltFieldDig', '盐场刨地', batchSaltFieldDig)"
+                  @click="executeManualTaskWithRecord('batchSaltFieldDig', '盐场刨地', () => batchSaltFieldDig({ skipWindowCheck: true }))"
                   :disabled="isRunning || selectedTokens.length === 0"
+                  title="手动执行跳过活动时间窗校验（轮转/并发/延迟设置照常生效）；正式活动周六 20:00-21:00 内执行效果一致"
                 >
                   盐场刨地
                 </n-button>
@@ -1926,7 +1927,10 @@
             :indicator-placement="'inside'"
             processing
           />
-          <div class="log-container" ref="logContainer" @scroll="handleLogScroll">
+          <div
+            class="log-container"
+            ref="logContainer"
+          >
             <!-- ✅ 性能模式日志截断提示 -->
             <div v-if="performanceMode && logs.length > 200" class="log-item info" style="opacity: 0.7">
               <span class="time">⚡</span>
@@ -1934,7 +1938,7 @@
             </div>
             <div
               v-for="(log, index) in filteredLogs"
-              :key="index"
+              :key="log.id"
               class="log-item"
               :class="log.type"
             >
@@ -2336,7 +2340,8 @@
                   type="number"
                   class="discount-input"
                   :value="getDiscount(currentSettings.purchaseDiscounts, item.itemId)"
-                  @input="(e) => setDiscount(currentSettings.purchaseDiscounts, item.itemId, e.target.value)"
+                  @input="(e) => setDiscount(currentSettings.purchaseDiscounts, item.itemId, e.target.value, false)"
+                  @change="(e) => setDiscount(currentSettings.purchaseDiscounts, item.itemId, e.target.value, true)"
                   min="1"
                   max="10"
                   :disabled="!(currentSettings.purchaseList || []).includes(item.itemId)"
@@ -4505,6 +4510,21 @@
               <span class="config-card-title">🏪 消耗活动兑换商店 - 选择商品</span>
             </div>
             <div class="config-card-content">
+              <div style="display:flex; align-items:center; gap:8px; margin-bottom: 12px; flex-wrap: wrap;">
+                <span style="font-size: 13px; color: #666;">金道具ID</span>
+                <n-input-number
+                  v-model:value="batchExchangeGoldItemId"
+                  :min="1" :max="999999"
+                  size="small" style="width: 110px;"
+                  placeholder="默认5280"
+                />
+                <span style="font-size: 12px; color: #999;">
+                  数量设为 0 的商品，按各账号该金道具的实际数量购买（与消耗活动卡片共享）
+                </span>
+              </div>
+              <n-checkbox v-model:checked="taskForm.activityExchangeRunMilestone" size="small" style="margin-bottom: 12px;">
+                <span style="font-size: 13px;">启动执行里程碑逻辑（勾选后购买完成自动领取里程碑进度奖励，默认不执行）</span>
+              </n-checkbox>
               <n-grid :cols="taskGridCols" :x-gap="12" :y-gap="8">
                 <n-grid-item v-for="item in activityExchangeItemOptions" :key="item.suffix">
                   <div class="store-item" style="display: flex; align-items: center; gap: 8px;">
@@ -4513,7 +4533,8 @@
                       @update:checked="(checked) => {
                         if (!taskForm.activityExchangeItems) taskForm.activityExchangeItems = {};
                         if (!taskForm.activityExchangeItems[item.suffix]) {
-                          taskForm.activityExchangeItems[item.suffix] = { selected: false, count: item.maxCount };
+                          // 默认购买数量：限购 999 的高上限商品默认 0（0=按金道具数量购买），其余沿用限购上限
+                          taskForm.activityExchangeItems[item.suffix] = { selected: false, count: item.maxCount === 999 ? 0 : item.maxCount };
                         }
                         taskForm.activityExchangeItems[item.suffix].selected = checked;
                       }"
@@ -4523,10 +4544,11 @@
                     <n-input-number
                       v-if="item.maxCount > 1 && taskForm.activityExchangeItems && taskForm.activityExchangeItems[item.suffix] && taskForm.activityExchangeItems[item.suffix].selected"
                       v-model:value="taskForm.activityExchangeItems[item.suffix].count"
-                      :min="1"
+                      :min="0"
                       :max="item.maxCount"
                       size="small"
                       style="width: 80px"
+                      placeholder="0=金道具"
                     />
                   </div>
                 </n-grid-item>
@@ -6297,6 +6319,21 @@
           <div style="font-size: 14px; color: #666; margin-bottom: 12px;">
             选择要购买的商品（可多选），购买后自动领取里程碑进度奖励：
           </div>
+          <div style="display:flex; align-items:center; gap:8px; margin-bottom: 12px; flex-wrap: wrap;">
+            <span style="font-size: 13px; color: #666;">金道具ID</span>
+            <n-input-number
+              v-model:value="batchExchangeGoldItemId"
+              :min="1" :max="999999"
+              size="small" style="width: 110px;"
+              placeholder="默认5280"
+            />
+            <span style="font-size: 12px; color: #999;">
+              数量设为 0 的商品，按各账号该金道具的实际数量购买（与消耗活动卡片共享）
+            </span>
+          </div>
+          <n-checkbox v-model:checked="batchExchangeRunMilestone" size="small" style="margin-bottom: 12px;">
+            <span style="font-size: 13px;">启动执行里程碑逻辑（勾选后购买完成自动领取里程碑进度奖励，默认不执行）</span>
+          </n-checkbox>
           <n-grid :cols="2" :x-gap="12" :y-gap="8">
             <n-grid-item v-for="suffix in [1,2,3,4,5,6,7,8,9,10,11,12,13,14]" :key="suffix">
               <div style="display: flex; align-items: center; gap: 8px;">
@@ -6309,12 +6346,12 @@
                 <n-input-number
                   v-if="activityExchangeSelections[suffix].maxCount > 1"
                   v-model:value="activityExchangeSelections[suffix].count"
-                  :min="1"
+                  :min="0"
                   :max="activityExchangeSelections[suffix].maxCount"
                   :disabled="!activityExchangeSelections[suffix].selected"
                   size="small"
                   style="width: 90px"
-                  placeholder="数量"
+                  placeholder="0=金道具"
                   @update:value="handleActivityExchangeCountChange(suffix)"
                 />
                 <n-tag v-else size="small" type="info" :bordered="false" style="font-size: 11px;">限购1</n-tag>
@@ -6947,7 +6984,8 @@
             <span>{{ item.name }}</span>
             <input type="number" class="discount-input"
               :value="getDiscount(batchPurchaseDiscounts, item.itemId)"
-              @input="(e) => setDiscount(batchPurchaseDiscounts, item.itemId, e.target.value)"
+              @input="(e) => setDiscount(batchPurchaseDiscounts, item.itemId, e.target.value, false)"
+              @change="(e) => setDiscount(batchPurchaseDiscounts, item.itemId, e.target.value, true)"
               min="1" max="10"
               :disabled="!batchPurchaseList.includes(item.itemId)"
             />
@@ -7309,7 +7347,7 @@ import NightmareChallengeCard from "@/components/cards/NightmareChallengeCard.vu
 import StarTeamCard from "@/components/cards/StarTeamCard.vue";
 import ConsumeActivityCard from "@/components/cards/ConsumeActivityCard.vue";
 import GoldFishStatsCard from "@/components/cards/GoldFishStatsCard.vue";
-import { NightmareAutoBattleService } from "@/utils/nightmareAutoBattle";
+import { NightmareAutoBattleService, getNightmareFailRetryLimit, isConnectionError } from "@/utils/nightmareAutoBattle";
 
 // Import batch task modules
 import {
@@ -8158,8 +8196,8 @@ const activityExchangeSelections = ref({
   10: { selected: false, count: 30, maxCount: 30, disabled: false, name: '珍珠' },
   11: { selected: false, count: 200, maxCount: 200, disabled: false, name: '万能红将碎片' },
   12: { selected: false, count: 200, maxCount: 200, disabled: false, name: '随机红将碎片' },
-  13: { selected: false, count: 999, maxCount: 999, disabled: false, name: '白玉' },
-  14: { selected: false, count: 999, maxCount: 999, disabled: false, name: '精铁' },
+  13: { selected: false, count: 0, maxCount: 999, disabled: false, name: '白玉' },
+  14: { selected: false, count: 0, maxCount: 999, disabled: false, name: '精铁' },
 });
 
 const openActivityExchangeModal = () => {
@@ -8205,8 +8243,9 @@ const handleXuanwuShopBuy = async () => {
 const handleActivityExchangeCountChange = (suffix) => {
   const item = activityExchangeSelections.value[suffix];
   if (item.count > item.maxCount) item.count = item.maxCount;
-  if (item.count < 1) item.count = 1;
-  // 限购1次的商品不允许修改次数
+  // 允许为 0（0 = 按金道具数量自动购买），仅防止负数
+  if (item.count < 0) item.count = 0;
+  // 限购1次的商品无输入框，不会触发此函数；保留防御
   if (item.maxCount === 1) item.count = 1;
 };
 
@@ -8226,7 +8265,12 @@ const handleActivityExchangeBuy = async () => {
     return;
   }
   showActivityExchangeModal.value = false;
-  await batchActivityExchange(selectedSuffixes, buyCounts);
+  // ✅ 包裹记录：使消耗活动兑换购买也进入「任务完成情况」
+  await executeManualTaskWithRecord(
+    'batchActivityExchange',
+    '消耗活动兑换购买',
+    () => batchActivityExchange(selectedSuffixes, buyCounts, false, batchExchangeGoldItemId.value, batchExchangeRunMilestone.value),
+  );
 };
 
 const formatPower = (power) => {
@@ -11154,6 +11198,7 @@ const cancelTaskEdit = () => {
     taskForm.offlineTimeEnabled = false;
     taskForm.pushStartTime = null;
     taskForm.pushStopTime = null;
+    taskForm.activityExchangeRunMilestone = false;
     
     taskForm.legionStoreItems = {
       7: { selected: false, count: 1, label: "随机红将碎片", min: 1, max: 1 },
@@ -11232,6 +11277,7 @@ const openTaskModal = () => {
   taskForm.offlineTimeEnabled = false;
   taskForm.pushStartTime = null;
   taskForm.pushStopTime = null;
+  taskForm.activityExchangeRunMilestone = false;
   
   // 直接赋值助威商店配置
   taskForm.legionStoreItems = {
@@ -11907,6 +11953,7 @@ const saveTask = () => {
     arenaFightCount: taskForm.arenaFightCount || 3, // 竞技场战斗次数配置
     activityItemId: Number(taskForm.activityItemId) || 0, // 消耗活动道具ID（定时任务级）
     cheerItemId: Number(taskForm.cheerItemId) || 0, // 消耗助威道具ID（定时任务级）
+    activityExchangeRunMilestone: !!taskForm.activityExchangeRunMilestone, // 消耗活动兑换：是否执行里程碑逻辑
     maxActive: taskForm.maxActive || 0, // 任务级并发控制：0=使用全局设置
     // 灯神挑战任务级配置
     genieChallenge: {
@@ -13465,8 +13512,8 @@ const pageLoadTime = Date.now();
 // 跟踪定时任务是否正在执行
 const isScheduledTaskRunning = ref(false);
 
-// 定时任务执行完成情况记录
-const taskExecutionRecords = ref([]);
+// 定时任务执行完成情况记录（与消耗活动卡片共用同一份数组，见 src/utils/taskRecords.js）
+import { taskExecutionRecords } from '@/utils/taskRecords';
 const showTaskRecordsModal = ref(false);
 
 // 展示用记录：去重（startTime+name）后按开始时间倒序（最新在前），避免合并历史记录后顺序错乱和重复项
@@ -16517,11 +16564,11 @@ const executeScheduledTask = async (task, options = {}) => {
                 if (exchangeConfig[key] && exchangeConfig[key].selected) {
                   const suffix = parseInt(key);
                   selectedSuffixes.push(suffix);
-                  buyCounts[suffix] = exchangeConfig[key].count || 1;
+                  buyCounts[suffix] = exchangeConfig[key].count ?? 1;
                 }
               });
               if (selectedSuffixes.length > 0) {
-                await taskFunction(selectedSuffixes, buyCounts, true);
+                await taskFunction(selectedSuffixes, buyCounts, true, batchExchangeGoldItemId.value, !!task.activityExchangeRunMilestone);
               } else {
                 addLog({
                   time: new Date().toLocaleTimeString(),
@@ -18609,6 +18656,9 @@ const importTaskTemplates = async ({ file }) => {
 const currentRunningTokenId = ref(null);
 const currentProgress = ref(0);
 const logs = ref([]);
+// 日志自增序号：作为 v-for 稳定 key，避免性能模式 slice(-200) 尾部窗口整体后移时
+// 因 :key="index" 复用导致 200 行每次日志都被全量 patch 重渲染（性能模式失效的根因）
+let _logSeq = 0;
 const logContainer = ref(null);
 const autoScrollLog = ref(true);
 
@@ -18832,34 +18882,11 @@ const handleSwitchSaltFieldPeachFormation = async () => {
   isRunning.value = false;
 };
 
-const userManuallyDisabledScroll = ref(false); // 记录用户是否手动关闭了自动滚动
 const filterErrorsOnly = ref(false);
 const errorCount = computed(() => {
   return logs.value.filter((log) => log.type === "error").length;
 });
 
-// 监听日志容器的滚动事件
-const handleLogScroll = () => {
-  if (!logContainer.value) return;
-  
-  // 如果用户手动关闭了自动滚动，不再自动开启
-  if (userManuallyDisabledScroll.value) return;
-  
-  const { scrollTop, scrollHeight, clientHeight } = logContainer.value;
-  const distanceToBottom = scrollHeight - scrollTop - clientHeight;
-  const isAtBottom = distanceToBottom < 10; // 距离底部10px以内视为到达底部
-  
-  // 如果滚动到底部，开启自动滚动
-  if (isAtBottom && !autoScrollLog.value) {
-    autoScrollLog.value = true;
-    console.log('[自动滚动] 检测到滚动到底部，开启自动滚动');
-  }
-  // 如果往上滚动（距离底部超过10px），立即关闭自动滚动
-  else if (!isAtBottom && autoScrollLog.value) {
-    autoScrollLog.value = false;
-    console.log(`[自动滚动] 检测到往上滚动（距离底部${distanceToBottom.toFixed(0)}px），关闭自动滚动`);
-  }
-};
 
 const filteredLogs = computed(() => {
   let result;
@@ -19960,6 +19987,7 @@ const addLog = (log) => {
   // 长时间「进度无推进 + 无任何日志」即可判定定时任务异步链已断裂（用于互斥状态卡死自愈）
   _lastLogActivityAt = Date.now();
   // 添加日志数据到数组
+  log.id = ++_logSeq; // 稳定唯一 id，供 v-for:key 使用
   logs.value.push(log);
 
   // 限制logs数组大小，防止内存占用过大
@@ -19996,37 +20024,20 @@ watch(
 );
 
 watch(autoScrollLog, (newValue, oldValue) => {
-  console.log(`[自动滚动] 状态变化: ${oldValue} -> ${newValue}`);
-  
-  // 如果用户从开启变为关闭，标记为用户手动关闭
-  if (oldValue === true && newValue === false) {
-    userManuallyDisabledScroll.value = true;
-    console.log('[自动滚动] 用户手动关闭自动滚动');
-  }
-  // 如果用户从关闭变为开启，清除手动关闭标记
-  else if (oldValue === false && newValue === true) {
-    userManuallyDisabledScroll.value = false;
-    console.log('[自动滚动] 用户手动开启自动滚动');
-  }
-  
   if (newValue && logContainer.value) {
     nextTick(() => {
       try {
         logContainer.value.scrollTop = logContainer.value.scrollHeight;
-        console.log('[自动滚动] 启用后自动滚动到底部');
       } catch (error) {
         // 忽略DOM操作错误
         console.warn("Failed to scroll log container:", error);
       }
     });
-  } else if (!newValue) {
-    console.log('[自动滚动] 已禁用，取消自动滚动');
   }
 });
 
 // 监听filterErrorsOnly变化，防止在切换过滤时触发自动滚动
 watch(filterErrorsOnly, (newValue, oldValue) => {
-  console.log(`[只看错误] 状态变化: ${oldValue} -> ${newValue}`);
   // 如果自动滚动已禁用，确保不会因为DOM更新而滚动
   if (!autoScrollLog.value && logContainer.value) {
     // 保存当前滚动位置
@@ -20035,7 +20046,6 @@ watch(filterErrorsOnly, (newValue, oldValue) => {
       // 恢复滚动位置，防止自动滚动
       if (logContainer.value && !autoScrollLog.value) {
         logContainer.value.scrollTop = currentScrollTop;
-        console.log('[只看错误] 切换过滤时保持滚动位置');
       }
     });
   }
@@ -20631,12 +20641,23 @@ const maybeResumeConnectionRetryPlan = async () => {
 const runStreaming = async (tokenIds, processFn, maxConcurrent) => {
   // ✅ 优先使用传入的并发数（定时任务级），否则使用全局设置
   const effectiveMaxConcurrent = maxConcurrent || batchSettings.maxActive || 5;
+  // ✅ 账号去重：任务账号列表可能因历史数据/分组追加产生重复条目，
+  //    重复条目会让总批数虚高（表现为「每批只有 1 个账号」），且同账号被并发执行多次
+  const uniqueTokenIds = [...new Set(tokenIds)];
   streamingDepth += 1;
   const isTopLevel = streamingDepth === 1;
   try {
     // ✅ 登记表按「顶层一轮」计算：只有最外层负责清理与补跑，避免嵌套调用互相清空
-    if (isTopLevel) connectionRetryRegistry.clear();
-    await runPass([...tokenIds], processFn, effectiveMaxConcurrent);
+    if (isTopLevel) {
+      connectionRetryRegistry.clear();
+      // ✅ 诊断日志：顶层执行输出实际生效的并发数与账号数，便于排查「并发不生效」
+      addLog({
+        time: new Date().toLocaleTimeString(),
+        message: `🚀 流式执行：共 ${uniqueTokenIds.length} 个账号，实际并发 ${effectiveMaxConcurrent}${maxConcurrent ? "（任务级显式传入）" : "（全局设置）"}`,
+        type: "info",
+      });
+    }
+    await runPass(uniqueTokenIds, processFn, effectiveMaxConcurrent);
     // ✅ 兜底补登记：任务模块（罐子/竞技场/爬塔/盐场…）普遍在回调内部 catch 掉异常，
     //    只置 tokenStatus=failed 而不向外抛，导致上面的 runPass catch 拿不到「请求超时」
     //    错误、账号直接判失败跳过。这里用 tokenStore 记录的「最近一次命令级请求超时」
@@ -21851,15 +21872,27 @@ const initPurchaseDiscounts = (discounts) => {
   return result;
 };
 
-// 获取折扣值（始终返回数字，避免 undefined 导致 n-input-number 显示空白）
+// 获取折扣值（返回当前存储值；未设置时回退 10）
 const getDiscount = (discounts, itemId) => {
   return discounts?.[itemId] ?? 10;
 };
 
+// 折扣归一化（同步提交时使用）：非有效数字或越界一律夹到 1~10
+const normalizeDiscount = (v) => {
+  const n = Number(v);
+  return Math.max(1, Math.min(10, Number.isFinite(n) && n >= 1 ? n : 10));
+};
+
 // 设置折扣值（显式赋值确保响应式更新）
-const setDiscount = (discounts, itemId, val) => {
-  const num = (val != null && val !== '') ? Number(val) : 10;
-  discounts[itemId] = Math.max(1, Math.min(10, isNaN(num) ? 10 : num));
+// commit=false：输入过程中存原始值（允许空串/中途值），避免受控回显导致无法删除、卡在 105 等问题
+// commit=true ：失焦提交时夹到 1~10
+const setDiscount = (discounts, itemId, val, commit = false) => {
+  if (!discounts) return;
+  if (commit) {
+    discounts[itemId] = normalizeDiscount(val);
+  } else {
+    discounts[itemId] = (val === '' || val == null) ? '' : Number(val);
+  }
 };
 
 // 同步采购清单到游戏
@@ -21880,7 +21913,7 @@ const syncPurchaseToGame = async () => {
   syncPurchaseBusy.value = true;
   try {
     const discounts = currentSettings.purchaseDiscounts || {};
-    const purchaseItemList = purchaseList.map(id => ({ itemId: id, discount: discounts[id] ?? 10 }));
+    const purchaseItemList = purchaseList.map(id => ({ itemId: id, discount: normalizeDiscount(discounts[id]) }));
     const purchaseCnt = currentSettings.purchaseCnt ?? 15;
     await tokenStore.sendMessageWithPromise(tokenId, 'store_setpurchase', { purchaseItemList, purchaseCnt }, 8000);
     message.success(`采购清单已同步到游戏 (${purchaseItemList.length}项, 次数${purchaseCnt})`);
@@ -21923,7 +21956,7 @@ const batchSyncPurchaseToGame = async () => {
       await new Promise(r => setTimeout(r, 2000));
 
       const discounts = settings.purchaseDiscounts || {};
-      const purchaseItemList = purchaseList.map(id => ({ itemId: id, discount: discounts[id] ?? 10 }));
+      const purchaseItemList = purchaseList.map(id => ({ itemId: id, discount: normalizeDiscount(discounts[id]) }));
       const purchaseCnt = settings.purchaseCnt ?? 15;
       await tokenStore.sendMessageWithPromise(tokenId, 'store_setpurchase', { purchaseItemList, purchaseCnt }, 8000);
       addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 采购清单同步成功 (${purchaseItemList.length}项, 次数${purchaseCnt})`, type: "success" });
@@ -21949,6 +21982,19 @@ const batchPurchaseList = ref([]);
 const batchPurchaseDiscounts = ref({});
 const batchPurchaseCnt = ref(15);
 const batchPurchaseSyncing = ref(false);
+
+// ====== 批量消耗活动兑换：金道具ID（与消耗活动卡片共享 localStorage，可在此保存）======
+// 数量为 0 的商品，将按每个账号背包中该金道具ID的实际数量购买
+const batchExchangeGoldItemId = ref(Number(localStorage.getItem('consume_gold_item_id')) || 5280);
+watch(batchExchangeGoldItemId, (v) => {
+  localStorage.setItem('consume_gold_item_id', String(Number(v) || 5280));
+});
+// 是否启动执行里程碑逻辑（默认不勾选；不勾选则不领取里程碑进度奖励）
+const batchExchangeRunMilestone = ref(localStorage.getItem('consume_run_milestone') === 'true');
+watch(batchExchangeRunMilestone, (v) => {
+  localStorage.setItem('consume_run_milestone', v ? 'true' : 'false');
+});
+
 
 // 打开弹窗：从第一个勾选账号读取现有配置作为默认值
 const openBatchPurchaseConfig = () => {
@@ -22018,7 +22064,7 @@ const applyBatchPurchaseConfig = async () => {
 
       const purchaseItemList = batchPurchaseList.value.map(id => ({
         itemId: id,
-        discount: batchPurchaseDiscounts.value[id] ?? 10,
+        discount: normalizeDiscount(batchPurchaseDiscounts.value[id]),
       }));
       await tokenStore.sendMessageWithPromise(tokenId, 'store_setpurchase', {
         purchaseItemList,
@@ -22193,7 +22239,8 @@ const batchNightmareChallengePresets = async (silent, taskRecordIndex = -1) => {
   const delay = (ms) => new Promise(r => setTimeout(r, ms));
   const activeBattles = [];
   _activeNightmareBattles = activeBattles; // ✅ 暴露给模块级，便于外层超时传导停止
-  const MAX_RETRY = 2; // 每个预设最多重试2次
+  // ✅ 失败重试次数：读取卡片「十殿挑战」里配置的「失败重试」次数（localStorage 共享，默认1，0=不重试）
+  const MAX_RETRY = getNightmareFailRetryLimit();
   const retryCountMap = new Map(); // presetId → 重试次数
 
   // ====== 跨标签页协调机制 ======
@@ -22257,6 +22304,24 @@ const batchNightmareChallengePresets = async (silent, taskRecordIndex = -1) => {
   try { sessionStorage.removeItem('nightmare-batch-battles'); } catch { /* ignore */ }
 
   // ====== 单预设执行函数（初始执行和重试共用） ======
+  // 与卡片 NightmareChallengeCard 一致：从 matchteam_getroleteaminfo 响应中严格按 teamCfgId=1
+  // 查找十殿阎罗队伍，避免星级队伍（teamCfgId=7 等）数据污染，导致残留队伍被错误解散
+  const findNightmareTeamId = (roleTeamRes) => {
+    if (!roleTeamRes) return null;
+    if (roleTeamRes.teamInfo?.teamCfgId === 1 && roleTeamRes.teamInfo?.teamId) {
+      return roleTeamRes.teamInfo.teamId;
+    }
+    const gDMTData = roleTeamRes.roleMTData?.gDMTData || {};
+    for (const key of Object.keys(gDMTData)) {
+      const td = gDMTData[key];
+      if (td?.teamCfgId === 1 && td?.teamId) return td.teamId;
+    }
+    if (roleTeamRes.roleMTData?.teamInfo?.teamCfgId === 1) {
+      return roleTeamRes.roleMTData.teamInfo.teamId;
+    }
+    return null;
+  };
+
   const executeOnePreset = async (preset, label, presetIndex = -1) => {
     const captainTokenId = preset.captainTokenId;
     const captainToken = tokenStore.gameTokens.find(t => t.id === captainTokenId);
@@ -22308,6 +22373,27 @@ const batchNightmareChallengePresets = async (silent, taskRecordIndex = -1) => {
       return null;
     }
 
+    // 2b. 切换队长十殿阵容（与卡片初始化对齐：预设槽位优先，其次账号「每日设置」里的十殿阵容。
+    //     此前只给队员切阵容，队长从未切换，导致队长用哪个阵容打十殿全凭账号当前槽位）
+    if (preset.usePresetTeam !== false) {
+      let formation = preset.teamSlots?.[captainTokenId];
+      if (!formation) {
+        try {
+          const settings = JSON.parse(localStorage.getItem(`daily-settings:${captainTokenId}`) || '{}');
+          const nm = settings.nightmareFormation;
+          if (nm >= 1 && nm <= 6) formation = nm;
+        } catch { /* ignore */ }
+      }
+      if (formation) {
+        try {
+          await tokenStore.sendMessageWithPromise(
+            captainTokenId, 'presetteam_saveteam', { teamId: formation }, 8000
+          );
+          addLog({ time: new Date().toLocaleTimeString(), message: `[${captainToken.name}] 队长已切换到十殿阵容槽位 ${formation}`, type: 'info' });
+        } catch { /* 切换失败不阻塞 */ }
+      }
+    }
+
     // 3. 检查现有队伍和战斗房间
     let teamId = '';
     let hasActiveBattle = false;
@@ -22324,14 +22410,14 @@ const batchNightmareChallengePresets = async (silent, taskRecordIndex = -1) => {
       return null;
     }
 
-    // 3b. 查询队长是否有队伍
+    // 3b. 查询队长是否有队伍（严格按 teamCfgId=1 过滤，星级队伍不会被判为十殿队伍而遭误解散）
     let existingTeamId = null;
     try {
       const roleTeamRes = await tokenStore.sendMessageWithPromise(
         captainTokenId, 'matchteam_getroleteaminfo',
         { roleID: Number(captainRoleId) }, 10000
       );
-      existingTeamId = roleTeamRes?.teamInfo?.teamId;
+      existingTeamId = findNightmareTeamId(roleTeamRes);
     } catch { /* 无队伍 */ }
 
     // 3c. 独立检查是否有进行中的战斗房间（无论是否有队伍）
@@ -22348,10 +22434,63 @@ const batchNightmareChallengePresets = async (silent, taskRecordIndex = -1) => {
     } catch { /* 没有战斗房间 */ }
 
     if (existingRoomId) {
-      addLog({ time: new Date().toLocaleTimeString(), message: `✅ 发现进行中的战斗 RoomId: ${existingRoomId}，接管继续挑战`, type: 'success' });
-      teamId = existingTeamId ? String(existingTeamId) : '';
-      hasActiveBattle = true;
-    } else if (existingTeamId) {
+      // 接管前校验队长身份（与卡片对齐）：若队长账号只是别人房间的队员，不能接管
+      let isRoomLeader = true;
+      if (existingTeamId) {
+        try {
+          const teamInfoRes = await tokenStore.sendMessageWithPromise(
+            captainTokenId, 'matchteam_getteaminfo',
+            { teamId: existingTeamId }, 10000
+          );
+          const leaderId = String(teamInfoRes?.teamInfo?.leaderId || '');
+          if (leaderId && leaderId !== String(captainRoleId)) {
+            isRoomLeader = false;
+          }
+        } catch { /* 查不到详情，按可接管处理 */ }
+      }
+      if (!isRoomLeader) {
+        // 本账号是别人房间的队员：先退出该队伍，再走「新建自己的队伍」分支（与卡片一致）
+        addLog({ time: new Date().toLocaleTimeString(), message: `RoomId: ${existingRoomId} 属于他人队伍且本账号为队员，先退出再加入自己的队伍`, type: 'warning' });
+        try {
+          if (existingTeamId) {
+            await tokenStore.sendMessageWithPromise(
+              captainTokenId, 'matchteam_leave', { teamId: Number(existingTeamId) }, 10000
+            );
+          }
+        } catch { /* 退出失败忽略，继续 */ }
+        await delay(1000);
+        existingRoomId = null;
+        existingTeamId = null;
+      } else {
+        addLog({ time: new Date().toLocaleTimeString(), message: `✅ 发现进行中的战斗 RoomId: ${existingRoomId}，接管继续挑战`, type: 'success' });
+        teamId = existingTeamId ? String(existingTeamId) : '';
+        hasActiveBattle = true;
+      }
+    }
+    if (!hasActiveBattle && existingTeamId) {
+      // 解散前校验队长身份（与卡片一致）：本账号若只是队员（队伍是别人的），不能解散，也不能重建新队
+      let isTeamLeader = true;
+      try {
+        const teamInfoRes = await tokenStore.sendMessageWithPromise(
+          captainTokenId, 'matchteam_getteaminfo',
+          { teamId: existingTeamId }, 10000
+        );
+        const leaderId = String(teamInfoRes?.teamInfo?.leaderId || '');
+        if (leaderId && leaderId !== String(captainRoleId)) {
+          isTeamLeader = false;
+        }
+      } catch { /* 查不到详情，按残留队伍处理 */ }
+      if (!isTeamLeader) {
+        // 非队长：退出他人队伍后继续创建自己的队伍（与卡片一致，而非整段跳过）
+        addLog({ time: new Date().toLocaleTimeString(), message: `队伍 ${existingTeamId} 的队长不是本账号，退出该队伍后创建自己的房间`, type: 'warning' });
+        try {
+          await tokenStore.sendMessageWithPromise(
+            captainTokenId, 'matchteam_leave', { teamId: Number(existingTeamId) }, 10000
+          );
+        } catch { /* 忽略 */ }
+        await delay(1000);
+        existingTeamId = null; // 进入「新建队伍」分支
+      } else {
       addLog({ time: new Date().toLocaleTimeString(), message: `发现过期残留队伍 TeamId: ${existingTeamId}，正在解散...`, type: 'warning' });
       try {
         await tokenStore.sendMessageWithPromise(
@@ -22368,6 +22507,7 @@ const batchNightmareChallengePresets = async (silent, taskRecordIndex = -1) => {
         }
       }
       await delay(1000);
+      }
     }
 
     // 4. 创建房间（如果没有活跃战斗）
@@ -22387,9 +22527,33 @@ const batchNightmareChallengePresets = async (silent, taskRecordIndex = -1) => {
         );
         teamId = String(createResp?.teamInfo?.teamId || '');
         if (!teamId) {
-          addLog({ time: new Date().toLocaleTimeString(), message: '创建房间失败，跳过预设', type: 'error' });
-          clearPresetRunning(preset.id);
-          return null;
+          // 与卡片一致：创建失败先查旧队伍→解散→重试一次，仍失败才跳过
+          addLog({ time: new Date().toLocaleTimeString(), message: '创建房间未返回 TeamId，尝试查询并解散旧队伍后重试...', type: 'warning' });
+          try {
+            const roleTeamRes = await tokenStore.sendMessageWithPromise(
+              captainTokenId, 'matchteam_getroleteaminfo',
+              { roleID: Number(captainRoleId) }, 10000
+            );
+            const oldTeamId = findNightmareTeamId(roleTeamRes);
+            if (oldTeamId) {
+              await tokenStore.sendMessageWithPromise(
+                captainTokenId, 'matchteam_dismiss', { teamId: Number(oldTeamId) }, 10000
+              );
+              await delay(1000);
+              const retryResp = await tokenStore.sendMessageWithPromise(
+                captainTokenId, 'matchteam_create',
+                { teamCfgId: 1, setting: { name: '十殿先锋队', notice: '', secret: 1, apply: 0, applyList: [] }, param: 0, custom: {}, extParam: 0 }, 10000
+              );
+              teamId = String(retryResp?.teamInfo?.teamId || '');
+            }
+          } catch (retryErr) {
+            addLog({ time: new Date().toLocaleTimeString(), message: `查询/解散旧队伍异常: ${retryErr.message || retryErr}`, type: 'error' });
+          }
+          if (!teamId) {
+            addLog({ time: new Date().toLocaleTimeString(), message: '创建房间失败，跳过预设', type: 'error' });
+            clearPresetRunning(preset.id);
+            return null;
+          }
         }
         addLog({ time: new Date().toLocaleTimeString(), message: `房间创建成功 TeamId: ${teamId}`, type: 'success' });
       } catch (err) {
@@ -22457,11 +22621,26 @@ const batchNightmareChallengePresets = async (silent, taskRecordIndex = -1) => {
               }
             }
           }
-          await delay(1000);
+          await delay(2000); // 入房后等待服务器完成登记，过早准备会报 7100110
 
-          await tokenStore.sendMessageWithPromise(
-            tid, 'matchteam_memberprepare', { teamId: Number(teamId) }, 10000
-          );
+          // 准备指令偶发因入房登记未完成而失败，重试 3 次（每次间隔 2 秒）
+          let prepared = false;
+          for (let prepareAttempt = 0; prepareAttempt < 3 && !prepared; prepareAttempt++) {
+            try {
+              await tokenStore.sendMessageWithPromise(
+                tid, 'matchteam_memberprepare', { teamId: Number(teamId) }, 10000
+              );
+              prepared = true;
+            } catch (prepareErr) {
+              const prepareMsg = prepareErr.message || String(prepareErr);
+              if (prepareAttempt < 2) {
+                addLog({ time: new Date().toLocaleTimeString(), message: `[${name}] 准备失败(${prepareMsg})，2秒后重试...`, type: 'warning' });
+                await delay(2000);
+              } else {
+                throw prepareErr;
+              }
+            }
+          }
           addLog({ time: new Date().toLocaleTimeString(), message: `[${name}] 加入并准备成功`, type: 'success' });
         } catch (err) {
           addLog({ time: new Date().toLocaleTimeString(), message: `[${name}] 操作失败: ${err.message || err}`, type: 'warning' });
@@ -22485,16 +22664,68 @@ const batchNightmareChallengePresets = async (silent, taskRecordIndex = -1) => {
     let roomId = existingRoomId;
 
     if (!roomId) {
-      try {
-        const openResp = await tokenStore.sendMessageWithPromise(
-          captainTokenId, 'matchteam_openteam',
-          { teamId: Number(teamId) }, 10000
-        );
-        roomId = openResp?.roomId || openResp?.roomid || openResp?.roomInfo?.roomId || null;
-      } catch (err) {
-        addLog({ time: new Date().toLocaleTimeString(), message: `开启房间失败: ${err.message || err}`, type: 'error' });
-        clearPresetRunning(preset.id);
-        return null;
+      // 重新准备所有队员（用于 7100050 / 7100100「有成员未处于准备状态」时补准备）
+      const rePrepareMembers = async () => {
+        for (const tid of memberTokenIds) {
+          const token = tokenStore.gameTokens.find(t => t.id === tid);
+          const mName = token ? token.name : tid.slice(0, 8);
+          if (tokenStore.getWebSocketStatus(tid) !== 'connected') {
+            tokenStore.createWebSocketConnection(tid, token.token, token.wsUrl || null).catch(() => {});
+            let r = 0;
+            while (tokenStore.getWebSocketStatus(tid) !== 'connected' && r < 20) { await delay(1000); r++; }
+          }
+          if (tokenStore.getWebSocketStatus(tid) !== 'connected') {
+            addLog({ time: new Date().toLocaleTimeString(), message: `[${mName}] 补准备时连接失败，跳过`, type: 'warning' });
+            continue;
+          }
+          // 重新加入（已在房间会返回 7100020，忽略即可）
+          try {
+            await tokenStore.sendMessageWithPromise(tid, 'matchteam_join', { teamId: Number(teamId) }, 10000);
+          } catch { /* 7100020 已在房间，忽略 */ }
+          await delay(2000); // 入房后等待登记，避免 7100110
+          // 重新准备（3 次重试）
+          let ok = false;
+          for (let pa = 0; pa < 3 && !ok; pa++) {
+            try {
+              await tokenStore.sendMessageWithPromise(tid, 'matchteam_memberprepare', { teamId: Number(teamId) }, 10000);
+              ok = true;
+            } catch (pe) {
+              if (pa < 2) { await delay(2000); } else { addLog({ time: new Date().toLocaleTimeString(), message: `[${mName}] 补准备失败(${pe.message || pe})`, type: 'warning' }); }
+            }
+          }
+          if (ok) addLog({ time: new Date().toLocaleTimeString(), message: `[${mName}] 已重新准备`, type: 'info' });
+          // 补准备后按原逻辑断连（避免连接堆积；准备态为服务端状态，断连不影响开房）
+          try { await tokenStore.closeWebSocketConnection(tid); } catch { /* ignore */ }
+        }
+      };
+
+      // 等待所有队员准备状态在服务器侧生效，避免过早开房报 7100100
+      await delay(2000);
+      let openOk = false;
+      for (let openAttempt = 0; openAttempt < 3 && !openOk; openAttempt++) {
+        try {
+          const openResp = await tokenStore.sendMessageWithPromise(
+            captainTokenId, 'matchteam_openteam',
+            { teamId: Number(teamId) }, 10000
+          );
+          roomId = openResp?.roomId || openResp?.roomid || openResp?.roomInfo?.roomId || null;
+          openOk = !!roomId;
+        } catch (err) {
+          const openMsg = err.message || String(err);
+          if (openAttempt < 2) {
+            if (openMsg.includes('7100050') || openMsg.includes('7100100')) {
+              addLog({ time: new Date().toLocaleTimeString(), message: `开启房间失败(${openMsg})：疑似有成员未准备，重新准备成员后重试...`, type: 'warning' });
+              await rePrepareMembers();
+            } else {
+              addLog({ time: new Date().toLocaleTimeString(), message: `开启房间失败(${openMsg})，2秒后重试...`, type: 'warning' });
+            }
+            await delay(2000);
+          } else {
+            addLog({ time: new Date().toLocaleTimeString(), message: `开启房间失败: ${openMsg}`, type: 'error' });
+            clearPresetRunning(preset.id);
+            return null;
+          }
+        }
       }
 
       if (!roomId && captainRoleId) {
@@ -22646,8 +22877,10 @@ const batchNightmareChallengePresets = async (silent, taskRecordIndex = -1) => {
       );
       for (const fb of failedBattles) {
         const currentRetries = retryCountMap.get(fb.preset.id) || 0;
-        // 实力不足/无可用成员类失败，重试只会浪费挑战次数，直接跳过
-        if (['retry_limit_reached', 'no_available_members'].includes(fb.failReason)) {
+        // 以下情况重试无意义/有风险，直接跳过：
+        // - 实力不足/无可用成员：重试只会浪费挑战次数
+        // - 连接/网络类（被其它设备挤掉连接、断网等）：重试会重开房间与另一台设备抢队长，应等待连接恢复而非重挑战
+        if (['retry_limit_reached', 'no_available_members'].includes(fb.failReason) || isConnectionError({ reason: fb.failReason, message: fb.failReason })) {
           fb._retried = true;
           addLog({ time: new Date().toLocaleTimeString(), message: `⏹ 预设「${fb.preset.name}」失败原因 ${fb.failReason}，重试无法解决，不再重试`, type: 'warning' });
           continue;
@@ -22912,8 +23145,6 @@ const startBatch = async () => {
   shouldStop.value = false;
   // ✅ 修复：手动批量任务开始时也更新 lastTaskExecution，防止 healthCheck 误判为卡死
   lastTaskExecution = Date.now();
-  // 任务开始时重置用户手动关闭标记，允许新的任务使用自动滚动
-  userManuallyDisabledScroll.value = false;
   // 不再重置logs数组，保留之前的日志
   // logs.value = [];
 

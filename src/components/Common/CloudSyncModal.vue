@@ -105,8 +105,8 @@
               <div class="cs-row-name">
                 <span class="cs-row-title">{{ cfg.name }}</span>
                 <n-tag v-if="cfg.name === deviceName" size="tiny" type="primary" :bordered="false">本机</n-tag>
+                <span class="cs-row-time">{{ cfg.updatedAt ? formatTime(cfg.updatedAt) : "未记录" }}</span>
               </div>
-              <div class="cs-row-time">{{ formatTime(cfg.updatedAt) }}</div>
             </div>
             <div class="cs-row-actions">
               <n-button size="tiny" type="warning" :disabled="!approved" :loading="pullingName === cfg.name" @click="handleRestore(cfg)">恢复</n-button>
@@ -568,8 +568,9 @@ const handleLogout = () => {
   max-width: 180px;
 }
 .cs-row-time {
-  margin-top: 2px;
+  flex-shrink: 0;
   font-size: 11px;
+  font-weight: 400;
   color: var(--text-tertiary, #999);
 }
 .cs-row-actions {

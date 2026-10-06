@@ -32,6 +32,27 @@ function canAct(role) {
 }
 
 /**
+ * 读取角色剩余复活倒计时（秒）。死亡后角色停在 die 状态直到倒计时结束才自动复活，
+ * 盐场死亡复活常见 30~60s。必须按真实倒计时等待，不能只等固定 30s 就放弃。
+ * 对齐自动盐场.js getReviveLeftSeconds：优先取 reviveTime / endDieTime，
+ * 回退到 serverData._serverData.reviveTime（秒或毫秒时间戳）。
+ */
+function getReviveLeftSeconds(role) {
+  if (!role) return 0;
+  const nowMs = Date.now();
+  const direct = Number(role.reviveTime ?? role.serverData?.reviveTimeLeft ?? role._serverData?.reviveTimeLeft ?? 0);
+  if (Number.isFinite(direct) && direct > 0 && direct < 86400) return Math.ceil(direct);
+  const endMs = Number(role.endDieTime || 0);
+  if (Number.isFinite(endMs) && endMs > nowMs) return Math.ceil((endMs - nowMs) / 1000);
+  const reviveTime = Number(role.serverData?.reviveTime ?? role._serverData?.reviveTime ?? 0);
+  if (Number.isFinite(reviveTime) && reviveTime > 0) {
+    const end = reviveTime > 1e10 ? reviveTime : reviveTime * 1000;
+    if (end > nowMs) return Math.ceil((end - nowMs) / 1000);
+  }
+  return 0;
+}
+
+/**
  * 官方 LWPlayerStateType：
  *   watching(观战/未布阵进场) / idle / march / combat / die / teaming / resurrect / over / observing
  * "已布阵进场" = 角色已出现在战场 roles 里且状态不再是 watching。
@@ -92,6 +113,11 @@ class SaltFieldWSClient {
     this.messageListener = null;
     this.onDisconnect = null;
     this.onError = null;
+
+    // ✅ 断线自动重连状态（批量轮转常跑 1 小时，专用战场 WS 会被服务端踢闲置/网络抖动断开）
+    this.manualClose = false;   // 主动 disconnect() 时置 true，避免误重连
+    this.reconnecting = false;  // 重连进行中标记（防止循环顶部重复触发）
+    this.maxReconnect = 6;      // 单次刨地允许的最大连续重连次数
   }
 
   async init() {
@@ -100,6 +126,21 @@ class SaltFieldWSClient {
         + `?p=${encodeURIComponent(this.token)}`
         + `&e=x&sid2=${this.sid}&lang=chinese&sid2=${this.sid}`;
 
+      // ✅ 重连时先剥掉旧 socket 的事件与句柄，避免旧 onclose 在重连成功后
+      //   又把 connected 翻回 false（导致下一轮循环误判断线反复重连）
+      if (this.socket) {
+        try {
+          this.socket.onopen = null;
+          this.socket.onerror = null;
+          this.socket.onclose = null;
+          this.socket.onmessage = null;
+          this.socket.close();
+        } catch (e) { /* 忽略关闭异常 */ }
+      }
+      this.manualClose = false;
+      this.connected = false;
+      this.seq = 0;
+      this.ack = 0;
       this.socket = new WebSocket(url);
       // ★ 关键：必须按 ArrayBuffer 接收二进制消息，否则默认 binaryType='blob'
       //   服务器回包会变成 Blob，导致解析不到 packet（Cannot read '_raw'）
@@ -411,12 +452,33 @@ class SaltFieldWSClient {
   }
 
   disconnect() {
+    this.manualClose = true;
     if (this.socket) {
       try { this.socket.close(); } catch {}
       this.socket = null;
     }
     this.connected = false;
     this._clearTimers();
+  }
+
+  /**
+   * ✅ 断线重连：复用同一 token/sid/battlefieldId 重建专用战场 WS。
+   *    账号仍留在战场内（掉的是控制连接，不是游戏内出战场），重连后拉全量即可继续刨地，
+   *    无需重新进场/布阵。manualClose 时返回 false（不重连）。
+   * @returns {Promise<boolean>} 重连并建连成功返回 true
+   */
+  async reconnect() {
+    if (this.manualClose) return false;
+    if (this.reconnecting) return false;
+    this.reconnecting = true;
+    try {
+      await this.init();
+      return this.connected;
+    } catch (e) {
+      return false;
+    } finally {
+      this.reconnecting = false;
+    }
   }
 }
 
@@ -631,6 +693,7 @@ function findFoeOnTile(key, snapshot, myCodeId, myLegionId) {
   for (const [codeId, role] of Object.entries(snapshot.roles || {})) {
     if (String(codeId) === String(myCodeId)) continue;
     if (isDead(role)) continue;
+    if (isFighting(role)) continue;   // 已在战斗中的敌人无法再被发起战斗（服务端回 3000070 战斗状态不满足）
     const pos = rolePos(role);
     if (!pos || tileKey(pos.x, pos.y) !== key) continue;
     const lg = roleLegionId(role);
@@ -1279,21 +1342,63 @@ export function createTasksSaltField(deps) {
       });
       
       while (!stopFlag.value && (skipWindowCheck || inSaltFieldWindow()) && digCount < maxDigs) {
-        const myRole = snapshot.roles[myCodeId];
-              
-        // ✅ 检查角色是否死亡（自动等待复活）
-        if (myRole && isDead(myRole)) {
-          addLog({ time: new Date().toLocaleTimeString(), message: `${name} ⚠ 检测到角色死亡，等待复活...`, type: "warning" });
-          for (let i = 0; i < 60; i++) { // 最多等 30 秒
-            await safeDelay(500);
-            const updatedRole = snapshot.roles[myCodeId];
-            if (updatedRole && canAct(updatedRole)) break;
-            if (stopFlag.value) break;
+        // ★ 专用战场 WS 断线自动重连：批量轮转常跑 1 小时，服务端会踢闲置/网络抖动会断，
+        //   原实现无重连导致整批账号"连接异常"失败。账号仍留在战场内（掉的是控制连接），
+        //   重连后拉全量战场即可继续刨地，无需重新进场/布阵。
+        if (wsClient && !wsClient.connected && !wsClient.reconnecting && !wsClient.manualClose) {
+          addLog({ time: new Date().toLocaleTimeString(), message: `${name} ⚠ 战场连接已断开，尝试自动重连...`, type: "warning" });
+          let reconnected = false;
+          for (let ra = 1; ra <= wsClient.maxReconnect && !stopFlag.value; ra++) {
+            await safeDelay(1000);
+            try { if (await wsClient.reconnect()) { reconnected = true; break; } } catch (e) {}
+            if (ra < wsClient.maxReconnect) {
+              addLog({ time: new Date().toLocaleTimeString(), message: `${name} 第${ra}次重连失败，1s 后重试`, type: "warning" });
+            }
           }
-          if (!canAct(snapshot.roles[myCodeId])) {
-            addLog({ time: new Date().toLocaleTimeString(), message: `${name} ❌ 角色无法复活，终止任务`, type: "error" });
+          if (!reconnected) {
+            addLog({ time: new Date().toLocaleTimeString(), message: `${name} ❌ 重连失败，终止刨地`, type: "error" });
             return false;
           }
+          // 重连成功后拉一次全量战场刷新快照（角色仍在战场内，myCodeId 不变）
+          try { wsClient.send('war_getbattlefieldinfo', {}); } catch (e) {}
+          await safeDelay(1000);
+          addLog({ time: new Date().toLocaleTimeString(), message: `${name} ✅ 战场连接已恢复，继续刨地`, type: "success" });
+        }
+
+        const myRole = snapshot.roles[myCodeId];
+              
+        // ✅ 检查角色是否死亡（按真实复活倒计时等待，参考自动盐场.js resurrect()）
+        if (myRole && isDead(myRole)) {
+          const left0 = getReviveLeftSeconds(myRole);
+          addLog({ time: new Date().toLocaleTimeString(), message: `${name} ⚠ 检测到角色死亡，等待复活（预计 ${left0 > 0 ? left0 + 's' : '未知'}）...`, type: "warning" });
+          // 死亡后角色停在 die 状态直到复活倒计时结束才自动复活（盐场常见 30~60s）。
+          // 原实现只等固定的 30s 且等待期间从不刷新战场，倒计时一长就误判"无法复活"终止任务。
+          // 改为：主动轮询战场全量 + 按真实倒计时等待，最多等 120s（单次盐场复活上限）。
+          let revived = false;
+          let lastLoggedLeft = -1;
+          for (let i = 0; i < 240 && !stopFlag.value; i++) { // 240 * 500ms = 120s
+            if (i % 4 === 0) { // 每 2s 主动拉一次全量战场，刷新死亡/复活状态与倒计时
+              try { wsClient.send('war_getbattlefieldinfo', {}); } catch (e) {}
+            }
+            await safeDelay(500);
+            const updatedRole = snapshot.roles[myCodeId];
+            if (updatedRole && canAct(updatedRole)) { revived = true; break; }
+            const left = updatedRole ? getReviveLeftSeconds(updatedRole) : 0;
+            if (left > 0 && left !== lastLoggedLeft && i % 4 === 0) {
+              lastLoggedLeft = left;
+              addLog({ time: new Date().toLocaleTimeString(), message: `${name} ⏳ 复活倒计时 ${left}s`, type: "info" });
+            }
+          }
+          const revivedRole = snapshot.roles[myCodeId];
+          if (!revived || !revivedRole || !canAct(revivedRole)) {
+            addLog({ time: new Date().toLocaleTimeString(), message: `${name} ❌ 角色无法复活（倒计时未归零或已超时），终止任务`, type: "error" });
+            return false;
+          }
+          // ★ 复活后服务端会重置布阵状态（参考自动盐场.js tick()：wasDead → deployOnce('复活后', force)）。
+          //   若不重新布阵，后续 war_startattackbuilding / war_startmarch 会一直返回 3000560(ErrorDeploy)，
+          //   表现为"复活后卡在刨地/行军、目标被反复拉黑"。这里在复活后立刻恢复布阵。
+          addLog({ time: new Date().toLocaleTimeString(), message: `${name} ✅ 已复活，重新布阵以恢复刨地`, type: "success" });
+          try { await redeployTeam(); } catch (e) { /* 布阵为空等情况忽略 */ }
         }
               
         // ★ 坐标归一化（{x,y} / [x,y] / "x_y"）：识别不了自己位置时也识别不了"已站在建筑上"
@@ -1360,10 +1465,12 @@ export function createTasksSaltField(deps) {
           const nowTs = Date.now();
           // ① 同格有敌方角色 → 先开战（官方 sendStartBattle({battlefieldId, targetCodeId})）
           const foe = findFoeOnTile(standKey, snapshot, myCodeId, myLegionId);
-          if (foe) {
+          // 开战前确认自己处于可行动(idle)状态：否则服务端回 3000070 战斗状态不满足。
+          // （marching/fighting/dead 已在前面被拦截，这里挡掉 teaming/watching 等非常规态）
+          if (foe && canAct(myRole)) {
             digTileKey = null;
             digTileAttempts = 0;
-            if (nowTs - lastTileActionAt >= 1500) {
+            if (nowTs - lastTileActionAt >= 2500) {   // 对齐参考 attackCooldownMs，避免高频重发被服务端节流
               lastTileActionAt = nowTs;
               try {
                 await sendWithPromise('war_startbattle', {
@@ -1424,6 +1531,22 @@ export function createTasksSaltField(deps) {
                 });
               }
             } catch (e) {
+              // ★ 3000560(ErrorDeploy)：布阵/进场状态被重置（最常见是阵亡复活），
+              //   不是建筑本身的问题 —— 重新布阵后重试，不要拉黑目标，否则会"复活后一直卡死"
+              if (isDeployError(e) && deployRetryCount < 3) {
+                deployRetryCount++;
+                addLog({
+                  time: new Date().toLocaleTimeString(),
+                  message: `${name} ⚠ 刨地被拒(3000560 ErrorDeploy)：识别为"布阵状态被重置"，重新布阵后重试（第${deployRetryCount}次）`,
+                  type: "warning",
+                });
+                try { await redeployTeam(); } catch (e2) { /* 忽略布阵异常 */ }
+                digFailCount.delete(standKey);
+                digTileKey = null;
+                digTileAttempts = 0;
+                await safeDelay(1200);
+                continue;
+              }
               const fails = (digFailCount.get(standKey) || 0) + 1;
               digFailCount.set(standKey, fails);
               addLog({

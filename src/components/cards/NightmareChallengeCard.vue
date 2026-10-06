@@ -72,6 +72,19 @@
             />
             <span class="ctrl-label">秒</span>
           </div>
+          <div class="captain-ctrl-item" title="挑战失败后自动重新挑战的次数（0=不重试），定时任务的十殿预设同样生效">
+            <span class="ctrl-label">失败重试</span>
+            <n-input-number
+              v-model:value="failRetryLimit"
+              :min="0"
+              :max="10"
+              :step="1"
+              size="tiny"
+              style="width: 70px;"
+              @update:value="onFailRetryLimitChange"
+            />
+            <span class="ctrl-label">次</span>
+          </div>
           <n-tag type="success" v-if="teamId" size="small">
             TeamId: {{ teamId }}
           </n-tag>
@@ -441,7 +454,7 @@ import { useRouter } from "vue-router";
 import { useTokenStore } from "@/stores/tokenStore";
 import { useMessage } from "naive-ui";
 import NightmarePreset from "./NightmarePreset.vue";
-import { NightmareAutoBattleService } from "@/utils/nightmareAutoBattle";
+import { NightmareAutoBattleService, getNightmareFailRetryLimit, isConnectionError } from "@/utils/nightmareAutoBattle";
 
 // 模块级变量：跨组件 remount 持久化后台战斗实例
 if (!window.__nightmareActiveBattles) {
@@ -718,6 +731,15 @@ const setupCrossTabSync = () => {
   return () => window.removeEventListener('storage', handleStorage);
 };
 const isBackgroundMode = ref(true); // 后台执行 / 前台观看
+
+// 挑战失败后自动重新挑战次数（0=不重试，默认1），持久化到 localStorage，
+// 定时任务的十殿预设通过 getNightmareFailRetryLimit() 读取同一配置
+const failRetryLimit = ref(getNightmareFailRetryLimit());
+const onFailRetryLimitChange = (val) => {
+  try {
+    localStorage.setItem('nightmare-fail-retry-limit', String(val ?? 1));
+  } catch { /* ignore */ }
+};
 
 /**
  * 从 matchteam_getroleteaminfo 响应中查找十殿阎罗队伍（teamCfgId=1）
@@ -1935,18 +1957,33 @@ const joinAndReady = async (explicitMembers) => {
               throw joinErr; // 其他错误继续抛出
             }
           }
-          addLog(`[${name}] 等待1秒后准备...`);
-          await delay(1000);
+          addLog(`[${name}] 等待2秒后准备...`);
+          await delay(2000);
         } else {
           // 已加入房间 → 只做prepare
           addLog(`[${name}] 已在房间中，直接准备...`);
-          await delay(500);
+          await delay(1000);
         }
-        addLog(`[${name}] 准备 (matchteam_memberprepare)...`);
-        await tokenStore.sendMessageWithPromise(
-          tokenId, "matchteam_memberprepare",
-          { teamId: Number(teamId.value) }, 10000
-        );
+        // 准备指令偶发因入房登记未完成而失败（7100110），重试 3 次（每次 2 秒）
+        let prepared = false;
+        for (let pAttempt = 0; pAttempt < 3 && !prepared; pAttempt++) {
+          try {
+            addLog(`[${name}] 准备 (matchteam_memberprepare)...`);
+            await tokenStore.sendMessageWithPromise(
+              tokenId, "matchteam_memberprepare",
+              { teamId: Number(teamId.value) }, 10000
+            );
+            prepared = true;
+          } catch (prepareErr) {
+            const pMsg = prepareErr.message || String(prepareErr);
+            if (pAttempt < 2) {
+              addLog(`[${name}] 准备失败(${pMsg})，2秒后重试...`, 'warning');
+              await delay(2000);
+            } else {
+              throw prepareErr;
+            }
+          }
+        }
         await fetchBagPillow(tokenId, name);
       });
 
@@ -2194,8 +2231,7 @@ const isStarting = ref(false);
 
 // 预设重试计数器 { presetId: count }
 const presetRetryCount = {};
-// 第 8 关全员阵亡后最大重试次数（0=不重试，1-20=重试次数）
-const MAX_PRESET_RETRY = 0;
+// 失败重试次数改由 UI 配置（failRetryLimit，默认1，0=不重试），卡片与定时任务共用
 
 // 恢复预设组队到UI
 const restorePresetTeamToUI = (preset) => {
@@ -2331,16 +2367,16 @@ const handleBattleError = async (preset, err) => {
     teamMembers.value = [];
     captainRoleId.value = '';
     const retries = presetRetryCount[preset.id] || 0;
-    if (retries < MAX_PRESET_RETRY) {
+    if (retries < failRetryLimit.value) {
       presetRetryCount[preset.id] = retries + 1;
-      addLog(`🔄 第8关全员阵亡，自动重新执行预设「${preset.name}」(第${retries + 1}/${MAX_PRESET_RETRY}次)`, 'warning');
-      message.warning(`第8关全员阵亡，重新执行预设「${preset.name}」(${retries + 1}/${MAX_PRESET_RETRY})`);
+      addLog(`🔄 第8关全员阵亡，自动重新执行预设「${preset.name}」(第${retries + 1}/${failRetryLimit.value}次)`, 'warning');
+      message.warning(`第8关全员阵亡，重新执行预设「${preset.name}」(${retries + 1}/${failRetryLimit.value})`);
       // 移除失败的后台战斗
       activeBattles.value = activeBattles.value.filter(b => b.preset.id !== preset.id);
       // 延迟3秒后重新执行（不清除运行标记，因为会重试）
       setTimeout(() => onPresetExecute(preset), 3000);
     } else {
-      addLog(`❌ 预设「${preset.name}」第8关全员阵亡已达最大重试次数(${MAX_PRESET_RETRY})，停止执行`, 'error');
+      addLog(`❌ 预设「${preset.name}」第8关全员阵亡已达最大重试次数(${failRetryLimit.value})，停止执行`, 'error');
       message.error(`预设「${preset.name}」第8关失败已达上限`);
       delete presetRetryCount[preset.id];
       // 清除跨标签页运行标记
@@ -2350,13 +2386,34 @@ const handleBattleError = async (preset, err) => {
       addCompletedPreset(preset, 'failed', activeBattles.value[idx]?.currentLevel || 8, startTime);
     }
   } else {
-    // 其他失败：清除跨标签页运行标记
-    clearPresetRunning(preset.id);
-    // 🆕 添加失败记录
-    const startTime = activeBattles.value[idx]?.startedAt ? new Date(activeBattles.value[idx].startedAt).getTime() : Date.now() - 60000;
-    addCompletedPreset(preset, 'failed', activeBattles.value[idx]?.currentLevel || 8, startTime);
+    // 其他失败：先区分「连接/网络不稳定」与「真实战斗失败」
+    if (isConnectionError(err)) {
+      // 被其它设备挤掉连接 / 断网：不要当作战斗失败去重开房间（否则会与另一台设备抢房间），
+      // 保留条目，连接恢复后由用户手动「重连继续」（服务内部也会先尝试等待稳定连接再判失败）。
+      addLog(`🔌 预设「${preset.name}」因连接问题中断（${err.message || err}），不触发重挑战，保留以便恢复后继续`, 'warning');
+      if (presetRetryCount[preset.id]) delete presetRetryCount[preset.id];
+      clearPresetRunning(preset.id);
+      const startTime = activeBattles.value[idx]?.startedAt ? new Date(activeBattles.value[idx].startedAt).getTime() : Date.now() - 60000;
+      addCompletedPreset(preset, 'failed', activeBattles.value[idx]?.currentLevel || 8, startTime);
+    } else {
+      // 真实战斗失败：按「失败重试次数」自动重新挑战（默认1次，0=不重试）
+      const otherRetries = presetRetryCount[preset.id] || 0;
+      if (otherRetries < failRetryLimit.value) {
+        presetRetryCount[preset.id] = otherRetries + 1;
+        addLog(`🔄 预设「${preset.name}」挑战失败，自动重新挑战 (第${otherRetries + 1}/${failRetryLimit.value}次)`, 'warning');
+        message.warning(`预设「${preset.name}」挑战失败，重新挑战(${otherRetries + 1}/${failRetryLimit.value})`);
+        // 移除失败的后台战斗后重新执行（不清除运行标记，因为会重试）
+        activeBattles.value = activeBattles.value.filter(b => b.preset.id !== preset.id);
+        setTimeout(() => onPresetExecute(preset), 5000);
+      } else {
+        if (presetRetryCount[preset.id]) delete presetRetryCount[preset.id];
+        clearPresetRunning(preset.id);
+        const startTime = activeBattles.value[idx]?.startedAt ? new Date(activeBattles.value[idx].startedAt).getTime() : Date.now() - 60000;
+        addCompletedPreset(preset, 'failed', activeBattles.value[idx]?.currentLevel || 8, startTime);
+      }
+    }
   }
-  // 其他失败不自动移除，保留"重连继续"按钮
+  // 重试已耗尽或连接类中断时，保留失败战斗条目，保留"重连继续"按钮
 };
 
 const handleBattleStatusChange = (preset, info) => {
@@ -2511,6 +2568,47 @@ const openTeamAndGetRoomId = async (isRetry = false) => {
     return roomId; // 可能为 null
   } catch (err) {
     const errMsg = err.message || String(err);
+    // 7100050/7100100/7100110: 开房时队员准备态未满足（有成员未准备），重新准备成员后重试一次
+    if (!isRetry && (errMsg.includes('7100050') || errMsg.includes('7100100') || errMsg.includes('7100110'))) {
+      addLog(`开房失败(${errMsg})：疑似有成员未准备，重新准备成员...`, 'warning');
+      const members = (teamMembersWithTokens.value || []).slice(1);
+      for (const m of members) {
+        const tid = m?.matchedTokenId;
+        if (!tid) continue;
+        const mName = m?.name || tid.slice(0, 8);
+        if (tokenStore.getWebSocketStatus(tid) !== 'connected') {
+          const tk = tokenStore.gameTokens.find(t => t.id === tid);
+          tokenStore.createWebSocketConnection(tid, tk?.token, tk?.wsUrl || null).catch(() => {});
+          let r = 0;
+          while (tokenStore.getWebSocketStatus(tid) !== 'connected' && r < 20) { await delay(1000); r++; }
+        }
+        if (tokenStore.getWebSocketStatus(tid) !== 'connected') {
+          addLog(`[${mName}] 补准备时连接失败，跳过`, 'warning');
+          continue;
+        }
+        try {
+          await tokenStore.sendMessageWithPromise(tid, 'matchteam_join', { teamId: Number(teamId.value) }, 10000);
+        } catch { /* 已在房间则忽略 */ }
+        await delay(2000);
+        let ok = false;
+        for (let pa = 0; pa < 3 && !ok; pa++) {
+          try {
+            await tokenStore.sendMessageWithPromise(tid, 'matchteam_memberprepare', { teamId: Number(teamId.value) }, 10000);
+            ok = true;
+          } catch (pe) {
+            if (pa < 2) { await delay(2000); } else { addLog(`[${mName}] 补准备失败(${pe.message || pe})`, 'warning'); }
+          }
+        }
+        if (ok) addLog(`[${mName}] 已重新准备`, 'info');
+      }
+      await delay(1000);
+      try {
+        return await openTeamAndGetRoomId(true);
+      } catch (retryErr) {
+        addLog(`开房重试仍失败: ${retryErr.message || retryErr}`, 'error');
+        throw retryErr;
+      }
+    }
     // 7100020: 服务器返回队伍/房间状态异常。此时队员已经 join+prepare，
     // 如果解散并重建队伍，所有队员会丢失，导致后续战斗立即失败。
     // 改为先检查是否已有有效房间，有则复用；无则只重试一次 openteam。

@@ -17,6 +17,7 @@ import {
   releaseProxyFor,
   reportProxyFailure,
   fetchTunnelError,
+  isProxied,
   markProxySuccess,
   switchRouteFor400340,
 } from "@/utils/proxyPool.js";
@@ -1928,6 +1929,11 @@ export const useTokenStore = defineStore("tokens", () => {
       return Promise.reject(new Error(`WebSocket客户端不存在 [${tokenId}]`));
     }
 
+    // ✅ 经代理的链路多了「本地隧道 + 远程代理」一跳，RTT 明显更高，
+    //    5s 默认请求超时在慢代理上极易触发「请求超时」。走代理时把超时下限抬到 15s
+    //    （仅向上取大，不影响调用方显式传的大超时），减少无谓的代理链路请求超时。
+    const effTimeout = isProxied(tokenId) ? Math.max(timeout, 15000) : timeout;
+
     // 为战斗相关命令自动注入 battleVersion
     const battleCommands = [
       "fight_startareaarena",
@@ -1984,7 +1990,7 @@ export const useTokenStore = defineStore("tokens", () => {
     }
 
     try {
-      const result = await client.sendWithPromise(cmd, params, timeout);
+      const result = await client.sendWithPromise(cmd, params, effTimeout);
 
       // 特殊日志：fight_starttower 响应
       if (cmd === "fight_starttower") {
@@ -2026,7 +2032,7 @@ export const useTokenStore = defineStore("tokens", () => {
                 tokenId,
                 cmd,
                 params,
-                timeout,
+                effTimeout,
                 false, // 重试只做一次，避免递归重连
               );
               wsLogger.info(`✅ [400340] 换链路重连后命令成功 [${cmd}] [${tokenId}]`);

@@ -33,6 +33,9 @@ const net = require('net');
 const tls = require('tls');
 const crypto = require('crypto');
 
+// 代理内核（sing-box）管理器：把 ss/vmess/vless/trojan 等转成本地 SOCKS5
+const proxyCore = require('./proxy-core.cjs');
+
 const PORT = Number(process.env.PROXY_TUNNEL_PORT || 1810);
 const HOST = '127.0.0.1';
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
@@ -54,6 +57,10 @@ function parseProxyUrl(raw) {
   try {
     const u = new URL(s);
     const type = u.protocol.replace(':', '').toLowerCase();
+    // 内核协议（ss/vmess/...）：仅记录类型，使用时代由 sing-box 转换
+    if (proxyCore.isCoreScheme(type)) {
+      return { type, host: undefined, port: 0, auth: null, raw: s };
+    }
     if (type !== 'http' && type !== 'socks5' && type !== 'socks') return null;
     const host = u.hostname;
     const port = Number(u.port || (type === 'http' ? 80 : 1080));
@@ -66,6 +73,21 @@ function parseProxyUrl(raw) {
   } catch (e) {
     return null;
   }
+}
+
+// 把任意代理 URL 解析成本隧道能直连的代理对象：
+//   - 空 → 直连（null）
+//   - http/socks5 → 原样
+//   - ss/vmess/... → 经 sing-box 转成的本地 socks5
+async function resolveProxy(raw) {
+  if (!raw || !String(raw).trim()) return null;
+  const p = parseProxyUrl(raw);
+  if (!p) return null;
+  if (proxyCore.isCoreScheme(p.type)) {
+    const local = await proxyCore.resolveCoreProxy(raw);
+    return parseProxyUrl(local); // socks5://127.0.0.1:port → {type:'socks5', host:'127.0.0.1', port}
+  }
+  return p;
 }
 
 function parseTargetUrl(raw) {
@@ -367,10 +389,10 @@ function getTunnelFail(tk) {
 
 // ────────────────────────── 代理订阅抓取 ──────────────────────────
 
-// 本隧道只支持 http / socks5 上游，订阅里这些协议只能跳过
+// 连 sing-box 内核都不支持的协议继续跳过（ss/vmess/vless/trojan/hysteria2/tuic
+// 等已可由内核转换，见 proxy-core.cjs 的 _CORE_SCHEMES）
 const UNSUPPORTED_SCHEMES = new Set([
-  'ss', 'ssr', 'vmess', 'vless', 'trojan', 'hysteria', 'hysteria2', 'hy',
-  'tuic', 'snell', 'wireguard', 'juicity', 'mieru', 'anytls',
+  'ssr', 'snell', 'wireguard', 'juicity', 'mieru', 'anytls',
 ]);
 const DEFAULT_SUB_UA = 'Mozilla/5.0 (xyzw-proxy-tunnel)';
 const SUB_MAX_BYTES = 4 * 1024 * 1024;
@@ -481,8 +503,16 @@ function parseSubscribeText(text) {
     if (!s || s.startsWith('#')) continue;
     total++;
     const i = s.indexOf('://');
-    if (i > 0 && UNSUPPORTED_SCHEMES.has(s.slice(0, i).toLowerCase())) {
+    const scheme = i > 0 ? s.slice(0, i).toLowerCase() : '';
+    if (UNSUPPORTED_SCHEMES.has(scheme)) {
       unsupported++;
+      continue;
+    }
+    // ss/vmess/vless/trojan/hysteria2/tuic：原样保留，使用时代由 sing-box 内核转换
+    if (proxyCore.isCoreScheme(scheme)) {
+      if (seen.has(s)) continue;
+      seen.add(s);
+      proxies.push({ url: s, type: scheme });
       continue;
     }
     const p = parseProxyUrl(s);
@@ -617,7 +647,6 @@ server.on('upgrade', (req, socket) => {
   }
 
   const target = parseTargetUrl(url.searchParams.get('target') || '');
-  const proxy = parseProxyUrl(url.searchParams.get('proxy') || '');
   const proxyRaw = url.searchParams.get('proxy') || '';
   const tk = url.searchParams.get('tk') || '';
   const tag = crypto.randomBytes(3).toString('hex');
@@ -628,9 +657,18 @@ server.on('upgrade', (req, socket) => {
     return socket.destroy();
   }
 
-  log(`开始 ${proxy ? proxy.type + '://' + proxy.host + ':' + proxy.port : '直连'} -> ${target.host}:${target.port}`);
+  (async () => {
+    let proxy = null;
+    try {
+      proxy = await resolveProxy(proxyRaw);
+    } catch (e) {
+      socket.write('HTTP/1.1 502 ' + String(e.message || e).replace(/\r\n/g, ' ') + '\r\n\r\n');
+      return socket.destroy();
+    }
 
-  connectTls(proxy, target.host, target.port, 8000, (err, tlsSocket, rawSocket) => {
+    log(`开始 ${proxy ? proxy.type + '://' + proxy.host + ':' + proxy.port : '直连'} -> ${target.host}:${target.port}`);
+
+    connectTls(proxy, target.host, target.port, 8000, (err, tlsSocket, rawSocket) => {
     const bail = (msg) => {
       log('失败:', msg);
       recordTunnelFail(tk, proxyRaw, msg);
@@ -704,20 +742,36 @@ server.on('upgrade', (req, socket) => {
       }
     );
   });
+  })();
 });
 
 server.listen(PORT, HOST, () => {
   console.log(`[proxy-tunnel] 隧道服务已启动: http://${HOST}:${PORT} (WS: /tunnel)`);
 });
 
+// 初始化 sing-box 内核管理器（ss/vmess/vless/trojan 等协议转换所需）
+proxyCore.detectSingBox();
+proxyCore.startCoreReaper();
+function shutdownCoreProxies() {
+  proxyCore.shutdownCore();
+}
+process.on('SIGINT', shutdownCoreProxies);
+process.on('SIGTERM', shutdownCoreProxies);
+process.on('exit', shutdownCoreProxies);
+
 // ────────────────────────── 代理验证 ──────────────────────────
 
 /** 验证单个代理：经代理 TLS 连到游戏域名并请求 manifest */
-function verifyProxy(raw, timeoutMs) {
+async function verifyProxy(raw, timeoutMs) {
+  let proxy;
+  try {
+    proxy = await resolveProxy(raw);
+  } catch (e) {
+    return { proxy: raw, ok: false, latency: 0, error: e.message };
+  }
+  if (!proxy) return { proxy: raw, ok: false, latency: 0, error: '格式无法解析' };
+  const started = Date.now();
   return new Promise((resolve) => {
-    const proxy = parseProxyUrl(raw);
-    if (!proxy) return resolve({ proxy: raw, ok: false, latency: 0, error: '格式无法解析' });
-    const started = Date.now();
     connectTls(proxy, VERIFY_TARGET_HOST, 443, timeoutMs, (err, tlsSocket, rawSocket) => {
       if (err) return resolve({ proxy: raw, ok: false, latency: Date.now() - started, error: err.message });
       const req =

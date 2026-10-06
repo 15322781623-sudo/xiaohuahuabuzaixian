@@ -177,6 +177,14 @@
             <div class="col-ctrl">
               <n-button size="tiny" type="success" :disabled="isRunning" :loading="runningType==='claimFreeItem'" @click="executeClaimFreeItem">免费道具</n-button>
               <n-button size="tiny" type="warning" :disabled="isRunning" :loading="runningType==='claimTaskRewards'" @click="executeClaimTaskRewards">档位奖励</n-button>
+              <n-tooltip trigger="hover">
+                <template #trigger>
+                  <span style="display:inline-flex;align-items:center;gap:3px;font-size:11px;color:#888;cursor:help">
+                    🏅 里程碑 <n-switch v-model:value="runMilestoneMain" size="small" />
+                  </span>
+                </template>
+                勾选后领取档位/自动完成时一并领取里程碑进度奖励（默认不执行）
+              </n-tooltip>
             </div>
           </div>
           <!-- 消耗助威道具 -->
@@ -261,6 +269,7 @@
             </n-tag>
             <span style="margin-left:auto;display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:normal;color:#888">
               🎁 使用道具 <n-switch v-model:value="autoUseActivityItem" size="small" />
+              🏅 里程碑 <n-switch v-model:value="runMilestoneMain" size="small" />
             </span>
           </div>
           <!-- 多选成员 -->
@@ -343,10 +352,11 @@
             <n-input-number
               v-if="item.maxCount > 1"
               v-model:value="item.quantity"
-              :min="1" :max="item.maxCount"
+              :min="0" :max="item.maxCount"
               :disabled="!item.checked"
               size="tiny"
               style="width: 65px"
+              placeholder="0=全部"
             />
             <n-tag v-else size="tiny" type="info" :bordered="false" style="font-size: 10px;">x1</n-tag>
           </div>
@@ -355,6 +365,9 @@
       <div style="margin-top: 10px; font-size: 11px; color: #999;">
         已选 {{ exchangeGoodsList.filter(i => i.checked).length }} 个商品
       </div>
+      <n-checkbox v-model:checked="runMilestone" size="small" style="margin-top: 8px;">
+        <span style="font-size: 12px;">启动执行里程碑逻辑（勾选后购买完成自动领取里程碑进度奖励）</span>
+      </n-checkbox>
       <div style="margin-top: 14px; text-align: right; display: flex; gap: 8px; justify-content: flex-end;">
         <n-button size="small" @click="showExchangeModal = false">取消</n-button>
         <n-button size="small" type="primary" :disabled="isRunning || exchangeGoodsList.filter(i => i.checked).length === 0" @click="executeActivityExchange">开始购买</n-button>
@@ -406,6 +419,8 @@
           {{ isQueryingMembers ? `查询中 ${queryProgress.current}/${queryProgress.total}` : '🔍 刷新查询' }}
         </n-button>
         <span v-if="memberProgressList.length > 0" style="font-size:12px;color:#888">共 {{ filteredMemberProgressList.length }} 个成员</span>
+        <n-button size="small" :loading="exportingImage" @click="exportMemberImage">🖼️ 导出图片</n-button>
+        <n-button size="small" :loading="exportingDoc" @click="exportMemberDocument">📄 导出文档</n-button>
         <n-input v-model:value="memberFilterKeyword" size="small" placeholder="搜索成员..." clearable style="width:160px;margin-left:auto" />
       </div>
       <div v-if="memberProgressList.length === 0 && !isQueryingMembers" style="text-align:center;padding:24px;color:#999;font-size:13px">
@@ -428,6 +443,9 @@
 <script setup>
 import { computed, onMounted, ref, watch, nextTick, h } from 'vue';
 import { useMessage } from 'naive-ui';
+import html2canvas from 'html2canvas';
+import * as XLSX from 'xlsx';
+import { downloadCanvasAsImage, downloadFile } from '@/utils/imageExport';
 import { useTokenStore } from '@/stores/tokenStore';
 import { gameTokens } from '@/stores/tokenStore';
 import ConsumeActivityManager, {
@@ -451,6 +469,7 @@ import {
 } from '@/utils/xuanwuActivity';
 import { SINGLE_ACCOUNT_DELAY_MULTIPLIER } from '@/utils/batch/delayManager';
 import { proxyEnabled, proxyDirectFirst, isProxied, switchRouteFor400340 } from '@/utils/proxyPool.js';
+import { addTaskRecord, finishTaskRecord } from '@/utils/taskRecords';
 
 /** 玄武领取步骤间隔的兜底值（卡片未配置「全局延迟」时使用） */
 const XUANWU_STEP_DELAY_FALLBACK = 200;
@@ -710,6 +729,9 @@ watchPersist(autoGoldTierTarget, 'consume_auto_gold_tier_target');
 watchPersist(goldTierTarget, 'consume_gold_tier_target');
 const autoUseActivityItem = ref(loadLS('consume_auto_use_activity_item', false)); // 一键完成是否使用消耗道具（默认关闭）
 watch(autoUseActivityItem, (v) => saveLS('consume_auto_use_activity_item', v));
+// 消耗活动主流程是否执行里程碑（默认不勾选；不勾选则不领取里程碑进度奖励）
+const runMilestoneMain = ref(loadLS('consume_run_milestone_main', false));
+watch(runMilestoneMain, (v) => saveLS('consume_run_milestone_main', !!v));
 // 手动输入活动道具ID与使用数量（0=全部使用），本地持久化
 const consumeItemId = ref(Number(loadLS('consume_activity_item_id', 5279)) || 5279);
 watch(consumeItemId, (v) => saveLS('consume_activity_item_id', Number(v) || 5279));
@@ -1692,7 +1714,12 @@ const executeAutoCompleteForToken = async (tokenId, tokenName, idx, total) => {
       return;
     }
     // 里程碑进度奖励（activity_claimmilestone，独立 activityId）
-    await claimMilestoneRewards(tokenId, actBody || getTokenActivityData(tokenId));
+    // 仅当勾选「启动执行里程碑逻辑」(runMilestoneMain) 时才执行，默认不执行
+    if (runMilestoneMain.value) {
+      await claimMilestoneRewards(tokenId, actBody || getTokenActivityData(tokenId));
+    } else {
+      addLog('ℹ️ 未勾选执行里程碑，跳过里程碑领取', 'info');
+    }
     // 领取免费道具
     if (freeActivityId) {
       const goodsId = freeGoodsId || Number(String(freeActivityId) + '1');
@@ -1762,6 +1789,9 @@ const executeAutoComplete = async () => {
   const ids = selectedTokenIds.value.filter(id => visibleIds.has(id));
   if (ids.length === 0) { message.warning('请先选择至少一个执行成员'); return; }
 
+  // ✅ 登记「任务完成情况」记录（多账号整体一条）
+  const _autoRec = addTaskRecord({ name: '消耗活动(卡片自动完成)', totalAccounts: ids.length, isManual: true });
+
   // 记住原始账号，循环切换后恢复
   const originalAccountId = currentAccountId.value;
   const originalSelectedTokenId = tokenStore.selectedTokenId;
@@ -1793,6 +1823,7 @@ const executeAutoComplete = async () => {
       if (!connected) {
         addLog(`❌ [${i + 1}/${ids.length}] ${tokenName} 连接失败，跳过`, 'error');
         failCount++;
+        _autoRec.failCount = failCount;
         continue;
       }
 
@@ -1804,10 +1835,13 @@ const executeAutoComplete = async () => {
         selectMap.value[originalAccountId] = curSel.filter(id => id !== tokenId);
         saveLS(LS_SELECT_MAP_KEY, selectMap.value);
         successCount++;
+        _autoRec.successCount = successCount;
+        _autoRec.failCount = failCount;
       } catch (err) {
         if (err.message === '用户停止') break;
         addLog(`❌ [${i + 1}/${ids.length}] ${tokenName} 执行失败: ${err.message}`, 'error');
         failCount++;
+        _autoRec.failCount = failCount;
       }
 
       // 多账号间隔
@@ -1847,6 +1881,7 @@ const executeAutoComplete = async () => {
       message.error(`自动执行失败: ${err.message}`);
     }
   } finally {
+    finishTaskRecord(_autoRec);
     autoRunning.value = false;
     autoPaused.value = false;
     currentAutoTokenId.value = null;
@@ -2294,6 +2329,7 @@ const scanQualifiedMembers = async () => {
 const executeConsume = async (moduleType) => {
   if (!tokenStore.selectedToken) { message.warning('请先选择Token'); return; }
   const tokenId = tokenStore.selectedToken.id;
+  const _rec = addTaskRecord({ name: `消耗-${ { chest: '开箱', fishing: '钓鱼', recruit: '招募', torch: '火把' }[moduleType] || moduleType }`, totalAccounts: 1, isManual: true });
 
   let typeId, totalQty, cmd, getParams;
   switch (moduleType) {
@@ -2374,9 +2410,12 @@ const executeConsume = async (moduleType) => {
     addLog(`执行完成: ${moduleType} x${totalQty}`, 'success');
     message.success('消耗执行完毕');
   } catch (err) {
+    _rec.failCount = 1;
     addLog(`执行失败: ${err.message}`, 'error');
     message.error(`消耗执行失败: ${err.message}`);
   } finally {
+    if (_rec.failCount === 0) _rec.successCount = 1;
+    finishTaskRecord(_rec);
     isRunning.value = false;
     runningType.value = null;
   }
@@ -2386,6 +2425,7 @@ const executeConsume = async (moduleType) => {
 const executeUseActivityItem = async () => {
   if (!tokenStore.selectedToken) { message.warning('请先选择Token'); return; }
   const tokenId = tokenStore.selectedToken.id;
+  const _rec = addTaskRecord({ name: '消耗-使用道具', totalAccounts: 1, isManual: true });
   const ACTIVITY_ITEM_ID = Number(consumeItemId.value) || 5279;
 
   isRunning.value = true;
@@ -2425,9 +2465,12 @@ const executeUseActivityItem = async () => {
     await tokenStore.sendMessageWithPromise(tokenId, 'role_getroleinfo', {}, 8000);
     await tokenStore.sendMessageWithPromise(tokenId, 'activity_get', {}, 5000);
   } catch (err) {
+    _rec.failCount = 1;
     addLog(`❌ 使用道具失败: ${err.message}`, 'error');
     message.error(`失败: ${err.message}`);
   } finally {
+    if (_rec.failCount === 0) _rec.successCount = 1;
+    finishTaskRecord(_rec);
     isRunning.value = false;
     runningType.value = null;
   }
@@ -2437,6 +2480,7 @@ const executeUseActivityItem = async () => {
 const executeAutumnUseItem = async () => {
   if (!tokenStore.selectedToken) { message.warning('请先选择Token'); return; }
   const tokenId = tokenStore.selectedToken.id;
+  const _rec = addTaskRecord({ name: '消耗-助威道具', totalAccounts: 1, isManual: true });
   const token = tokenStore.selectedToken;
   isRunning.value = true;
   runningType.value = 'autumnUseItem';
@@ -2466,9 +2510,12 @@ const executeAutumnUseItem = async () => {
     await tokenStore.sendMessageWithPromise(tokenId, 'role_getroleinfo', {}, 8000);
     await tokenStore.sendMessageWithPromise(tokenId, 'activity_get', {}, 5000);
   } catch (err) {
+    _rec.failCount = 1;
     addLog(`❌ 助威失败: ${err.message}`, 'error');
     message.error(`助威失败: ${err.message}`);
   } finally {
+    if (_rec.failCount === 0) _rec.successCount = 1;
+    finishTaskRecord(_rec);
     isRunning.value = false;
     runningType.value = null;
   }
@@ -2476,6 +2523,9 @@ const executeAutumnUseItem = async () => {
 
 // ====== 兑换购买 ======
 const showExchangeModal = ref(false);
+// 是否启动执行里程碑逻辑（默认不勾选；不勾选则不领取里程碑进度奖励）
+const runMilestone = ref(loadLS('consume_run_milestone', false));
+watch(runMilestone, (v) => saveLS('consume_run_milestone', !!v));
 
 // 兜底商品表（仅在游戏数据里识别不到商品列表时使用；真实 goodsId 一律由 activity_get 动态解析）
 const FALLBACK_EXCHANGE_GOODS = EXCHANGE_GOODS_FALLBACK.map((g) => ({
@@ -2538,6 +2588,7 @@ const openExchangeModal = async () => {
 const executeActivityExchange = async () => {
   if (!tokenStore.selectedToken) { message.warning('请先选择Token'); return; }
   const tokenId = tokenStore.selectedToken.id;
+  const _rec = addTaskRecord({ name: '消耗-兑换购买', totalAccounts: 1, isManual: true });
   showExchangeModal.value = false;
   isRunning.value = true;
   runningType.value = 'activityExchange';
@@ -2548,6 +2599,19 @@ const executeActivityExchange = async () => {
     const actBody = await tokenStore.sendMessageWithPromise(tokenId, 'activity_get', {}, 5000);
     applyActivityData(tokenId, actBody);
     await delay(300);
+
+    // 拉取角色数据，按「消耗活动填写的金道具ID」读取背包金道具数量（供数量输入 0 时自动使用）
+    const goldId = Number(goldItemId.value) || 5280;
+    let goldItemCount = 0;
+    try {
+      const roleBody = await tokenStore.sendMessageWithPromise(tokenId, 'role_getroleinfo', {}, 8000);
+      applyRoleData(tokenId, roleBody);
+      const roleItems = roleBody?.role?.items || getTokenRoleData(tokenId)?.items || {};
+      goldItemCount = manager.getItemCount(roleItems, goldId);
+      addLog(`🟡 金道具（ID=${goldId}）背包数量 = ${goldItemCount}`, 'info');
+    } catch (e) {
+      addLog(`⚠️ 读取金道具数量失败: ${e?.message || e}`, 'warning');
+    }
 
     // 兑换商店 activityId / goodsId 全部由本次 activity_get 的游戏数据动态解析（不写死、不按固定条目位置猜）
     const shopData = actBody || getTokenActivityData(tokenId);
@@ -2585,10 +2649,16 @@ const executeActivityExchange = async () => {
         addLog(`⚠️ ${item.name}: 未能解析出 goodsId，跳过`, 'warning');
         continue;
       }
-      addLog(`🛒 购买 ${item.name}（goodsId=${goodsId}，x${item.quantity}）`, 'info');
+      // 数量为 0 表示「按消耗活动金道具数量自动购买」：使用背包中金道具（goldItemId）的实际数量
+      let buyQty = item.quantity > 0 ? item.quantity : goldItemCount;
+      if (item.quantity === 0 && goldItemCount <= 0) {
+        addLog(`⚠️ ${item.name}: 金道具(ID=${goldId})数量为 0，跳过`, 'warning');
+        continue;
+      }
+      addLog(`🛒 购买 ${item.name}（goodsId=${goodsId}，x${buyQty}${item.quantity === 0 ? '，0=按金道具数量' : ''}）`, 'info');
       try {
         await tokenStore.sendMessageWithPromise(tokenId, 'activity_exchange', {
-          activityId: exchangeActivityId, goodsId, quantity: item.quantity
+          activityId: exchangeActivityId, goodsId, quantity: buyQty
         }, 5000);
         successCount++;
         addLog(`✅ ${item.name} 购买成功`, 'success');
@@ -2602,16 +2672,24 @@ const executeActivityExchange = async () => {
     }
 
     // 领取里程碑进度奖励（请求体只有 activityId；达标多档时逐档领取）
-    await claimMilestoneRewards(tokenId, shopData);
+    // 仅当勾选「启动执行里程碑逻辑」时才执行，默认不执行
+    if (runMilestone.value) {
+      await claimMilestoneRewards(tokenId, shopData);
+    } else {
+      addLog('ℹ️ 未勾选执行里程碑，跳过里程碑领取', 'info');
+    }
 
     message.success(`兑换完成: 成功${successCount}/${selectedItems.length}`);
     // 刷新数据
     await tokenStore.sendMessageWithPromise(tokenId, 'role_getroleinfo', {}, 8000);
     await tokenStore.sendMessageWithPromise(tokenId, 'activity_get', {}, 5000);
   } catch (err) {
+    _rec.failCount = 1;
     addLog(`❌ 兑换失败: ${err.message}`, 'error');
     message.error(`失败: ${err.message}`);
   } finally {
+    if (_rec.failCount === 0) _rec.successCount = 1;
+    finishTaskRecord(_rec);
     isRunning.value = false;
     runningType.value = null;
     // 重置选择
@@ -2623,6 +2701,7 @@ const executeActivityExchange = async () => {
 const executeClaimFreeItem = async () => {
   if (!tokenStore.selectedToken) { message.warning('请先选择Token'); return; }
   const tokenId = tokenStore.selectedToken.id;
+  const _rec = addTaskRecord({ name: '消耗-免费道具', totalAccounts: 1, isManual: true });
 
   isRunning.value = true;
   runningType.value = 'claimFreeItem';
@@ -2656,9 +2735,12 @@ const executeClaimFreeItem = async () => {
     // 刷新数据
     await tokenStore.sendMessageWithPromise(tokenId, 'role_getroleinfo', {}, 8000);
   } catch (err) {
+    _rec.failCount = 1;
     addLog(`❌ 领取失败: ${err.message}`, 'error');
     message.error(`失败: ${err.message}`);
   } finally {
+    if (_rec.failCount === 0) _rec.successCount = 1;
+    finishTaskRecord(_rec);
     isRunning.value = false;
     runningType.value = null;
   }
@@ -2719,6 +2801,7 @@ const claimMilestoneRewards = async (tokenId, actData) => {
 const executeClaimTaskRewards = async () => {
   if (!tokenStore.selectedToken) { message.warning('请先选择Token'); return; }
   const tokenId = tokenStore.selectedToken.id;
+  const _rec = addTaskRecord({ name: '消耗-档位奖励', totalAccounts: 1, isManual: true });
 
   isRunning.value = true;
   runningType.value = 'claimTaskRewards';
@@ -2737,15 +2820,24 @@ const executeClaimTaskRewards = async () => {
     const tokenObj = tokenStore.selectedToken;
     const taskResult = await claimTaskRewards(tokenId, tokenObj?.name || '', actBody || getTokenActivityData(tokenId));
     // 里程碑进度奖励（activity_claimmilestone，独立 activityId）
-    const milestoneClaimed = await claimMilestoneRewards(tokenId, actBody || getTokenActivityData(tokenId));
+    // 仅当勾选「启动执行里程碑逻辑」(runMilestoneMain) 时才执行，默认不执行
+    let milestoneClaimed = 0;
+    if (runMilestoneMain.value) {
+      milestoneClaimed = await claimMilestoneRewards(tokenId, actBody || getTokenActivityData(tokenId));
+    } else {
+      addLog('ℹ️ 未勾选执行里程碑，跳过里程碑领取', 'info');
+    }
     message.success(`领取完成: 成功${taskResult.claimed}档${milestoneClaimed > 0 ? `，里程碑${milestoneClaimed}档` : ''}`);
     // 刷新数据
     await tokenStore.sendMessageWithPromise(tokenId, 'role_getroleinfo', {}, 8000);
     await tokenStore.sendMessageWithPromise(tokenId, 'activity_get', {}, 5000);
   } catch (err) {
+    _rec.failCount = 1;
     addLog(`❌ 领取失败: ${err.message}`, 'error');
     message.error(`失败: ${err.message}`);
   } finally {
+    if (_rec.failCount === 0) _rec.successCount = 1;
+    finishTaskRecord(_rec);
     isRunning.value = false;
     runningType.value = null;
   }
@@ -2958,6 +3050,94 @@ const filteredMemberProgressList = computed(() => {
   return memberProgressList.value.filter(m => m.name.toLowerCase().includes(kw));
 });
 
+// ====== 导出图片 / 导出文档（复用统一导出工具，APK 环境自动走 Capacitor Filesystem + Share 分享） ======
+const exportingImage = ref(false);
+const exportingDoc = ref(false);
+
+const exportDateStr = () => {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+};
+
+// 成员进度导出用的行数据（与表格列一致）
+const buildExportRows = () =>
+  filteredMemberProgressList.value.map((r) => [
+    r.name,
+    formatProgressNum(r.recruit),
+    formatProgressNum(r.chest),
+    formatProgressNum(r.gold),
+    formatProgressNum(r.fish),
+    String(r.torch || 0),
+    String(r.ordinaryItem || 0),
+    String(r.goldItem || 0),
+  ]);
+
+const EXPORT_HEADERS = ['成员', '招募进度', '宝箱进度', '金砖进度', '鱼竿进度', '盐罐进度', '消耗道具', '活动金道具'];
+
+// 构造纯 HTML 表格（含全部成员），用于图片导出，避开虚拟滚动只渲染可见行的问题
+const buildMemberTableHtml = () => {
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  let html = '<table border="1" cellspacing="0" cellpadding="6" style="border-collapse:collapse;font-size:14px;font-family:sans-serif;color:#333;">';
+  html += '<thead><tr style="background:#f5f5f5;">' + EXPORT_HEADERS.map((hd) => `<th style="padding:6px 10px;">${esc(hd)}</th>`).join('') + '</tr></thead><tbody>';
+  for (const cells of buildExportRows()) {
+    html += '<tr>' + cells.map((c) => `<td style="padding:6px 10px;">${esc(c)}</td>`).join('') + '</tr>';
+  }
+  html += '</tbody></table>';
+  return html;
+};
+
+// 导出图片：离屏渲染完整表格为 Canvas，再走统一导出（APK 唤起分享）
+const exportMemberImage = async () => {
+  if (!filteredMemberProgressList.value.length) {
+    message.warning('暂无成员数据，无法导出图片');
+    return;
+  }
+  const isInApk = !!window.Capacitor;
+  exportingImage.value = true;
+  message.info(isInApk ? '正在生成图片并唤起系统分享…' : '正在生成图片…');
+  const container = document.createElement('div');
+  container.style.cssText = 'position:absolute;left:-10000px;top:0;background:#fff;padding:16px;';
+  container.innerHTML = '<div style="font-size:18px;font-weight:700;margin-bottom:12px;color:#333;">成员消耗活动进度</div>' + buildMemberTableHtml();
+  document.body.appendChild(container);
+  try {
+    const canvas = await html2canvas(container, { scale: 2, backgroundColor: '#fff', logging: false });
+    const ok = await downloadCanvasAsImage(canvas, `成员消耗活动进度_${exportDateStr()}.png`);
+    message.success(ok ? (isInApk ? '图片已生成，请选择保存/分享' : '图片已生成并开始下载') : '图片生成失败');
+  } catch (e) {
+    console.error('[导出图片] 失败:', e);
+    message.error('导出图片失败：' + (e?.message || e));
+  } finally {
+    if (container.parentNode) container.parentNode.removeChild(container);
+    exportingImage.value = false;
+  }
+};
+
+// 导出文档：构造 XLSX 工作簿并走统一导出（APK 唤起分享）
+const exportMemberDocument = async () => {
+  if (!filteredMemberProgressList.value.length) {
+    message.warning('暂无成员数据，无法导出文档');
+    return;
+  }
+  const isInApk = !!window.Capacitor;
+  exportingDoc.value = true;
+  message.info(isInApk ? '正在生成文档并唤起系统分享…' : '正在生成文档…');
+  try {
+    const ws = XLSX.utils.aoa_to_sheet([EXPORT_HEADERS, ...buildExportRows()]);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, '成员进度');
+    const wbout = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+    const blob = new Blob([wbout], { type: 'application/octet-stream' });
+    const ok = await downloadFile(blob, `成员消耗活动进度_${exportDateStr()}.xlsx`);
+    message.success(ok ? (isInApk ? '文档已生成，请选择保存/分享' : '文档已生成并开始下载') : '文档生成失败');
+  } catch (e) {
+    console.error('[导出文档] 失败:', e);
+    message.error('导出文档失败：' + (e?.message || e));
+  } finally {
+    exportingDoc.value = false;
+  }
+};
+
 const scanMemberProgress = async (token) => {
   const name = token.name || token.server || token.id.slice(0, 8);
   const tokenId = token.id;
@@ -3028,6 +3208,11 @@ const queryAllMembersProgress = async () => {
   queryProgress.value = { current: 0, total: tokens.length };
 
   const savedTokenId = tokenStore.selectedToken?.id;
+  // 记录查询开始前就已连接的账号，查完只断开「本次仅为查询而建立的」连接，
+  // 保留用户原本已存在的连接（含主界面实时连接），避免误断主连接
+  const connectedAtStart = new Set(
+    tokens.filter((t) => tokenStore.getWebSocketStatus(t.id) === 'connected').map((t) => t.id),
+  );
 
   // 并发池
   const results = new Array(tokens.length);
@@ -3068,6 +3253,14 @@ const queryAllMembersProgress = async () => {
   }
 
   if (savedTokenId) tokenStore.selectToken(savedTokenId);
+
+  // 断开本次仅为查询而建立的连接，保留查询前已连接的账号（含主连接）
+  for (const t of tokens) {
+    if (!connectedAtStart.has(t.id)) {
+      try { tokenStore.closeWebSocketConnection(t.id); } catch (_) { /* 忽略 */ }
+    }
+  }
+
   isQueryingMembers.value = false;
 };
 </script>

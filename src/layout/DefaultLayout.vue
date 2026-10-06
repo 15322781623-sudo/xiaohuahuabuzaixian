@@ -86,7 +86,7 @@
             </n-icon>
             <span>更新日志</span>
           </router-link>
-          <router-link v-if="isNowInLegionWarTime()" active-class="active" class="nav-item" title="实时盐场" to="/admin/legion-war">
+          <router-link v-if="showLegionWarEntry" active-class="active" class="nav-item" title="实时盐场" to="/admin/legion-war">
             <n-icon>
               <LockOpen></LockOpen>
             </n-icon>
@@ -262,7 +262,7 @@
           </n-icon>
           <span>更新日志</span>
         </router-link>
-        <router-link v-if="isNowInLegionWarTime()" active-class="active" class="nav-item" to="/admin/legion-war">
+        <router-link v-if="showLegionWarEntry" active-class="active" class="nav-item" to="/admin/legion-war">
           <n-icon>
             <LockOpen></LockOpen>
           </n-icon>
@@ -319,9 +319,9 @@ import {
 
 import { useRoute, useRouter } from "vue-router";
 import { useDialog, useMessage } from "naive-ui";
-import { computed, ref } from "vue";
-import { isNowInLegionWarTime } from "@/utils/clubBattleUtils";
+import { computed, onMounted, onUnmounted, ref } from "vue";
 import { useAutoRedirectSettings, DEFAULT_START_PAGES } from "@/composables/useAutoRedirect";
+import { isNowInLegionWarTime } from "@/utils/clubBattleUtils";
 
 const tokenStore = useTokenStore();
 const router = useRouter();
@@ -331,6 +331,20 @@ const dialog = useDialog();
 
 const isMobileMenuOpen = ref(false);
 const showCloudSync = ref(false);
+
+// 实时盐场入口：仅在军团战/盐场时间窗内显示（每 30s 刷新一次判断，窗口开启/关闭自动出现/隐藏）
+const showLegionWarEntry = ref(isNowInLegionWarTime());
+let legionWarTimer = null;
+const refreshLegionWarEntry = () => {
+  showLegionWarEntry.value = isNowInLegionWarTime();
+};
+onMounted(() => {
+  refreshLegionWarEntry();
+  legionWarTimer = setInterval(refreshLegionWarEntry, 30000);
+});
+onUnmounted(() => {
+  if (legionWarTimer) clearInterval(legionWarTimer);
+});
 
 // 个人设置页：小图标按钮的高亮态（等同原导航项的 active）
 const isProfileActive = computed(() => route.path.startsWith("/admin/profile"));
