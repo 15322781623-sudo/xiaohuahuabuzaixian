@@ -161,8 +161,16 @@
               </n-tag>
             </div>
           </div>
-          <!-- 踢出/转让按钮（仅非队长成员显示） -->
+          <!-- 准备/踢出/转让按钮（仅非队长成员显示） -->
           <div v-if="idx !== 0" class="member-actions">
+            <n-button
+              v-if="member.prepared !== 1"
+              size="tiny"
+              type="success"
+              :loading="preparingRoleId === String(member.roleId)"
+              :disabled="isPreparingMember && preparingRoleId !== String(member.roleId)"
+              @click="prepareSingleMember(member)"
+            >准备</n-button>
             <n-button size="tiny" type="warning" @click="transferLeader(member)" :loading="isTransferring">转让</n-button>
             <n-button size="tiny" type="error" @click="kickMember(member)" :loading="isKicking">踢出</n-button>
           </div>
@@ -421,7 +429,7 @@
         <span class="log-title">操作日志</span>
         <n-button text size="tiny" @click="clearLogs">清空</n-button>
       </div>
-      <div class="log-container" ref="logContainerRef">
+      <div class="log-container" ref="logContainerRef" @scroll="onLogScroll">
         <div
           v-for="(log, idx) in operationLogs"
           :key="idx"
@@ -1085,6 +1093,16 @@ const getPillowFromCache = (tokenId) => {
   return entry ? entry.cnt : null;
 };
 
+// ✅ 缓存新鲜度：超过 TTL 视为过期（显示回退服务器快照、刷新时强制重查），
+//    避免一次异常查询写成的 0 被永久固化、与真实背包数量对不上。
+//    注意：开房扣减（decrementPillowCacheForTeam）仍用不过期的 getPillowFromCache，
+//    只要缓存存在就照常扣减并刷新 ts，不受 TTL 影响。
+const PILLOW_CACHE_TTL = 10 * 60 * 1000;
+const isPillowCacheFresh = (tokenId) => {
+  const entry = readPillowEntry(tokenId);
+  return !!entry && Date.now() - entry.ts < PILLOW_CACHE_TTL;
+};
+
 // 后台战斗实例会直接写 localStorage（组件卸载时 ref 不在），收到通知后重新读取保持 UI 一致
 const onPillowCacheExternalUpdate = () => {
   try {
@@ -1093,26 +1111,129 @@ const onPillowCacheExternalUpdate = () => {
 };
 
 // 查询账号自己的背包枕头数并写入缓存，需在已连接的 WebSocket 内调用
+// ✅ 增加重试：连接刚建立时背包 items 尚未同步完，role_getroleinfo 可能返回 items 缺失，
+//    必须先拿到真实背包数据再返回（否则上层据此断开连接就会丢数据）。
 const fetchBagPillow = async (tokenId, name) => {
+  const MAX_RETRY = 3;
+  for (let attempt = 1; attempt <= MAX_RETRY; attempt++) {
+    try {
+      const resp = await tokenStore.sendMessageWithPromise(tokenId, "role_getroleinfo", {}, 10000);
+      const items = resp?.role?.items;
+      // items 整个缺失（连接刚建立、数据未同步完）→ 等待后重试，不急着把「查不到」当结果
+      if (!items || typeof items !== 'object') {
+        if (attempt < MAX_RETRY) {
+          addLog(`[${name}] 背包数据未同步完，第 ${attempt}/${MAX_RETRY} 次重试...`, "warning");
+          await delay(1200);
+          continue;
+        }
+        addLog(`[${name}] 背包数据缺失，跳过枕头缓存更新`, "warning");
+        return null;
+      }
+      // items 存在但无 5054 → 背包确实没有枕头，写 0 是正确的
+      const quantity = Number(items[PILLOW_ITEM_ID]?.quantity ?? 0);
+      // ✅ 按 roleId 缓存（角色身份稳定），tokenId 仅作兜底；
+      //    避免「按名字匹配的 token」与「按 roleId 匹配的 token」不是同一个本地账号，
+      //    导致枕头写在一个 token 的 key 下、却从另一个 token 的 key 读取 → 显示 0 / 对不上
+      const t = tokenStore.gameTokens.find((x) => x.id === tokenId);
+      const rid = t?.roleId ? String(t.roleId) : null;
+      const entries = {};
+      if (rid) entries[rid] = quantity;
+      entries[tokenId] = quantity;
+      writePillowCache(entries);
+      addLog(`[${name}] 背包枕头: ${quantity}`, quantity > 0 ? "info" : "warning");
+      return quantity;
+    } catch {
+      // 枕头数仅用于展示，失败不影响主流程；超时/异常时重试一次再放弃
+      if (attempt < MAX_RETRY) {
+        addLog(`[${name}] 背包枕头查询异常，第 ${attempt}/${MAX_RETRY} 次重试...`, "warning");
+        await delay(1200);
+        continue;
+      }
+      return null;
+    }
+  }
+  return null;
+};
+
+// 发送「成员准备」指令，并处理服务器状态语义
+// - 成功：正常返回 true
+// - 7100054 / 7100150：通常表示「已处于准备状态」，但实战发现成员实际未准备（如枕头不足被拒）
+//   时服务器也会返回 7100150，因此只能视为「待验证」；调用方应以队长查到的队伍信息做最终确认
+// - 其余错误（含 7100110 入房登记未完成）原样抛出，由调用方决定是否重试
+const prepareMember = async (tokenId, name, teamIdVal) => {
   try {
-    const resp = await tokenStore.sendMessageWithPromise(tokenId, "role_getroleinfo", {}, 10000);
-    const quantity = Number(resp?.role?.items?.[PILLOW_ITEM_ID]?.quantity ?? 0);
-    writePillowCache({ [tokenId]: quantity });
-    addLog(`[${name}] 背包枕头: ${quantity}`, quantity > 0 ? "info" : "warning");
-    return quantity;
-  } catch {
-    // 枕头数仅用于展示，失败不影响主流程
-    return null;
+    await tokenStore.sendMessageWithPromise(
+      tokenId, "matchteam_memberprepare",
+      { teamId: Number(teamIdVal) }, 10000
+    );
+    return true;
+  } catch (err) {
+    const msg = err.message || String(err);
+    if (msg.includes('7100054') || msg.includes('7100150')) {
+      addLog(`[${name}] 服务器返回 ${msg.includes('7100054') ? '7100054' : '7100150'}（待验证队伍状态）`, 'info');
+      return true;
+    }
+    throw err;
   }
 };
 
+// 验证成员在服务器侧是否真的已准备（以队长 matchteam_getteaminfo 查到的 prepared 字段为准）
+// 返回 false 表示服务器仍显示未准备——若该成员枕头为 0，很可能是枕头不足被服务器拒绝
+const verifyMemberPrepared = async (tokenId) => {
+  const t = tokenStore.gameTokens.find((x) => x.id === tokenId);
+  const rid = t?.roleId ? String(t.roleId) : "";
+  if (!rid) return true; // 无法匹配 roleId 时跳过验证，不阻塞流程
+  await refreshTeamMembers();
+  const m = teamMembers.value.find((mm) => String(mm.roleId) === rid);
+  return m?.prepared === 1;
+};
+
+// 入房后轮询服务器登记状态：反复查询「队长视角」的队伍信息，直到该成员(roleId)确实出现在
+// fightRoleBase 中再返回 true。从根上消除 7100110（入房登记未完成）——准备指令不再抢跑。
+// 超时则返回 false，交由上层的 prepare 重试（含 7100110 重入房）兜底。
+const waitForMemberRegistered = async (roleId, name, timeoutMs = 6000, intervalMs = 800) => {
+  if (!roleId || !captainTokenId.value || !teamId.value) return false;
+  // 队长可能未连接（成员循环内队长不一定在线），先确保可用
+  await ensureCaptainConnected().catch(() => {});
+  const start = Date.now();
+  let attempt = 0;
+  while (Date.now() - start < timeoutMs) {
+    attempt++;
+    try {
+      const res = await tokenStore.sendMessageWithPromise(
+        captainTokenId.value,
+        "matchteam_getteaminfo",
+        { teamId: Number(teamId.value) },
+        8000
+      );
+      const base = res?.teamInfo?.fightRoleBase || [];
+      if (base.some((m) => String(m.roleId) === String(roleId))) {
+        addLog(`[${name}] 入房登记已确认 (轮询第${attempt}次)`, "info");
+        return true;
+      }
+      addLog(`[${name}] 入房登记未就绪，轮询中(${attempt})...`, "warning");
+    } catch (e) {
+      addLog(`[${name}] 轮询入房状态异常: ${e.message || e}`, "warning");
+    }
+    await delay(intervalMs);
+  }
+  addLog(`[${name}] 入房登记轮询超时(${timeoutMs}ms)，改为直接准备并由重试兜底`, "warning");
+  return false;
+};
+
 // 开房成功即每个参战成员消耗 1 个枕头：同步扣减本地背包缓存，避免显示虚高
+// ✅ 按 roleId 扣减（稳定身份），并同步 tokenId 兜底键，保持两类 key 一致
 const decrementPillowCacheForTeam = () => {
   const updates = {};
   for (const member of teamMembersWithTokens.value) {
-    if (!member.matchedTokenId) continue;
-    const cur = getPillowFromCache(member.matchedTokenId);
-    if (cur != null) updates[member.matchedTokenId] = Math.max(0, cur - 1);
+    const rid = member.roleId ? String(member.roleId) : null;
+    const curByRole = rid ? getPillowFromCache(rid) : null;
+    const curByToken = member.matchedTokenId ? getPillowFromCache(member.matchedTokenId) : null;
+    const cur = curByRole != null ? curByRole : curByToken;
+    if (cur != null) {
+      if (rid) updates[rid] = Math.max(0, cur - 1);
+      if (member.matchedTokenId) updates[member.matchedTokenId] = Math.max(0, cur - 1);
+    }
   }
   writePillowCache(updates);
 };
@@ -1155,8 +1276,14 @@ const teamMembersWithTokens = computed(() => {
     }
 
     // 优先显示背包真实数量（成员自己连接查的 role.items[5054]），其次服务器快照（仅入队时刷新，可能过期）
+    // ✅ 优先按 roleId 读（角色身份稳定，避免 token 匹配错位导致枕头对不上），matchedToken.id 兜底
     let pillowCnt = null;
-    const bagCnt = matchedToken ? getPillowFromCache(matchedToken.id) : null;
+    let bagCnt = memberRoleId && isPillowCacheFresh(memberRoleId)
+      ? getPillowFromCache(memberRoleId)
+      : null;
+    if (bagCnt == null && matchedToken && isPillowCacheFresh(matchedToken.id)) {
+      bagCnt = getPillowFromCache(matchedToken.id);
+    }
     if (bagCnt != null) {
       pillowCnt = bagCnt;
     } else if (member.extParam?.itemCnt != null) {
@@ -1236,6 +1363,15 @@ const teammateOptions = computed(() => {
 // ====== 操作日志 ======
 const operationLogs = ref([]);
 const logContainerRef = ref(null);
+// 用户上滚查看历史时暂停自动滚底；滚回底部（距底 < 30px）后恢复
+const autoScrollLogs = ref(true);
+
+const onLogScroll = () => {
+  const el = logContainerRef.value;
+  if (!el) return;
+  const distanceToBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+  autoScrollLogs.value = distanceToBottom < 30;
+};
 
 // 日志上限：长时间挑战会持续刷日志，数组无限增长会让界面越来越卡（配合 nextTick 滚动尤其明显）
 const MAX_OPERATION_LOGS = 300;
@@ -1247,6 +1383,7 @@ const addLog = (msg, type = "info") => {
   if (operationLogs.value.length > MAX_OPERATION_LOGS) {
     operationLogs.value.splice(0, operationLogs.value.length - MAX_OPERATION_LOGS);
   }
+  if (!autoScrollLogs.value) return; // 用户正在上翻历史，不打断
   nextTick(() => {
     if (logContainerRef.value) {
       logContainerRef.value.scrollTop = logContainerRef.value.scrollHeight;
@@ -1676,7 +1813,10 @@ const saveRoleIdsToTokens = (fightRoleBase) => {
 };
 
 const refreshTeamMembers = async () => {
-  if (!teamId.value || !captainTokenId.value) return false;
+  if (!teamId.value || !captainTokenId.value) {
+    message.warning('当前没有可刷新的房间，请先创建或加入房间');
+    return false;
+  }
   isRefreshing.value = true;
   try {
     const connected = await ensureCaptainConnected();
@@ -1694,60 +1834,21 @@ const refreshTeamMembers = async () => {
       teamMembers.value = teamInfoRes.teamInfo.fightRoleBase;
       addLog(`队伍成员已刷新，共 ${teamMembers.value.length} 人`);
       saveRoleIdsToTokens(teamInfoRes.teamInfo.fightRoleBase);
-      // 主动获取缺少枕头数据的成员的真实枕头数量
-      await fetchMissingPillowCounts(teamInfoRes.teamInfo.fightRoleBase);
+      // 枕头数据改由「加入并准备 / 准备选中 / 全部准备」流程自然获取，刷新不再主动连断每个成员
     } else {
       addLog("刷新队伍成员：无fightRoleBase数据", "warning");
+      message.warning("刷新队伍成员：服务器无数据返回");
       isRefreshing.value = false;
       return false;
     }
   } catch (err) {
     addLog(`刷新队伍成员失败: ${err.message || err}`, "error");
+    message.error(`刷新队伍成员失败: ${err.message || err}`);
     isRefreshing.value = false;
     return false;
   }
   isRefreshing.value = false;
   return true;
-};
-
-// 获取缺少枕头数据的成员的真实枕头数量：背包只能查自己账号，
-// 所以逐个用成员自己的连接查 role_getroleinfo → role.items[5054].quantity
-const fetchMissingPillowCounts = async (fightRoleBase) => {
-  if (!Array.isArray(fightRoleBase)) return;
-  const membersNeedingPillow = fightRoleBase.filter(
-    (m) => m.extParam?.itemCnt == null && m.roleId
-  );
-  if (membersNeedingPillow.length === 0) {
-    // 所有成员都有枕头数据，无需额外获取
-    return;
-  }
-  // 匹配本地 token（saveRoleIdsToTokens 已先执行，roleId 基本已回填）
-  const targets = [];
-  for (const member of membersNeedingPillow) {
-    const token = tokenStore.gameTokens.find(
-      (t) => t.roleId && String(t.roleId) === String(member.roleId)
-    );
-    if (token) {
-      targets.push({ tokenId: token.id, name: token.name || member.name });
-    }
-  }
-  if (targets.length === 0) return;
-  addLog(`主动获取 ${targets.length} 名成员的背包枕头数据...`, "info");
-  const newPillowData = {};
-  for (const item of targets) {
-    // ✅ 队长必须始终保持连接：开始战斗只能由队长执行，
-    //    若这里把队长断开，会导致预设执行在最后一步报「WebSocket未连接」
-    const isCaptain = String(item.tokenId) === String(captainTokenId.value);
-
-    await connectAndDo(item.tokenId, item.name, async (tokenId) => {
-      const quantity = await fetchBagPillow(tokenId, item.name);
-      if (quantity != null) newPillowData[tokenId] = quantity;
-    });
-    // 队长一律保持连接（开始战斗只能由队长执行）；其余成员用完即断开
-    if (!isCaptain && tokenStore.getWebSocketStatus(item.tokenId) === "connected") await disconnectTeammate(item.tokenId);
-    await delay(300); // 避免过快请求
-  }
-  writePillowCache(newPillowData);
 };
 
 // ====== 核心操作 ======
@@ -1796,6 +1897,8 @@ const createRoom = async (isRetry = false) => {
       teamId.value = String(createResp.teamInfo.teamId);
       if (createResp.teamInfo.fightRoleBase && createResp.teamInfo.fightRoleBase.length > 0) {
         teamMembers.value = createResp.teamInfo.fightRoleBase;
+        saveRoleIdsToTokens(createResp.teamInfo.fightRoleBase);
+        // 枕头数据改由后续「加入并准备 / 准备」流程自然获取，不再主动连断每个成员
       } else {
         addLog("创建响应中无队员信息，正在刷新...");
         await refreshTeamMembers();
@@ -1931,70 +2034,117 @@ const joinAndReady = async (explicitMembers) => {
       const wasJoined = alreadyJoined.has(tid);
 
       const success = await connectAndDo(tid, name, async (tokenId) => {
+        // 阵容切换/获取阵容列表仅首次执行，避免每次重试重复调用
         if (!wasJoined) {
-          // 未加入房间 → 执行完整流程
           await switchFormationFromSettings(tokenId, name);
           addLog(`[${name}] 获取阵容 (matchteam_getrandteamlist)...`);
           await tokenStore.sendMessageWithPromise(
             tokenId, "matchteam_getrandteamlist",
             { teamCfgId: 1, param: 0, custom: {} }, 10000
           );
-          addLog(`[${name}] 加入房间 (matchteam_join)...`);
-          try {
-            await tokenStore.sendMessageWithPromise(
-              tokenId, "matchteam_join",
-              { teamId: Number(teamId.value) }, 10000
-            );
-            // join成功，标记
+        }
+        // ✅ 每次重试都重新执行 matchteam_join：准备失败/断连重连后服务器可能已将该成员
+        //    移出房间或重置入房登记，若依赖 alreadyJoined 跳过 join，会一直收到 7100110
+        //    （入房登记未完成）而「永久」准备失败。已在房间则返回 7100020，忽略即可。
+        addLog(`[${name}] 加入房间 (matchteam_join)...`);
+        try {
+          await tokenStore.sendMessageWithPromise(
+            tokenId, "matchteam_join",
+            { teamId: Number(teamId.value) }, 10000
+          );
+          alreadyJoined.add(tid);
+        } catch (joinErr) {
+          const joinMsg = joinErr.message || String(joinErr);
+          // 7100020: 已在房间中，无需重复加入
+          if (joinMsg.includes('7100020')) {
+            addLog(`[${name}] 已在房间中，跳过加入`, 'info');
             alreadyJoined.add(tid);
-          } catch (joinErr) {
-            const joinMsg = joinErr.message || String(joinErr);
-            // 7100020: 已在房间中，跳过join继续prepare
-            if (joinMsg.includes('7100020')) {
-              addLog(`[${name}] 已在房间中，跳过加入`, 'info');
-              alreadyJoined.add(tid);
-            } else {
-              throw joinErr; // 其他错误继续抛出
-            }
+          } else {
+            throw joinErr; // 其他错误继续抛出
           }
-          addLog(`[${name}] 等待2秒后准备...`);
-          await delay(2000);
+        }
+        // ✅ 入房后轮询服务器登记状态，替代固定 delay(2000)：
+        //    反复查队长视角队伍信息，确认该成员已出现在 fightRoleBase 再准备，从根上消除 7100110
+        const memberToken = tokenStore.gameTokens.find((x) => x.id === tokenId);
+        const memberRoleId = memberToken?.roleId ? String(memberToken.roleId) : null;
+        if (memberRoleId) {
+          addLog(`[${name}] 等待入房登记完成...`);
+          await waitForMemberRegistered(memberRoleId, name);
         } else {
-          // 已加入房间 → 只做prepare
-          addLog(`[${name}] 已在房间中，直接准备...`);
-          await delay(1000);
+          addLog(`[${name}] 无法获取 roleId，回退等待2秒后准备`, "warning");
+          await delay(2000);
         }
         // 准备指令偶发因入房登记未完成而失败（7100110），重试 3 次（每次 2 秒）
+        // prepareMember 已把 7100054/7100150（已处于准备状态）视为成功，避免误判失败
         let prepared = false;
         for (let pAttempt = 0; pAttempt < 3 && !prepared; pAttempt++) {
           try {
             addLog(`[${name}] 准备 (matchteam_memberprepare)...`);
-            await tokenStore.sendMessageWithPromise(
-              tokenId, "matchteam_memberprepare",
-              { teamId: Number(teamId.value) }, 10000
-            );
-            prepared = true;
+            prepared = await prepareMember(tokenId, name, teamId.value);
           } catch (prepareErr) {
             const pMsg = prepareErr.message || String(prepareErr);
             if (pAttempt < 2) {
-              addLog(`[${name}] 准备失败(${pMsg})，2秒后重试...`, 'warning');
+              // 7100110 入房登记未完成：重连入房后再试，避免卡死在这一轮重试
+              if (pMsg.includes('7100110')) {
+                addLog(`[${name}] 准备失败(${pMsg})，重新入房后重试...`, 'warning');
+                try {
+                  await tokenStore.sendMessageWithPromise(
+                    tokenId, "matchteam_join",
+                    { teamId: Number(teamId.value) }, 10000
+                  );
+                } catch (reJoinErr) {
+                  if (!(String(reJoinErr?.message || reJoinErr).includes('7100020'))) {
+                    addLog(`[${name}] 重连入房也失败: ${reJoinErr?.message || reJoinErr}`, 'warning');
+                  }
+                }
+              } else {
+                addLog(`[${name}] 准备失败(${pMsg})，2秒后重试...`, 'warning');
+              }
               await delay(2000);
             } else {
               throw prepareErr;
             }
           }
         }
+        // ✅ 先获取背包数据（即使下面准备验证失败也要拿到，便于排查与展示），
+        //    稍等确保 role.items 同步完再查枕头
+        await delay(300);
         await fetchBagPillow(tokenId, name);
+        // ✅ 以服务器队伍信息验证真实准备状态：7100150 不一定是「已准备」，
+        //    成员枕头不足被拒时也返回 7100150，盲目视为成功会导致开房 7100100
+        let prepareVerified = await verifyMemberPrepared(tokenId);
+        for (let v = 0; !prepareVerified && v < 2; v++) {
+          addLog(`[${name}] 服务器显示未准备，尝试再次准备 (${v + 2}/3)...`, "warning");
+          try {
+            await prepareMember(tokenId, name, teamId.value);
+          } catch { /* 再次验证时确认 */ }
+          await delay(1500);
+          prepareVerified = await verifyMemberPrepared(tokenId);
+        }
+        if (!prepareVerified) {
+          // 按 roleId（稳定身份）读枕头，tokenId 兜底
+          const tk = tokenStore.gameTokens.find((x) => x.id === tokenId);
+          const rid = tk?.roleId ? String(tk.roleId) : null;
+          const pillowCnt = (rid && getPillowFromCache(rid) != null)
+            ? getPillowFromCache(rid)
+            : getPillowFromCache(tokenId);
+          const pillowHint = pillowCnt === 0 ? "（该成员枕头为0，疑似枕头不足被服务器拒绝参战）" : "";
+          throw new Error(`多次准备后服务器仍显示未准备${pillowHint}`);
+        }
       });
 
+      // ✅ 准备成功即算成员成功：背包数据拿不到不影响准备状态，
+      //    不再因 pillowOk=false 把成员打回重试循环反复重新 join+prepare
       if (success) {
         addLog(`[${name}] 加入并准备成功！`, "success");
+        if (tokenStore.getWebSocketStatus(tid) === "connected") await disconnectTeammate(tid);
       } else {
         addLog(`[${name}] 加入并准备失败`, "error");
         failedThisRound.push(tid);
+        // 失败成员断开连接，避免遗留孤儿连接（队长除外）
+        if (tokenStore.getWebSocketStatus(tid) === "connected") await disconnectTeammate(tid);
       }
 
-      if (tokenStore.getWebSocketStatus(tid) === "connected") await disconnectTeammate(tid);
       await delay(500);
     }
 
@@ -2005,6 +2155,13 @@ const joinAndReady = async (explicitMembers) => {
     pendingMembers = failedThisRound;
     if (attempt <= MAX_RETRIES) {
       addLog(`本轮 ${failedThisRound.length} 名成员失败，将重试...`, "warning");
+    }
+  }
+
+  // ✅ 清理：重试后仍失败的成员（多为背包数据始终未拿到）断开其连接，避免遗留孤儿连接（队长永不断开）
+  for (const tid of pendingMembers) {
+    if (String(tid) !== String(captainTokenId.value) && tokenStore.getWebSocketStatus(tid) === "connected") {
+      await disconnectTeammate(tid);
     }
   }
 
@@ -2103,6 +2260,65 @@ const transferLeader = async (member) => {
   }
 };
 
+// 单个成员准备（成员卡片上的「准备」按钮）
+const isPreparingMember = ref(false);
+const preparingRoleId = ref("");
+
+const prepareSingleMember = async (member) => {
+  if (!teamId.value) { message.warning("请先创建房间"); return; }
+  if (!member || !member.roleId) { message.warning("无法识别该成员"); return; }
+
+  const matched = teamMembersWithTokens.value.find(
+    (m) => String(m.roleId) === String(member.roleId)
+  );
+  const tokenId = matched?.matchedTokenId;
+  if (!tokenId) {
+    message.warning(`[${member.name}] 未匹配到本地账号，无法准备`);
+    addLog(`[${member.name}] 未匹配到本地账号，无法单独准备`, "warning");
+    return;
+  }
+
+  isPreparingMember.value = true;
+  preparingRoleId.value = String(member.roleId);
+  const name = member.name || `roleId:${member.roleId}`;
+  // 记录连接前状态：仅断开「本次新建立的」连接
+  const wasConnected = tokenStore.getWebSocketStatus(tokenId) === "connected";
+
+  try {
+    addLog(`[${name}] 单独准备中...`);
+    let prepareOk = false;
+    const success = await connectAndDo(tokenId, name, async (tid) => {
+      try {
+        await prepareMember(tid, name, teamId.value);
+        prepareOk = true;
+      } catch (prepareErr) {
+        // 准备失败也继续获取枕头数据，避免「准备失败→拿不到枕头→重试用又对不上」
+        addLog(`[${name}] 准备失败但继续获取背包数据: ${prepareErr.message || prepareErr}`, "warning");
+      }
+      // ✅ 即使准备失败也查询枕头（仅展示/扣减用），提升排查与展示准确度
+      await fetchBagPillow(tid, name);
+      if (!prepareOk) throw new Error("准备失败");
+    });
+    if (success && prepareOk) {
+      addLog(`[${name}] 准备就绪！`, "success");
+      message.success(`${name} 已准备`);
+    } else if (success) {
+      message.warning(`${name} 枕头数据已刷新，但准备未成功，请查看日志`);
+    }
+  } catch (err) {
+    addLog(`[${name}] 单独准备失败: ${err.message || err}`, "error");
+    message.error(`${name} 准备失败: ${err.message || err}`);
+  } finally {
+    // 本次新连上的用完即断；原本已连接的保持
+    if (!wasConnected && tokenStore.getWebSocketStatus(tokenId) === "connected") {
+      await disconnectTeammate(tokenId);
+    }
+    isPreparingMember.value = false;
+    preparingRoleId.value = "";
+    await refreshTeamMembers();
+  }
+};
+
 // 3. 准备选中队员
 const prepareSelected = async () => {
   if (!teamId.value) { message.warning("请先创建房间"); return; }
@@ -2138,10 +2354,7 @@ const prepareSelected = async () => {
   for (const item of selectedTokens) {
     const success = await connectAndDo(item.tokenId, item.name, async (tokenId) => {
       addLog(`[${item.name}] 发送准备 (matchteam_memberprepare)...`);
-      await tokenStore.sendMessageWithPromise(
-        tokenId, "matchteam_memberprepare",
-        { teamId: Number(teamId.value) }, 10000
-      );
+      await prepareMember(tokenId, item.name, teamId.value);
       await fetchBagPillow(tokenId, item.name);
     });
     if (success) addLog(`[${item.name}] 准备就绪！`, "success");
@@ -2208,10 +2421,7 @@ const prepareAll = async () => {
   for (const item of selectedTokens) {
     const success = await connectAndDo(item.tokenId, item.name, async (tokenId) => {
       addLog(`[${item.name}] 发送准备 (matchteam_memberprepare)...`);
-      await tokenStore.sendMessageWithPromise(
-        tokenId, "matchteam_memberprepare",
-        { teamId: Number(teamId.value) }, 10000
-      );
+      await prepareMember(tokenId, item.name, teamId.value);
       await fetchBagPillow(tokenId, item.name);
     });
     if (success) addLog(`[${item.name}] 准备就绪！`, "success");
@@ -2569,8 +2779,19 @@ const openTeamAndGetRoomId = async (isRetry = false) => {
   } catch (err) {
     const errMsg = err.message || String(err);
     // 7100050/7100100/7100110: 开房时队员准备态未满足（有成员未准备），重新准备成员后重试一次
+    // 注意：成员枕头不足（枕头为0）时服务器同样拒绝开房，补准备无法解决
     if (!isRetry && (errMsg.includes('7100050') || errMsg.includes('7100100') || errMsg.includes('7100110'))) {
-      addLog(`开房失败(${errMsg})：疑似有成员未准备，重新准备成员...`, 'warning');
+      const noPillowNames = (teamMembers.value || []).slice(1)
+        .filter((mm) => {
+          if (mm.prepared === 1) return false;
+          const tk = tokenStore.gameTokens.find((t) => String(t.roleId) === String(mm.roleId));
+          const c = tk ? pillowCache.value?.[tk.id]?.cnt : null;
+          return c === 0 || mm.pillowCnt === 0;
+        })
+        .map((mm) => mm.name)
+        .filter(Boolean);
+      const pillowWarn = noPillowNames.length ? `；⚠️ 枕头不足成员: ${noPillowNames.join(', ')}（枕头为0无法参战，补准备无效）` : "";
+      addLog(`开房失败(${errMsg})：疑似有成员未准备，重新准备成员...${pillowWarn}`, 'warning');
       const members = (teamMembersWithTokens.value || []).slice(1);
       for (const m of members) {
         const tid = m?.matchedTokenId;
@@ -2593,8 +2814,7 @@ const openTeamAndGetRoomId = async (isRetry = false) => {
         let ok = false;
         for (let pa = 0; pa < 3 && !ok; pa++) {
           try {
-            await tokenStore.sendMessageWithPromise(tid, 'matchteam_memberprepare', { teamId: Number(teamId.value) }, 10000);
-            ok = true;
+            ok = await prepareMember(tid, mName, teamId.value);
           } catch (pe) {
             if (pa < 2) { await delay(2000); } else { addLog(`[${mName}] 补准备失败(${pe.message || pe})`, 'warning'); }
           }
@@ -2602,6 +2822,17 @@ const openTeamAndGetRoomId = async (isRetry = false) => {
         if (ok) addLog(`[${mName}] 已重新准备`, 'info');
       }
       await delay(1000);
+      // 补准备后刷新队伍状态：若仍有成员未准备，明确列出（若其枕头为0，服务器会拒绝开房）
+      try {
+        await refreshTeamMembers();
+        const stillUnprepared = (teamMembers.value || []).slice(1)
+          .filter((mm) => mm.prepared !== 1)
+          .map((mm) => mm.name)
+          .filter(Boolean);
+        if (stillUnprepared.length) {
+          addLog(`补准备后仍未准备: ${stillUnprepared.join(', ')}（若这些成员枕头为0，开房仍会被拒绝）`, 'warning');
+        }
+      } catch { /* 忽略刷新失败，直接重试开房 */ }
       try {
         return await openTeamAndGetRoomId(true);
       } catch (retryErr) {
@@ -2783,14 +3014,90 @@ const dismissRoom = async () => {
       isDismissing.value = false;
       return;
     }
-    await tokenStore.sendMessageWithPromise(
-      captainTokenId.value,
-      "matchteam_dismiss",
-      { teamId: Number(teamId.value) },
-      10000
-    );
-    addLog("房间已解散", "success");
-    message.success("房间已解散");
+    // ✅ 解散前先校验当前选中的是否真是队长：服务器对「非队长位」与「还在战斗中」
+    //    都可能回 7100010，需先区分，避免把「选错队长」误判成「需进入房间遣散」
+    let leaderRoleId = "";
+    try {
+      const ti = await tokenStore.sendMessageWithPromise(
+        captainTokenId.value, 'matchteam_getteaminfo',
+        { teamId: Number(teamId.value) }, 10000
+      );
+      leaderRoleId = ti?.teamInfo?.leaderId || "";
+    } catch { /* 查不到队长信息则跳过校验 */ }
+    let myRoleId = captainRoleId.value;
+    if (!myRoleId) {
+      const capToken = tokenStore.gameTokens.find(t => t.id === captainTokenId.value);
+      myRoleId = capToken?.roleId || "";
+    }
+    if (!myRoleId) {
+      try {
+        const ri = await tokenStore.sendGetRoleInfo(captainTokenId.value, {});
+        myRoleId = ri?.role?.roleId || "";
+      } catch { /* 取不到则跳过校验 */ }
+    }
+    if (leaderRoleId && myRoleId && String(leaderRoleId) !== String(myRoleId)) {
+      addLog(`当前选中的不是队长位（队长 roleId: ${leaderRoleId}，当前: ${myRoleId}），无法解散`, "error");
+      message.error("当前选中的不是队长位，无法解散");
+      isDismissing.value = false;
+      return;
+    }
+    try {
+      await tokenStore.sendMessageWithPromise(
+        captainTokenId.value,
+        "matchteam_dismiss",
+        { teamId: Number(teamId.value) },
+        10000
+      );
+      addLog("房间已解散", "success");
+      message.success("房间已解散");
+    } catch (dismissErr) {
+      const dismissMsg = dismissErr.message || String(dismissErr);
+      // 7100010: 队伍当前仍在战斗中，无法直接解散组队；需先遣散战斗房间再解散
+      if (dismissMsg.includes('7100010')) {
+        addLog("队伍仍在战斗中，尝试先进入战斗房间遣散...", "warning");
+        // 查询队长当前活跃的战斗房间 roomId（兼容 nightmare_getroleinfo 多种返回结构）
+        let roomId = null;
+        if (captainRoleId.value) {
+          try {
+            const nightResp = await tokenStore.sendMessageWithPromise(
+              captainTokenId.value, 'nightmare_getroleinfo',
+              { roleId: Number(captainRoleId.value) }, 10000
+            );
+            roomId = nightResp?.nightMareData?.roomId
+              || nightResp?.nightmareData?.roomId
+              || nightResp?.roomId
+              || nightResp?.roomid
+              || null;
+          } catch { /* 无活跃战斗房间 */ }
+        }
+        if (roomId) {
+          try {
+            await tokenStore.sendMessageWithPromise(
+              captainTokenId.value, 'nightmare_dismiss',
+              { roomId: Number(roomId) }, 10000
+            );
+            addLog(`战斗房间已遣散 (roomId=${roomId})`, "success");
+          } catch (roomErr) {
+            addLog(`遣散战斗房间失败: ${roomErr.message || roomErr}`, "warning");
+          }
+          await delay(1000);
+          // 战斗房间遣散后再重试解散组队
+          await tokenStore.sendMessageWithPromise(
+            captainTokenId.value,
+            "matchteam_dismiss",
+            { teamId: Number(teamId.value) },
+            10000
+          );
+          addLog("房间已解散", "success");
+          message.success("房间已解散");
+        } else {
+          addLog("未获取到活跃战斗房间，无法进入房间遣散", "warning");
+          throw dismissErr;
+        }
+      } else {
+        throw dismissErr;
+      }
+    }
     teamId.value = "";
     teamMembers.value = [];
     selectedTeammates.value = [];
@@ -2873,6 +3180,7 @@ const onPresetExecute = async (preset) => {
       teamId.value = savedTeamId;
       captainRoleId.value = savedCaptainRoleId;
       _skipFormationSwitch.value = false;
+      clearPresetRunning(preset.id);
       return;
     }
     addLog("队长连接成功", "success");
@@ -2906,6 +3214,7 @@ const onPresetExecute = async (preset) => {
       teamId.value = savedTeamId;
       captainRoleId.value = savedCaptainRoleId;
       _skipFormationSwitch.value = false;
+      clearPresetRunning(preset.id);
       return;
     }
 
@@ -2969,6 +3278,7 @@ const onPresetExecute = async (preset) => {
             teamId.value = savedTeamId;
             captainRoleId.value = savedCaptainRoleId;
             _skipFormationSwitch.value = false;
+            clearPresetRunning(preset.id);
             return;
           }
           addLog(`✅ 发现进行中的战斗房间 RoomId: ${existingRoomId}，接管继续挑战`, 'success');
@@ -3039,6 +3349,7 @@ const onPresetExecute = async (preset) => {
             teamId.value = savedTeamId;
             captainRoleId.value = savedCaptainRoleId;
             _skipFormationSwitch.value = false;
+            clearPresetRunning(preset.id);
             return;
           }
           await delay(1000);
@@ -3096,6 +3407,7 @@ const onPresetExecute = async (preset) => {
           teamId.value = savedTeamId;
           captainRoleId.value = savedCaptainRoleId;
           _skipFormationSwitch.value = false;
+          clearPresetRunning(preset.id);
           return;
         }
       } else {
@@ -3122,6 +3434,7 @@ const onPresetExecute = async (preset) => {
         teamId.value = savedTeamId;
         captainRoleId.value = savedCaptainRoleId;
         _skipFormationSwitch.value = false;
+        clearPresetRunning(preset.id);
         return;
       }
       addLog('队长重新连接成功', 'success');
@@ -3143,6 +3456,7 @@ const onPresetExecute = async (preset) => {
         teamId.value = savedTeamId;
         captainRoleId.value = savedCaptainRoleId;
         _skipFormationSwitch.value = false;
+        clearPresetRunning(preset.id);
         return;
       }
 
@@ -3206,6 +3520,7 @@ const onPresetExecute = async (preset) => {
   } catch (err) {
     addLog(`预设执行失败: ${err.message || err}`, "error");
     message.error(`预设执行失败: ${err.message || err}`);
+    clearPresetRunning(preset.id);
     _skipCaptainWatch = true;
     captainTokenId.value = savedCaptain;
     selectedTeammates.value = savedTeammates;

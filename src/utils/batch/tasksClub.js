@@ -2919,15 +2919,17 @@ export function createTasksClub(deps) {
           );
 
           if (settings.strategy === "clearArea" && !skipRegionLock) {
-            const regionRemain = [0, 0, 0];
-            for (const d of list) {
-              regionRemain[campNodeRegion(d.nodeId)] += 5 - d.wins;
-            }
-            // 指定优先清空区域（上/中/下）：该区仍有守卫时始终锁定该区集中清空；清空后回落自动选剩余最少区域
+            // 指定优先清空区域（上/中/下）：只要该区(全量守军中)仍有"未击败且通过目标筛选"的守军，
+            // 就始终锁定该区集中清空。基于全量 defenders 判定，不受瞬时不可攻击/并发已击败/软跳过影响，
+            // 避免"还没清完指定区域就跳到其他区域"；真正清空后才回落自动选剩余最少区域。
             let chosen = CAMP_REGION_FIRST_INDEX[settings.regionFirst] ?? -1;
-            const specChosen = chosen >= 0 && regionRemain[chosen] > 0;
+            const specChosen = chosen >= 0 && specRegionHasWork(chosen);
             if (!specChosen) chosen = -1;
             if (chosen < 0) {
+              const regionRemain = [0, 0, 0];
+              for (const d of list) {
+                regionRemain[campNodeRegion(d.nodeId)] += 5 - d.wins;
+              }
               let min = Infinity;
               // 剩余相同时优先下区，其次中区，最后上区
               for (const r of [2, 1, 0]) {
@@ -2982,6 +2984,17 @@ export function createTasksClub(deps) {
         const softSkip = new Set();
         // 清空区域最近一次锁定的区域（仅锁定变化时打印，避免每轮刷屏）
         let lastLockedRegion = -1;
+        // 指定优先区域是否还有"未击败(wins<5)且通过目标筛选、且本账号未放弃"的守军：
+        // 基于全量 defenders 判定，不受瞬时不可攻击/并发已击败/软跳过影响，
+        // 用于让「清空区域优先+指定上/下区」在真正清空前不跳到其他区域
+        const specRegionHasWork = (regionIdx) =>
+          Object.values(defenders).some(
+            (d) =>
+              campNodeRegion(d.nodeId) === regionIdx &&
+              d.wins < 5 &&
+              passesTargetFilter(d) &&
+              !abandoned.has(d.nodeId),
+          );
         // 同一守军挑战请求连续失败/无响应的重试上限（网络抖动或服务器偶发错误时重试，
         // 超过上限说明该守军状态已变化，放弃换下一个，不再直接中断整个任务）
         const MAX_REQUEST_RETRY = 3;
@@ -3078,8 +3091,14 @@ export function createTasksClub(deps) {
             const hit1 = await pickSuitable(candidates, true);
             if (hit1) return hit1;
 
-            // ② 清空区域策略：锁定区域内没有合适目标 → 放开区域限制，去其他区域找
+            // ② 清空区域策略：锁定区域内没有合适目标
             if (settings.strategy === "clearArea") {
+              const specIdx = CAMP_REGION_FIRST_INDEX[settings.regionFirst] ?? -1;
+              if (specIdx >= 0 && specRegionHasWork(specIdx)) {
+                // 指定区域尚有未击败守军：不在其他区域挑战，返回 wait 让主循环
+                // 刷新后重试本区域，避免"指定区域没清完就跳到其他区域"
+                return { wait: true };
+              }
               const hit2 = await pickSuitable(
                 orderedCandidates(abandoned, true),
                 true,
@@ -3584,6 +3603,7 @@ export function createTasksClub(deps) {
 
           let guard = 0;
           let current = null; // 当前目标（失败未达上限时保持连续挑战同一对手）
+          let regionWaitGuard = 0; // 指定区域未清空时原地重试计数（防死等）
           let noMarginNotified = false; // 「无失败余地」提示只打一次，避免刷屏
           while (
             !shouldStop.value &&
@@ -3594,6 +3614,42 @@ export function createTasksClub(deps) {
             guard++;
             if (!current) {
               current = await selectTarget(true);
+              // 指定区域尚未清空且当前无合适目标：原地等待/刷新后重试本区域，不跳到其他区域
+              if (current && current.wait) {
+                if (++regionWaitGuard > 30) {
+                  // 长时间无进展：放弃指定区域剩余未击败守军，回落到其他区域继续
+                  const specIdx = CAMP_REGION_FIRST_INDEX[settings.regionFirst] ?? -1;
+                  if (specIdx >= 0) {
+                    for (const d of Object.values(defenders)) {
+                      if (
+                        campNodeRegion(d.nodeId) === specIdx &&
+                        d.wins < 5 &&
+                        passesTargetFilter(d)
+                      ) {
+                        abandoned.add(d.nodeId);
+                      }
+                    }
+                    addLog({
+                      time: new Date().toLocaleTimeString(),
+                      message: `${token.name} 指定${CAMP_REGION_LABEL[specIdx]}区长时间无进展，放弃剩余守军并转其他区域`,
+                      type: "warning",
+                    });
+                  }
+                  regionWaitGuard = 0;
+                  current = null;
+                  await delay();
+                  continue;
+                }
+                addLog({
+                  time: new Date().toLocaleTimeString(),
+                  message: `${token.name} 指定区域尚未清空，等待守军可挑战后重试本区域`,
+                  type: "info",
+                });
+                if (!defendersRefreshed) await refreshDefenders();
+                current = null;
+                await delay();
+                continue;
+              }
               // 暂时没有候选：防守信息可能已变化（守军被击倒/换防），先全量刷新一次再试
               if (!current && !defendersRefreshed) {
                 if (await refreshDefenders()) {
@@ -3608,6 +3664,7 @@ export function createTasksClub(deps) {
                 });
                 break;
               }
+              regionWaitGuard = 0;
               if (
                 current.weakestTooStrong &&
                 settings.behavior === "airdrop"

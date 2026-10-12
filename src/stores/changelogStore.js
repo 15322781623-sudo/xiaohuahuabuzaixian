@@ -14,6 +14,70 @@ export const useChangelogStore = defineStore("changelog", () => {
    */
   const changelogs = ref([
     {
+      version: "v2.56.4",
+      date: new Date().toISOString().split('T')[0],
+      type: "patch",
+      title: "十殿阎罗：枕头缓存按角色身份统一、准备失败也取枕头、入房轮询登记消除 7100110、成员卡片「准备」按钮、日志上滚暂停自动滚动",
+      features: [],
+      fixes: [
+        "**修复十殿阎罗背包枕头「查到 0」的竞态**：队员 WebSocket 刚连接成功时背包 items 尚未同步完，`role_getroleinfo` 返回的 `role.items` 为空，旧逻辑把「未同步完」当成「背包真没有」写成 0 并缓存，导致枕头数与服务器对不上。`fetchBagPillow` 现增加最多 3 次重试（每次等 1.2s），在断开连接前先可靠拿到真实背包数据（仍拿不到才返回 null 不写缓存）",
+        "**手动创建房间与加入房间补查背包数据**：① 手动创建房间原仅当响应无 `fightRoleBase` 才走 `refreshTeamMembers`（内部查枕头），正常创建响应带 `fightRoleBase` 时只塞 `teamMembers`、从不触发枕头查询，导致建房后枕头列一直为空；现建房成功即对队长+已有成员查询背包枕头。② 手动加入房间（`joinRoom`）连接队员时本就调用 `fetchBagPillow`，配合上述重试现在能稳定取到",
+        "**加入并准备流程：背包数据成功获取后才断开成员**：`joinAndReady` 原来在 `connectAndDo` 之后无条件 `disconnectTeammate`，若 `fetchBagPillow` 失败也照样断开、背包数据丢失。现改为仅当「成功加入 + 完成准备 + 背包数据获取成功」后才断开；背包未拿到则保留连接交外层重试循环重新查询，重试后仍失败才在末尾统一清理断开（避免遗留孤儿连接，队长永不断开）",
+        "**移除「主动获取 N 名成员背包枕头」的批量连断逻辑**：原 `fetchMissingPillowCounts` 在「刷新队伍」与「创建房间」后会逐个连接、查询再断开每个成员来补枕头数据，既干扰又冗余。现已整体移除，枕头数据统一由「加入并准备 / 准备选中 / 全部准备」流程在各自连接内自然获取（`fetchBagPillow`），不再单独把每个成员连一遍又断一遍",
+        "**修复十殿阎罗「重建房间失败」导致重试中断**：第 8 关「全员出战但 BOSS 未击杀」触发遣散并重建房间时，`_reopenRoom` 调 `matchteam_openteam` 期望响应带 `roomId`，但该接口只回 `{\"teamId\":\"...\"}`，取不到 `roomId` 即 `return null` 导致「新 RoomId 尚未生成，结束挑战 / 重建房间失败」。现补 `nightmare_getroleinfo` 回退查询（轮询最多 10 次、每次 3s）从 `nightMareData.roomId` 取战斗房间号，与正常开房流程一致，重建得以继续",
+        "**枕头缓存按「角色身份(roleId)」统一，根治枕头「对不上 / 显示 0」**：原逻辑写入缓存用 `tokenId`（`fetchBagPillow` 写 `pillowCache[tokenId]`），而展示时 `teamMembersWithTokens` 优先按 `roleId` 匹配本地账号再读 `pillowCache[matchedToken.id]`；当同一角色在「加入并准备（按名字匹配 token）」与「展示（按 roleId 匹配）」里落到不同的本地 token 时，枕头写在 A 的 key、却从 B 的 key 读取，导致显示 0 或错号。现写入/展示/扣减三处全部按 `roleId` 缓存（角色身份稳定，不受多 token/别名影响），并保留 `tokenId` 兜底键兼容旧缓存；后台战斗实例 `nightmareAutoBattle.js` 的枕头扣减也改用 `_presetMemberRoleIds`/`_captainRoleId`，与卡片组件 key 完全对齐",
+        "**准备失败也获取枕头数据**：原 `fetchBagPillow` 写在 `prepareMember` 之后，只要准备一抛错（如 7100110 / 7100150 误判）整个回调就中止、枕头再也查不到。`prepareSingleMember`（卡片「准备」按钮）与 `joinAndReady` 现均改为「先获取背包枕头、再验证准备状态」，且准备失败也照常查背包（仅展示/扣减用），避免「准备失败→拿不到枕头→重试又对不上」",
+        "**入房后轮询登记状态，从根上消除 7100110**：原 `matchteam_join` 后固定 `delay(2000)` 再发 `memberprepare`，登记未完成时仍会抢跑收到 `7100110`。新增 `waitForMemberRegistered`：`matchteam_join` 后反复查「队长视角」`getteaminfo`，直到该成员(roleId)确实出现在 `fightRoleBase` 才发准备指令；超时（默认 6s）回退到原有「prepare 重试 + 7100110 重入房」兜底逻辑，不再盲目等待",
+        "**队伍成员卡片新增「准备」按钮**：非队长且未准备（`prepared !== 1`）的成员操作区新增绿色「准备」按钮，点击后单独连接该成员账号→`prepareMember`→`fetchBagPillow` 查背包→用完即断（原本已连接的保持），无需再跑「准备选中 / 全部准备」整批流程；点击时该按钮转 loading、其余成员准备按钮同时禁用防止并发连多个账号",
+        "**操作日志上滚暂停自动滚动**：日志容器绑定滚动事件，用户向上翻看历史时暂停自动滚底（不打断阅读），手动滚回底部（距底 < 30px）后自动恢复跟随新日志",
+      ],
+    },
+    {
+      version: "v2.56.3",
+      date: new Date().toISOString().split('T')[0],
+      type: "patch",
+      title: "修复天宫助威（盐湖淘汰赛）选中的场次/军团与执行时不对应",
+      features: [],
+      fixes: [
+        "**修复天宫助威选场与执行不一致**：批量日常「天宫助威（盐湖淘汰赛）」弹窗里，选了某组（如第2组「叁伍肆零」）+ 方向后点执行，实际助威的却是列表第1组「大道峥嵘¹」。根因：`applySaltRoadCheer` 只把「助威方向 + 次数」传给 `batchSaltRoadCheer`，而其「方向模式」在 `tasksStore.js` 里固定取对阵列表 `opponentList[0]`（第1场），导致选中的其他场次被忽略。修复：`applySaltRoadCheer` 执行时按选中的 `battlefieldId` 找到对应场次，按所选方向取 `leftLegion/rightLegion`，再以 `batchSaltRoadCheer(side, 次数, legion.id, 军团名)` 的「预选军团模式」传下去（日志明确显示「使用预选军团：XXX（第N组）」）。同时修正 `onSaltRoadRowSelect`（原按 `groupId` 找行，但表格 `row-key` 是 `battlefieldId` 永远找不到）与 `saltRoadRowProps` 行点击，使其按当前方向刷新 winSid，避免换行/点击时残留上一场的军团 ID",
+      ],
+    },
+    {
+      version: "v2.56.2",
+      date: new Date().toISOString().split('T')[0],
+      type: "patch",
+      title: "怪异塔道具类功能放宽至周五中午12点前可用；修复星级队伍招募循环误踢满足星级的成员",
+      features: [],
+      fixes: [
+        "**批量日常页怪异塔模块：三个道具类按钮放宽到「周五中午12点前」可用**：「一键使用怪异塔道具」「一键怪异塔合成」「一键领取怪异塔免费道具」原在每周五 00:00–11:59 间歇期被 `isWeirdTowerActivityOpen` 禁用。新增 `isWeirdTowerItemOpsOpen`（周五上午 `getDay()===5 && getHours()<12` 直接放行，其余时段沿用原判断），并把这三个按钮的 `:disabled` 由 `!isWeirdTowerActivityOpen` 改为 `!isWeirdTowerItemOpsOpen`。这样在新黑市周轮换前的间歇期也能把上一轮囤的道具清掉、完成合成与免费领取；爬塔 / 领通行证 / 黑市周购买等仍按原「周五12点–下周四24点」限制，不受影响",
+        "**定时任务：怪异塔限制同样放宽到周五中午12点前**：定时任务里三处怪异塔限制（启动拦截、跳过账号建连、单任务执行跳过）原都基于 `isWeirdTowerActivityOpen`，导致间歇期整组任务被拦或子任务被跳过。启动拦截与建连跳过改用 `isWeirdTowerItemOpsOpen`（周五上午也放行）；单任务执行跳过改为区分类型——道具三项(`batchUseItems`/`batchMergeItems`/`batchClaimFreeEnergy`)周五上午放行，爬塔/领通行证/黑市周购买等仍需黑市周正式开放才执行。效果：定时任务在周五中午12点前的间歇期也能跑「使用道具/合成/领取免费道具」，同任务里的爬塔/领证子任务在间歇期仍按原规则跳过",
+        "**修复星级队伍招募循环误踢「满足星级」的成员**：`StarTeamCard.vue` 的招募循环原本每轮都全量重审所有非队长成员，按 `ceil(总缺口/剩余空位)` 的「每位置平均星数」判定低于均值即踢。问题有三——① 平均线随后续强成员加入而抬高，导致早先已合格的成员在新一轮里被当成「低星」踢掉（反复拉锯）；② 外部/跨服成员因 `matchteam_getteaminfo` 的 `fightRoleBase` 未带星数键，`getMemberStarCount` 读成 0 星，几乎必被踢；③ 队伍已达标后仍继续踢人。修复：新增 `getMemberStarInfo` 区分「0 星」与「根本读不到星数」（后者保守保留不踢）；新增 `recruitSeenRoleIds` 只审查「新加入」的成员（循环开始预置当前队伍为已审查），避免全量重审导致的动态误踢；已达标、已知本家账号、星数未知均直接保留，仅「新成员且星数可读且低于每位置平均需求」才踢出",
+      ],
+    },
+    {
+      version: "v2.56.1",
+      date: new Date().toISOString().split('T')[0],
+      type: "patch",
+      title: "修复营地挑战「清空区域优先+指定上/下区」未清完就跳区；修复批量推图卡片弹窗因 pushCards 未初始化导致页面崩溃",
+      features: [],
+      fixes: [
+        "**修复营地挑战「清空区域优先」指定上/下区没清完就打到其他区域**：此前区域锁定依据的是「过滤后的候选列表」，一旦指定区里剩下的守军因瞬时原因（刚击败后服务端尚未确认导致不可攻击、被并发账号标阵亡、或本账号放弃）掉出列表，锁定即释放，挑战立刻跳到其他区域，导致指定区始终清不完、来回拉锯。现在锁定改为基于「全量守军」判定（仅当该区确实已无未击败且通过目标筛选的守军才解锁），且指定区未真正清空前 `selectTarget` 不再跳区，主循环改为原地刷新重试（带上限保护防死等）",
+        "**修复批量推图卡片弹窗打开即报错白屏（ReferenceError: Cannot access 'pushCards' before initialization）**：`BatchDailyTasks.vue` 里一条 `watch(() => pushCards.length, …)` 写在 `const pushCards` 定义之前，Vue 创建 watch 时会先跑一次 getter 收集依赖，访问到尚未初始化的 `pushCards` 抛出 TDZ 错误，导致整个组件 `setup()` 中断。已将该 watch 移到 `pushCards` 定义之后，并修正为 `pushCards.value.length`（原写法访问的是 ref 对象本身，watch 永不触发，无法在增删卡片时重算列宽）",
+      ],
+    },
+    {
+      version: "v2.56.0",
+      date: new Date().toISOString().split('T')[0],
+      type: "minor",
+      title: "批量推图：在线状态与时长统计、默认「定时任务优先」模式、卡片 UI 重构与手机端适配",
+      features: [
+        "**批量推图新增「连接在线状态 + 在线时长统计」**：每张推图卡片头部实时显示账号连接状态（在线 / 连接中 / 离线，三态配色），在线时基于连接建立时刻按秒跳动展示已连续在线时长（M:SS，超过 1 小时显示 H:MM:SS）；顶部统计栏新增「在线：N 人」总览，可一眼掌握各账号的推图保活情况",
+        "**新增「批量推图模式」设置，默认定时任务优先**：设置里新增「批量推图模式」单选（定时任务优先 / 推关模式），默认 `schedule`——定时任务到点自动暂停推图、执行完自动重连继续；`push` 模式则推图保活不断开、抑制定时任务。统一收口为 `batchSettings.pushMapMode` 单一数据源并同步到全局 `window._pushMapMode`，供调度器与推图循环判断",
+        "**批量推图卡片 UI 重构与手机端自适应**：卡片头部由「单行硬塞 8 个元素」改为「左信息组（状态点/名称/等级/Boss）+ 右操作组（胜负/在线/开始停止/删除）」，超宽时只省略账号名、不再溢出串位；进度条计时固定最小宽度右对齐，各卡片进度条等长；窄屏（≤640px）两行布局、手机竖屏（≤480px）单列，统计栏支持换行，整体更规整美观",
+      ],
+      fixes: [],
+    },
+    {
       version: "v2.55.9",
       date: new Date().toISOString().split('T')[0],
       type: "patch",

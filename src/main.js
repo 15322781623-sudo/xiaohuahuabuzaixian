@@ -57,11 +57,6 @@ const applyTheme = () => {
 
 applyTheme();
 
-// 挂载应用（尽早挂载，让 index.html 的启动屏尽快被真实 UI 替代）
-app.mount("#app");
-
-// ─── 以下为后台初始化，均不阻塞首屏（放在 mount 之后执行）───
-
 // 云端配置同步：已登录且开启自动同步时启动后台检测
 initCloudSync();
 
@@ -73,3 +68,6 @@ startSubscriptionAutoUpdate();
 
 // 代理池定时巡检：后台定期测活全部 IP，自动剔除连续失效的 IP
 startProxyHealthCheck();
+
+// 挂载应用
+app.mount("#app");

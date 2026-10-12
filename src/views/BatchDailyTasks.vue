@@ -720,7 +720,7 @@
                   :disabled="
                     isRunning ||
                     selectedTokens.length === 0 ||
-                    !isWeirdTowerActivityOpen
+                    !isWeirdTowerItemOpsOpen
                   "
                 >
                   一键使用怪异塔道具
@@ -731,7 +731,7 @@
                   :disabled="
                     isRunning ||
                     selectedTokens.length === 0 ||
-                    !isWeirdTowerActivityOpen
+                    !isWeirdTowerItemOpsOpen
                   "
                 >
                   一键怪异塔合成
@@ -742,7 +742,7 @@
                   :disabled="
                     isRunning ||
                     selectedTokens.length === 0 ||
-                    !isWeirdTowerActivityOpen
+                    !isWeirdTowerItemOpsOpen
                   "
                 >
                   一键领取怪异塔免费道具
@@ -3152,6 +3152,7 @@
       v-model:show="showHelperModal"
       preset="card"
       :title="helperModalTitle"
+      class="helper-modal"
       style="width: 90%; max-width: 400px"
     >
       <div class="settings-content">
@@ -3185,21 +3186,19 @@
             />
           </div>
           <div class="setting-item" v-if="helperType === 'weeklyMarket'" style="flex-direction: column; align-items: flex-start;">
-            <label class="setting-label" style="margin-bottom: 8px;">选择要购买的商品（每种只能购买一次）</label>
-            <n-checkbox-group v-model:value="helperSettings.weeklyMarketItems">
-              <n-space item-style="display: flex;" vertical>
-                <n-checkbox value="0">免费金砖</n-checkbox>
-                <n-checkbox value="1">黑市见面礼</n-checkbox>
-                <n-checkbox value="2">黑市惊喜礼</n-checkbox>
-                <n-checkbox value="3">初级黑市包</n-checkbox>
-                <n-checkbox value="4">中级黑市包</n-checkbox>
-                <n-checkbox value="5">高级黑市包</n-checkbox>
-                <n-checkbox value="6">顶级鱼竿包</n-checkbox>
-                <n-checkbox value="7">白玉黑市包</n-checkbox>
-                <n-checkbox value="8">特级灵贝包</n-checkbox>
-                <n-checkbox value="9">养成补给包</n-checkbox>
-              </n-space>
-            </n-checkbox-group>
+            <label class="setting-label" style="margin-bottom: 8px;">选择要购买的商品（每种只能购买一次，默认已勾选免费金砖/中级黑市包/顶级鱼竿包）</label>
+            <div class="weekly-market-list">
+              <n-checkbox-group v-model:value="helperSettings.weeklyMarketItems">
+                <div v-for="opt in weeklyMarketItemOptions" :key="opt.value" class="weekly-market-item">
+                  <div class="weekly-market-item-head">
+                    <n-checkbox :value="opt.value">{{ opt.label }}</n-checkbox>
+                    <n-tag v-if="opt.free" size="small" type="success" :bordered="false">免费</n-tag>
+                    <n-tag v-else size="small" type="warning" :bordered="false">{{ opt.price }} 金砖</n-tag>
+                  </div>
+                  <div class="weekly-market-item-reward">奖励：{{ opt.reward }}</div>
+                </div>
+              </n-checkbox-group>
+            </div>
           </div>
           <div class="setting-item" v-if="helperType === 'fragmentPack'" style="flex-direction: column; align-items: flex-start;">
             <label class="setting-label" style="margin-bottom: 8px;">选择要开启的碎片礼包（可多选）</label>
@@ -4815,22 +4814,31 @@
                 每种商品每周只能购买一次，活动ID: 9，自动跳过已购买的商品
               </n-alert>
                         
-              <n-grid :cols="taskGridCols" :x-gap="12" :y-gap="8">
-                <n-grid-item v-for="option in weeklyMarketItemOptions" :key="option.value">
-                  <n-checkbox 
-                    :checked="taskForm.weeklyMarketItems && taskForm.weeklyMarketItems[option.value] && taskForm.weeklyMarketItems[option.value].selected"
-                    @update:checked="(checked) => {
-                      if (!taskForm.weeklyMarketItems) taskForm.weeklyMarketItems = {};
-                      if (!taskForm.weeklyMarketItems[option.value]) {
-                        taskForm.weeklyMarketItems[option.value] = { selected: false, label: option.label };
-                      }
-                      taskForm.weeklyMarketItems[option.value].selected = checked;
-                    }"
-                  >
-                    {{ option.label }}
-                  </n-checkbox>
-                </n-grid-item>
-              </n-grid>
+              <div class="weekly-market-list" style="max-height: 260px; overflow-y: auto; padding-right: 6px;">
+                <n-grid :cols="taskGridCols" :x-gap="12" :y-gap="8">
+                  <n-grid-item v-for="option in weeklyMarketItemOptions" :key="option.value">
+                    <div class="weekly-market-item">
+                      <div class="weekly-market-item-head">
+                        <n-checkbox 
+                          :checked="taskForm.weeklyMarketItems && taskForm.weeklyMarketItems[option.value] && taskForm.weeklyMarketItems[option.value].selected"
+                          @update:checked="(checked) => {
+                            if (!taskForm.weeklyMarketItems) taskForm.weeklyMarketItems = {};
+                            if (!taskForm.weeklyMarketItems[option.value]) {
+                              taskForm.weeklyMarketItems[option.value] = { selected: false, label: option.label };
+                            }
+                            taskForm.weeklyMarketItems[option.value].selected = checked;
+                          }"
+                        >
+                          {{ option.label }}
+                        </n-checkbox>
+                        <n-tag v-if="option.free" size="small" type="success" :bordered="false">免费</n-tag>
+                        <n-tag v-else size="small" type="warning" :bordered="false">{{ option.price }} 金砖</n-tag>
+                      </div>
+                      <div class="weekly-market-item-reward">奖励：{{ option.reward }}</div>
+                    </div>
+                  </n-grid-item>
+                </n-grid>
+              </div>
                         
               <n-alert v-if="!taskForm.weeklyMarketItems || Object.values(taskForm.weeklyMarketItems).filter(i => i && i.selected).length === 0" type="warning" size="small" style="margin-top: 12px;">
                 请至少选择一个商品
@@ -5711,7 +5719,7 @@
               </div>
               <div class="setting-item-responsive">
                 <label class="setting-label-responsive" title="默认重试次数">默认重试次数</label>
-                <n-input-number v-model:value="batchSettings.defaultRetryCount" :min="0" :max="5" :step="1" size="small" class="input-responsive" />
+                <n-input-number v-model:value="batchSettings.defaultRetryCount" :min="0" :max="50" :step="1" size="small" class="input-responsive" />
               </div>
               <div class="setting-item-responsive">
                 <label class="setting-label-responsive" title="重试间隔时间">重试延迟(ms)</label>
@@ -5720,6 +5728,18 @@
               <div class="setting-item-responsive">
                 <label class="setting-label-responsive" title="账号间重试间隔">账号重试间隔(ms)</label>
                 <n-input-number v-model:value="batchSettings.accountRetryInterval" :min="500" :max="60000" :step="500" size="small" class="input-responsive" />
+              </div>
+              <div class="setting-item-responsive">
+                <label class="setting-label-responsive" title="批量推图模式">批量推图模式</label>
+                <n-radio-group v-model:value="batchSettings.pushMapMode" size="small">
+                  <n-space>
+                    <n-radio value="push">推关模式</n-radio>
+                    <n-radio value="schedule">定时任务优先</n-radio>
+                  </n-space>
+                </n-radio-group>
+                <div style="font-size: 12px; color: #909399; margin-top: 4px; line-height: 1.4;">
+                  推关模式：推图保活不断开、不执行定时任务；定时任务优先：定时到点暂停推图，执行完自动恢复
+                </div>
               </div>
             </div>
             
@@ -7237,6 +7257,7 @@
         <!-- 统计栏 -->
         <div v-if="pushCards.length" class="push-stats">
           <span class="push-stats-running">正在推关：<strong>{{ pushCards.filter(c => c.running).length }}</strong> 人</span>
+          <span class="push-stats-online">在线：<strong>{{ pushCards.filter(c => c.wsStatus === 'connected').length }}</strong> 人</span>
           <span class="push-stats-detail">
             总计：{{ pushCards.length }} 人 |
             <span class="stat-win-inline">{{ pushCards.reduce((s,c) => s + (c.wins||0), 0) }} 胜</span> |
@@ -7250,20 +7271,28 @@
         <!-- 战斗卡片区域 - 两列网格 -->
         <div v-if="pushCards.length" class="push-cards-grid">
           <div v-for="card in pushCards" :key="card.id" class="push-card" :class="{ 'push-card--running': card.running }">
-            <!-- 紧凑头部：一行显示所有信息 -->
+            <!-- 紧凑头部：左信息组 + 右操作组，超宽时仅名称省略，不再溢出串位 -->
             <div class="push-card-head">
-              <span class="push-status-dot" :class="card.running ? 'dot-active' : card.wsStatus === 'connected' ? 'dot-connected' : card.wsStatus === 'connecting' ? 'dot-connecting' : 'dot-disconnected'"></span>
-              <span class="push-card-title">{{ shortName(card.name) }}</span>
-              <span class="push-card-level" v-if="card.level">Lv.{{ card.level }}</span>
-              <span class="push-card-boss" v-if="card.bossNm">{{ card.bossNm }}</span>
-              <span class="push-card-stats">
-                <span class="push-stat push-stat-win">{{ card.wins }}胜</span>
-                <span class="push-stat push-stat-loss">{{ card.losses }}负</span>
-              </span>
-              <n-button v-if="card.running" size="tiny" quaternary type="error" @click="pushToggleOne(card.id)" class="push-card-stop">■</n-button>
-              <n-button v-else size="tiny" quaternary type="success" @click="pushToggleOne(card.id)" class="push-card-stop">▶</n-button>
-              <!-- 删除按钮 -->
-              <n-button size="tiny" quaternary type="default" @click="removeTokenFromPushList(card.id)" class="push-card-delete" title="退出推图列表">✕</n-button>
+              <div class="push-card-left">
+                <span class="push-status-dot" :class="card.running ? 'dot-active' : card.wsStatus === 'connected' ? 'dot-connected' : card.wsStatus === 'connecting' ? 'dot-connecting' : 'dot-disconnected'"></span>
+                <span class="push-card-title" :title="card.name">{{ shortName(card.name) }}</span>
+                <span class="push-card-level" v-if="card.level">Lv.{{ card.level }}</span>
+                <span class="push-card-boss" v-if="card.bossNm">{{ card.bossNm }}</span>
+              </div>
+              <div class="push-card-right">
+                <span class="push-card-stats">
+                  <span class="push-stat push-stat-win">{{ card.wins }}胜</span>
+                  <span class="push-stat push-stat-loss">{{ card.losses }}负</span>
+                </span>
+                <span class="push-card-conn" :class="'conn-' + card.wsStatus" :title="card.wsStatus === 'connected' && pushOnlineSince[card.id] ? '已连续在线 ' + fmtDuration(nowTs - pushOnlineSince[card.id]) : wsStatusText(card.wsStatus)">
+                  <span class="push-card-conn-text">{{ wsStatusText(card.wsStatus) }}</span>
+                  <span v-if="card.wsStatus === 'connected' && pushOnlineSince[card.id]" class="push-card-conn-dur">{{ fmtDuration(nowTs - pushOnlineSince[card.id]) }}</span>
+                </span>
+                <n-button v-if="card.running" size="tiny" quaternary type="error" @click="pushToggleOne(card.id)" class="push-card-stop">■</n-button>
+                <n-button v-else size="tiny" quaternary type="success" @click="pushToggleOne(card.id)" class="push-card-stop">▶</n-button>
+                <!-- 删除按钮 -->
+                <n-button size="tiny" quaternary type="default" @click="removeTokenFromPushList(card.id)" class="push-card-delete" title="退出推图列表">✕</n-button>
+              </div>
             </div>
                         <!-- 进度条+倒计时（仅运行时显示） -->
             <div class="push-card-progress" v-if="card.running && card.totalTime > 0">
@@ -7775,6 +7804,18 @@ const isWeirdTowerActivityOpen = computed(() => {
   }
 
   return true;
+});
+
+// 怪异塔「使用道具 / 合成 / 领取免费道具」三类操作：
+// 允许在黑市周正式开放前的间歇期（周五 00:00-11:59）也使用，
+// 让玩家在新一周轮换前把上一轮囤的道具清掉、完成合成与免费领取。
+// 仅作用于这三个按钮，爬塔 / 领通行证 / 黑市周购买等仍走 isWeirdTowerActivityOpen 原限制。
+const isWeirdTowerItemOpsOpen = computed(() => {
+  const now = currentTime.value;
+  const day = now.getDay();
+  // 周五上午间歇期（00:00-11:59，即「周五中午12点前」）也允许使用/合成/领免费道具
+  if (day === 5 && now.getHours() < 12) return true;
+  return isWeirdTowerActivityOpen.value;
 });
 
 // 黑市周活动时间状态提示
@@ -8675,21 +8716,29 @@ const saltRoadRowProps = (row) => {
     style: "cursor: pointer",
     onClick: () => {
       selectedSaltRoadBattlefieldId.value = row.battlefieldId;
+      // ✅ 修复：行点击同样按当前方向刷新 winSid，避免残留上一场的军团 ID
+      if (!selectedSaltRoadSideValue.value) selectedSaltRoadSideValue.value = 1;
+      const leg = selectedSaltRoadSideValue.value === 1 ? row.leftLegion : row.rightLegion;
+      selectedSaltRoadWinSid.value = leg?.id || null;
     },
   };
 };
 
 const onSaltRoadRowSelect = (keys) => {
   selectedSaltRoadBattlefieldId.value = keys[0] || null;
-  // 选中对阵后默认左军
-  if (keys[0] && !selectedSaltRoadSideValue.value) {
-    selectedSaltRoadSideValue.value = 1;
-    // 找到对应数据，设置 winSid
-    const row = saltRoadOpponentList.value.find(r => r.groupId === keys[0]);
-    if (row && row.leftLegion?.id) {
-      selectedSaltRoadWinSid.value = row.leftLegion.id;
-    }
+  if (!keys[0]) {
+    selectedSaltRoadWinSid.value = null;
+    return;
   }
+  // ✅ 修复：row-key 是 battlefieldId，原按 groupId 查找永远找不到
+  const row = saltRoadOpponentList.value.find(
+    (r) => String(r.battlefieldId) === String(keys[0])
+  );
+  if (!row) return;
+  // 保持已选方向（未选过则默认左军），并按该方向解析当前行的军团
+  if (!selectedSaltRoadSideValue.value) selectedSaltRoadSideValue.value = 1;
+  const leg = selectedSaltRoadSideValue.value === 1 ? row.leftLegion : row.rightLegion;
+  selectedSaltRoadWinSid.value = leg?.id || null;
 };
 
 // 列定义
@@ -8915,10 +8964,36 @@ const applySaltRoadCheer = async () => {
     message.warning("请选择助威方向（左军/右军）");
     return;
   }
+  if (!selectedSaltRoadBattlefieldId.value) {
+    message.warning("请先选择一场对阵");
+    return;
+  }
+
+  // ✅ 修复：以当前选中场次为准重新解析军团，并以 directLegionId 模式传给批量任务。
+  // 原先只传 side，batchSaltRoadCheer 的 side 模式固定取 opponentList[0]（第 1 场），
+  // 导致选了其他场次（如第 2 组「叁伍肆零」）实际却助威到第 1 组「大道峥嵘¹」。
+  const selectedRow = saltRoadOpponentList.value.find(
+    (r) => String(r.battlefieldId) === String(selectedSaltRoadBattlefieldId.value)
+  );
+  if (!selectedRow) {
+    message.warning("未找到选中的对阵，请重新获取列表后再试");
+    return;
+  }
+  const legion = selectedSaltRoadSideValue.value === 1 ? selectedRow.leftLegion : selectedRow.rightLegion;
+  if (!legion?.id) {
+    message.warning("该场次对应方向的军团信息缺失，无法助威");
+    return;
+  }
+  selectedSaltRoadWinSid.value = legion.id;
 
   // ✅ 修复：走 executeManualTaskWithRecord 创建任务完成记录（原直接调用无任何记录/完成时间）
     await executeManualTaskWithRecord('batchSaltRoadCheer', '天宫助威', () =>
-    batchSaltRoadCheer(selectedSaltRoadSideValue.value, saltRoadVoteCount.value)
+    batchSaltRoadCheer(
+      selectedSaltRoadSideValue.value,
+      saltRoadVoteCount.value,
+      legion.id,
+      `${legion.name}（第${selectedRow.groupId}组）`
+    )
   );
 
   // 关闭弹窗
@@ -9682,19 +9757,34 @@ const boxWeeklyRewardOptions = [
   { label: "珍珠", value: 5 },
 ];
 
-// 黑市周商品选项
+// 黑市周商品选项（单一数据源：名称/奖励/价格统一维护）
 const weeklyMarketItemOptions = [
-  { label: "免费金砖", value: "0" },
-  { label: "黑市见面礼", value: "1" },
-  { label: "黑市惊喜礼", value: "2" },
-  { label: "初级黑市包", value: "3" },
-  { label: "中级黑市包", value: "4" },
-  { label: "高级黑市包", value: "5" },
-  { label: "顶级鱼竿包", value: "6" },
-  { label: "白玉黑市包", value: "7" },
-  { label: "特级灵贝包", value: "8" },
-  { label: "养成补给包", value: "9" },
+  { label: "免费金砖", value: "0", free: true, price: 0, reward: "黑市福利 500 金砖" },
+  { label: "黑市见面礼", value: "1", free: false, price: 600, reward: "招募令×5、精铁×1000" },
+  { label: "黑市惊喜礼", value: "2", free: false, price: 1200, reward: "招募令×10、进阶石×2000" },
+  { label: "初级黑市包", value: "3", free: false, price: 2500, reward: "进阶石×6000" },
+  { label: "中级黑市包", value: "4", free: false, price: 5000, reward: "铂金宝箱×10、黄金宝箱×10、青铜宝箱×10、木质宝箱×10" },
+  { label: "高级黑市包", value: "5", free: false, price: 8000, reward: "招募令×40、随机红将碎片×50" },
+  { label: "顶级鱼竿包", value: "6", free: false, price: 12000, reward: "普通鱼竿×30、黄金鱼竿×30" },
+  { label: "白玉黑市包", value: "7", free: false, price: 2000, reward: "白玉×2000" },
+  { label: "特级灵贝包", value: "8", free: false, price: 25000, reward: "灵贝×10" },
+  { label: "养成补给包", value: "9", free: false, price: 8000, reward: "晶石×2000、扳手×2000" },
 ];
+
+// 默认勾选商品（手动弹窗与定时任务一致）
+const DEFAULT_WEEKLY_MARKET_ITEMS = ["0", "4", "6"]; // 免费金砖、中级黑市包、顶级鱼竿包
+
+// 生成默认黑市周商品配置（对象 map 形式，selected 标记默认勾选）
+function createDefaultWeeklyMarketItems() {
+  const map = {};
+  weeklyMarketItemOptions.forEach((opt) => {
+    map[opt.value] = {
+      selected: DEFAULT_WEEKLY_MARKET_ITEMS.includes(opt.value),
+      label: opt.label,
+    };
+  });
+  return map;
+}
 
 // 助威商店商品选项
 const legionStoreItemOptions = [
@@ -10056,6 +10146,7 @@ const batchSettings = reactive({
   defaultRetryCount: 2,             // 默认重试次数
   retryDelay: 10000,                 // 重试延迟(ms)
   accountRetryInterval: 5000,       // 账号间重试间隔(ms)
+  pushMapMode: 'schedule',          // 批量推图模式：'schedule'=定时任务优先（定时到点暂停推图，执行完恢复）；'push'=推关模式（推图保活不断开，定时任务抑制定）
   // 宠物合成等级限制
   petMergeMaxLevelEnabled: true,    // 是否启用宠物合成等级限制，默认开启
   petMergeMaxLevel: 4,              // 合成等级上限（1-7），默认4级
@@ -10684,18 +10775,7 @@ const taskForm = reactive({
     5001: { selected: false, count: 0, label: "招募令" },
     6001: { selected: false, count: 0, label: "万能红将碎片" },
   },
-  weeklyMarketItems: { // 黑市周商品配置
-    0: { selected: false, label: "免费金砖" },
-    1: { selected: false, label: "黑市见面礼" },
-    2: { selected: false, label: "黑市惊喜礼" },
-    3: { selected: false, label: "初级黑市包" },
-    4: { selected: false, label: "中级黑市包" },
-    5: { selected: false, label: "高级黑市包" },
-    6: { selected: false, label: "顶级鱼竿包" },
-    7: { selected: false, label: "白玉黑市包" },
-    8: { selected: false, label: "特级灵贝包" },
-    9: { selected: false, label: "养成补给包" },
-  },
+  weeklyMarketItems: createDefaultWeeklyMarketItems(), // 黑市周商品配置（默认勾选免费金砖/中级黑市包/顶级鱼竿包）
   boxWeeklyRewards: {5: 1}, // 宝箱周自选大奖配置，默认珍珠 1 次
   arenaFightCount: 3, // 竞技场战斗次数配置
   activityItemId: null, // 消耗活动道具ID（定时任务级）
@@ -11208,18 +11288,7 @@ const cancelTaskEdit = () => {
       11: { selected: false, count: 20, label: "精铁", min: 1, max: 20 },
     };
     
-    taskForm.weeklyMarketItems = {
-      0: { selected: false, label: "免费金砖" },
-      1: { selected: false, label: "黑市见面礼" },
-      2: { selected: false, label: "黑市惊喜礼" },
-      3: { selected: false, label: "初级黑市包" },
-      4: { selected: false, label: "中级黑市包" },
-      5: { selected: false, label: "高级黑市包" },
-      6: { selected: false, label: "顶级鱼竿包" },
-      7: { selected: false, label: "白玉黑市包" },
-      8: { selected: false, label: "特级灵贝包" },
-      9: { selected: false, label: "养成补给包" },
-    };
+    taskForm.weeklyMarketItems = createDefaultWeeklyMarketItems();
     
     taskForm.boxWeeklyRewards = {5: 1};
     taskForm.smartDeparture = {
@@ -11424,18 +11493,7 @@ const editTask = (task) => {
   };
   
   // 默认黑市商品配置
-  const defaultWeeklyMarketItems = {
-    0: { selected: false, label: "免费金砖" },
-    1: { selected: false, label: "黑市见面礼" },
-    2: { selected: false, label: "黑市惊喜礼" },
-    3: { selected: false, label: "初级黑市包" },
-    4: { selected: false, label: "中级黑市包" },
-    5: { selected: false, label: "高级黑市包" },
-    6: { selected: false, label: "顶级鱼竿包" },
-    7: { selected: false, label: "白玉黑市包" },
-    8: { selected: false, label: "特级灵贝包" },
-    9: { selected: false, label: "养成补给包" },
-  };
+  const defaultWeeklyMarketItems = createDefaultWeeklyMarketItems();
   
   // 默认盐晶商店配置
   const defaultSaltCrystalShopItems = {
@@ -13559,6 +13617,20 @@ const openTaskRecordsModal = () => {
 
 // 同步到全局，供推图循环 (pushMapRunner) 检测定时任务互斥
 watch(isScheduledTaskRunning, (v) => { window._isScheduledTaskRunning = v; }, { immediate: true });
+
+// 同步推图模式到全局，供调度器与 pushMapRunner 判断是否抑制定时任务
+watch(() => batchSettings.pushMapMode, (v) => { window._pushMapMode = v; }, { immediate: true });
+
+/** 是否有账号正在推图（用于「推关模式」下抑制定时任务；以 window._pt 实时状态为准，无过期标志问题） */
+const isPushMapActive = () => {
+  try {
+    const pt = window._pt;
+    if (!pt) return false;
+    return Object.values(pt).some((s) => s && s.running);
+  } catch (e) {
+    return false;
+  }
+};
 let currentScheduledTask = null; // 当前正在执行的定时任务
 const pendingTaskQueue = []; // ✅ 待执行队列：当定时任务冲突时，排队等待执行
 const queueDisplayList = ref([]); // 响应式队列展示列表（同步自 pendingTaskQueue）
@@ -14942,7 +15014,19 @@ const startScheduler = () => {
               });
               return;
             }
-        
+
+            // ✅ 批量推图模式（推关模式）：推图持续保活运行时，抑制普通定时批量任务执行，
+            //    避免打断推图连接；推图自身用的 push_map 定时（自动起停推图）不受影响。
+            if (task.taskType !== 'push_map' && batchSettings.pushMapMode === 'push' && isPushMapActive()) {
+              try { localStorage.setItem(`lastTaskExecution_${task.id}`, Date.now().toString()); } catch (e) { /* ignore */ }
+              addLog({
+                time: currentTime,
+                message: `🚫 推关模式运行中，定时任务 ${task.name} 跳过执行（保持推图连接不断开）`,
+                type: "warning",
+              });
+              return;
+            }
+
             // ✅ 日常批量（手动「开始执行」）正在运行时，定时任务排队等待而不是并发执行：
             // 此前注释宣称“日常任务自动暂停”，但日常批量链路并没有暂停机制，
             // 直接执行会让两条链路同时操作同一批账号的 WebSocket（命令交错、状态互相覆盖）
@@ -15508,9 +15592,11 @@ const verifyTaskDependencies = async (task) => {
     'weekly_market_buy'
   ];
   const hasWeirdTowerTask = task.selectedTasks.some(t => weirdTowerTasks.includes(t));
-  if (hasWeirdTowerTask && !isWeirdTowerActivityOpen.value) {
+  if (hasWeirdTowerTask && !isWeirdTowerItemOpsOpen.value) {
     // 原逻辑：只有全部任务都是黑市周任务时才阻止启动；
     // 混合任务放行验证，由执行阶段过滤并记录“跳过不在活动周的任务”
+    // ✅ 改用 isWeirdTowerItemOpsOpen：周五上午间歇期(00:00-11:59)也允许启动，
+    //    让道具类任务(使用/合成/领免费)在新周轮换前能跑；爬塔/领通行证等仍需活动开放
     const otherTasks = task.selectedTasks.filter(t => !weirdTowerTasks.includes(t));
     if (otherTasks.length === 0) {
       // 只显示简化的警告信息，不显示详细周期说明
@@ -15815,8 +15901,9 @@ const executeScheduledTask = async (task, options = {}) => {
     // 如果任务列表中包含怪异塔任务，且不在黑市周，则跳过Token连接
     const hasWeirdTowerTask = task.selectedTasks.some(t => weirdTowerTasks.includes(t));
     
-    if (hasWeirdTowerTask && !isWeirdTowerActivityOpen.value) {
+    if (hasWeirdTowerTask && !isWeirdTowerItemOpsOpen.value) {
       // 过滤掉不在活动周的任务
+      // ✅ 改用 isWeirdTowerItemOpsOpen：周五上午间歇期也允许建连，道具类任务可跑
       const tasksInActivityWeek = task.selectedTasks.filter(t => !weirdTowerTasks.includes(t));
       
       if (tasksInActivityWeek.length === 0) {
@@ -16239,16 +16326,21 @@ const executeScheduledTask = async (task, options = {}) => {
       }
 
       if (
-        [
-          "climbWeirdTower",
-          "batchUseItems",
-          "batchMergeItems",
-          "batchClaimFreeEnergy",
-          "claim_weird_tower_all",
-          "claim_weird_tower_pass",
-          "weekly_market_buy",
-        ].includes(taskName) &&
-        !isWeirdTowerActivityOpen.value
+        (() => {
+          const weirdTowerAll = [
+            "climbWeirdTower",
+            "batchUseItems",
+            "batchMergeItems",
+            "batchClaimFreeEnergy",
+            "claim_weird_tower_all",
+            "claim_weird_tower_pass",
+            "weekly_market_buy",
+          ];
+          if (!weirdTowerAll.includes(taskName)) return false;
+          // 道具类三项(使用/合成/领免费)在周五上午间歇期也放行；其余仍需黑市周正式开放
+          const isItemOp = ["batchUseItems", "batchMergeItems", "batchClaimFreeEnergy"].includes(taskName);
+          return isItemOp ? !isWeirdTowerItemOpsOpen.value : !isWeirdTowerActivityOpen.value;
+        })()
       ) {
         addLog({
           time: new Date().toLocaleTimeString(),
@@ -17508,6 +17600,13 @@ const openHelperModal = async (type) => {
   // batchOpenBoxByPoints 执行时会自动连接并获取积分
   if (type === 'pointsBox') {
     helperSettings.targetRounds = 1;  // 默认值
+  }
+
+  // 黑市周购买：打开时若未勾选任何商品，则恢复默认三项，避免空配置误执行
+  if (type === 'weeklyMarket') {
+    if (!helperSettings.weeklyMarketItems || helperSettings.weeklyMarketItems.length === 0) {
+      helperSettings.weeklyMarketItems = [...DEFAULT_WEEKLY_MARKET_ITEMS];
+    }
   }
 
   showHelperModal.value = true;
@@ -21172,6 +21271,39 @@ watch(pushCards, (v) => {
   localStorage.setItem('pushCards', JSON.stringify(v));
 }, { deep: true });
 
+// ===== 账号连接在线状态 / 在线时长统计 =====
+// pushOnlineSince: { [tokenId]: 连接成功时的时间戳 }，断开即清除
+const pushOnlineSince = reactive({});
+// nowTs 每秒更新，驱动「在线时长」实时跳动（避免只用静态时间戳导致不刷新）
+const nowTs = ref(Date.now());
+
+// WebSocket 状态 -> 中文文案
+const wsStatusText = (ws) => {
+  if (ws === 'connected') return '在线';
+  if (ws === 'connecting') return '连接中';
+  return '离线';
+};
+
+// 毫秒 -> H:MM:SS（超过1小时）或 M:SS
+const fmtDuration = (ms) => {
+  if (!Number.isFinite(ms) || ms < 0) ms = 0;
+  const total = Math.floor(ms / 1000);
+  const hh = Math.floor(total / 3600);
+  const mm = Math.floor((total % 3600) / 60);
+  const ss = total % 60;
+  const pad = (n) => String(n).padStart(2, '0');
+  return hh > 0 ? `${hh}:${pad(mm)}:${pad(ss)}` : `${mm}:${pad(ss)}`;
+};
+
+// 依据最新 wsStatus 维护「连线上线时刻」：connected 时记录起点，非 connected 时清除
+const syncPushOnlineSince = (id, wsStatus) => {
+  if (wsStatus === 'connected') {
+    if (!pushOnlineSince[id]) pushOnlineSince[id] = Date.now();
+  } else if (pushOnlineSince[id]) {
+    delete pushOnlineSince[id];
+  }
+};
+
 // 监听账号选择器变化（用于临时选择，不影响推图列表）
 watch(pushSelectedTokens, (v) => {
   // 可以保存到 localStorage 以便恢复
@@ -21287,6 +21419,7 @@ const _refreshPushCards = () => {
     const st = window._pt[id] || {};
     const tk = tokens.value.find(t => t.id === id);
     const wsStatus = tokenStore.getWebSocketStatus(id);
+    syncPushOnlineSince(id, wsStatus);
     return {
       id, name: tk ? tk.name : id,
       running: !!st.running, level: st.level || 0,
@@ -21294,6 +21427,7 @@ const _refreshPushCards = () => {
       countdown: st.countdown || 0, totalTime: st.totalTime || 0,
       bossNm: getBoss(st.level || 0),
       wsStatus,
+      onlineSince: pushOnlineSince[id] || 0,
     };
   });
 };
@@ -21335,6 +21469,8 @@ const removeTokenFromPushList = (tokenId) => {
   if (window._bpStopOne) {
     window._bpStopOne(tokenId);
   }
+  // 清除该账号的连线上线时刻统计
+  if (pushOnlineSince[tokenId]) delete pushOnlineSince[tokenId];
   // 从列表中移除
   pushCards.value = pushCards.value.filter(c => c.id !== tokenId);
 };
@@ -21355,6 +21491,7 @@ const clearAllPushCards = () => {
 const _startPushCheck = () => {
   if (_pushCheckTimer) return;
   _pushCheckTimer = setInterval(() => {
+    nowTs.value = Date.now(); // 驱动在线时长实时跳动
     if (!window._pt) { isAnyPushRunning.value = false; return; }
     // 检查卡片列表中是否有正在运行的账号
     isAnyPushRunning.value = pushCards.value.some(c => window._pt[c.id] && window._pt[c.id].running);
@@ -22624,6 +22761,7 @@ const batchNightmareChallengePresets = async (silent, taskRecordIndex = -1) => {
           await delay(2000); // 入房后等待服务器完成登记，过早准备会报 7100110
 
           // 准备指令偶发因入房登记未完成而失败，重试 3 次（每次间隔 2 秒）
+          // 7100054/7100150 表示已处于准备状态，视为成功
           let prepared = false;
           for (let prepareAttempt = 0; prepareAttempt < 3 && !prepared; prepareAttempt++) {
             try {
@@ -22633,6 +22771,11 @@ const batchNightmareChallengePresets = async (silent, taskRecordIndex = -1) => {
               prepared = true;
             } catch (prepareErr) {
               const prepareMsg = prepareErr.message || String(prepareErr);
+              if (prepareMsg.includes('7100054') || prepareMsg.includes('7100150')) {
+                addLog({ time: new Date().toLocaleTimeString(), message: `[${name}] 已处于准备状态，视为已就绪`, type: 'info' });
+                prepared = true;
+                break;
+              }
               if (prepareAttempt < 2) {
                 addLog({ time: new Date().toLocaleTimeString(), message: `[${name}] 准备失败(${prepareMsg})，2秒后重试...`, type: 'warning' });
                 await delay(2000);
@@ -22683,13 +22826,15 @@ const batchNightmareChallengePresets = async (silent, taskRecordIndex = -1) => {
             await tokenStore.sendMessageWithPromise(tid, 'matchteam_join', { teamId: Number(teamId) }, 10000);
           } catch { /* 7100020 已在房间，忽略 */ }
           await delay(2000); // 入房后等待登记，避免 7100110
-          // 重新准备（3 次重试）
+          // 重新准备（3 次重试）；7100054/7100150 表示已处于准备状态，视为成功
           let ok = false;
           for (let pa = 0; pa < 3 && !ok; pa++) {
             try {
               await tokenStore.sendMessageWithPromise(tid, 'matchteam_memberprepare', { teamId: Number(teamId) }, 10000);
               ok = true;
             } catch (pe) {
+              const peMsg = pe.message || String(pe);
+              if (peMsg.includes('7100054') || peMsg.includes('7100150')) { ok = true; break; }
               if (pa < 2) { await delay(2000); } else { addLog({ time: new Date().toLocaleTimeString(), message: `[${mName}] 补准备失败(${pe.message || pe})`, type: 'warning' }); }
             }
           }
@@ -26991,12 +27136,22 @@ html[data-theme="dark"] .st-section-toggle {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
   padding: 6px 10px;
   background: #f0f4f8;
   border-radius: 6px;
   border: 1px solid #e4e8ed;
   font-size: 12px;
   color: #555;
+}
+.push-stats-online {
+  font-size: 12.5px;
+}
+.push-stats-online strong {
+  color: #18a058;
+  font-size: 14px;
+  margin: 0 2px;
 }
 
 /* 定时控制模块 */
@@ -27107,7 +27262,66 @@ html[data-theme="dark"] .st-section-toggle {
   gap: 6px;
   max-height: 400px;
   overflow-y: auto;
+  overflow-x: hidden;
   padding-right: 2px;
+}
+
+/* 手机端适配：窄屏改两行布局（信息一行、操作一行），网格降为更小列宽 */
+@media (max-width: 640px) {
+  .push-cards-grid {
+    grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+    max-height: 320px;
+  }
+  .push-card {
+    padding: 5px 7px;
+  }
+  .push-card-head {
+    flex-wrap: wrap;
+    row-gap: 3px;
+  }
+  .push-card-left {
+    flex: 1 1 100%;
+  }
+  .push-card-right {
+    flex: 1 1 100%;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 3px;
+  }
+  .push-card-title {
+    max-width: none;
+    flex: 1 1 auto;
+  }
+  .push-card-boss {
+    max-width: 42px;
+  }
+  .push-card-timer {
+    min-width: 70px;
+    font-size: 10px;
+  }
+  /* 压缩标签与按钮，保证两列时第二行也放得下 */
+  .push-stat {
+    font-size: 9.5px;
+    padding: 0 3px;
+    line-height: 16px;
+  }
+  .push-card-conn {
+    font-size: 9.5px;
+    padding: 0 4px;
+    line-height: 16px;
+  }
+  .push-card-stop,
+  .push-card-delete {
+    width: 18px !important;
+    height: 18px !important;
+    font-size: 9px !important;
+  }
+}
+/* 手机竖屏宽度下两列必然溢出，改为单列 */
+@media (max-width: 480px) {
+  .push-cards-grid {
+    grid-template-columns: 1fr;
+  }
 }
 .push-cards-grid::-webkit-scrollbar {
   width: 4px;
@@ -27131,12 +27345,27 @@ html[data-theme="dark"] .st-section-toggle {
   box-shadow: 0 0 0 1px rgba(32, 128, 240, 0.08);
 }
 
-/* 紧凑头部 - 单行 */
+/* 紧凑头部 - 左信息组 + 右操作组 */
 .push-card-head {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   min-height: 22px;
+}
+.push-card-left {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+.push-card-right {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  margin-left: auto;
 }
 .push-status-dot {
   width: 6px;
@@ -27165,6 +27394,9 @@ html[data-theme="dark"] .st-section-toggle {
   font-family: 'Courier New', monospace;
   white-space: nowrap;
   flex-shrink: 0;
+  min-width: 78px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
 }
 .push-timer-sep {
   color: #aab;
@@ -27223,7 +27455,6 @@ html[data-theme="dark"] .st-section-toggle {
   display: flex;
   gap: 3px;
   flex-shrink: 0;
-  margin-left: auto;
 }
 .push-stat {
   font-size: 10px;
@@ -27239,6 +27470,34 @@ html[data-theme="dark"] .st-section-toggle {
 .push-stat-loss {
   color: #d03050;
   background: #fde8ec;
+}
+/* 连接在线状态 + 在线时长 */
+.push-card-conn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 0 5px;
+  border-radius: 3px;
+  line-height: 17px;
+}
+.push-card-conn.conn-connected {
+  color: #18a058;
+  background: #e8f5ee;
+}
+.push-card-conn.conn-connecting {
+  color: #f0a020;
+  background: #fff4e6;
+}
+.push-card-conn.conn-disconnected {
+  color: #909399;
+  background: #f2f3f5;
+}
+.push-card-conn-dur {
+  font-variant-numeric: tabular-nums;
+  opacity: 0.85;
 }
 .push-card-stop {
   flex-shrink: 0;
@@ -27459,6 +27718,75 @@ html[data-theme="dark"] .st-section-toggle {
   }
   .proxy-pool-modal .n-card__content {
     padding: 12px 10px !important;
+  }
+}
+
+/* ====== 批量助手弹窗：整体限高防撑出屏幕，内容区内部滚动 ====== */
+.helper-modal {
+  display: flex;
+  flex-direction: column;
+  max-height: 90vh;
+}
+.helper-modal .n-card__content {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* ====== 黑市周购买：商品列表（奖励/价格展示 + 可滚动） ====== */
+.weekly-market-list {
+  width: 100%;
+  max-height: 48vh;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding-right: 6px;
+}
+.weekly-market-item {
+  padding: 5px 8px;
+  border: 1px solid var(--n-border-color, #e5e7eb);
+  border-radius: 6px;
+  margin-bottom: 6px;
+  background: var(--n-color-modal, #fff);
+}
+.weekly-market-item-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.weekly-market-item-head .n-checkbox {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.weekly-market-item-head .n-tag {
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+.weekly-market-item-reward {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--n-text-color-3, #909399);
+  line-height: 1.35;
+}
+/* 手机端：进一步压缩高度，保证弹窗完整可见且按钮可达 */
+@media (max-width: 480px) {
+  .helper-modal {
+    width: calc(100vw - 16px) !important;
+    max-width: 100% !important;
+    max-height: 92vh;
+  }
+  .helper-modal .n-card__content {
+    padding: 12px 10px !important;
+  }
+  .weekly-market-list {
+    max-height: 42vh;
+  }
+  .weekly-market-item {
+    padding: 4px 6px;
+    margin-bottom: 5px;
+  }
+  .weekly-market-item-reward {
+    font-size: 11px;
   }
 }
 </style>

@@ -876,8 +876,9 @@ export function createTasksLegacy(deps) {
       tokenStatus.value[id] = "waiting";
     });
 
-    // 任务ID列表（1-6）
-    const taskIds = [1, 2, 3, 4, 5, 6];
+    // 任务ID列表：直接取自 LegacyGiftTaskConf，保证与奖励配置同步，
+    // 避免写死数组时漏掉新增任务（如「盐场累计击杀10人」id=5）或残留不存在的幽灵 id（如 6）
+    const taskIds = Object.keys(LegacyGiftTaskConf).map(Number).sort((a, b) => a - b);
 
     await runStreaming(selectedTokens.value, async (tokenId) => {
       if (shouldStop.value)
@@ -929,15 +930,16 @@ export function createTasksLegacy(deps) {
             await new Promise((r) => setTimeout(r, _getModuleDelay('legacy')));
           } catch (error) {
             const errorMsg = error.message || "";
-            // 错误码700010表示任务未达成完成条件，跳过后续所有任务
+            // 错误码700010表示本任务未达成完成条件：仅跳过当前任务，
+            // 不要 break 中止整轮，否则后续本可独立领取的任务（如盐场击杀10人）会被一并漏掉
             if (errorMsg.includes("700010")) {
               addLog({
                 time: new Date().toLocaleTimeString(),
-                message: `${token.name} 任务${taskId}未达成完成条件，跳过后续任务`,
+                message: `${token.name} 任务${taskId}未达成完成条件，跳过该任务`,
                 type: "info",
               });
               skipCount++;
-              break;
+              continue;
             } else if (errorMsg.includes("12400170")) {
               addLog({
                 time: new Date().toLocaleTimeString(),

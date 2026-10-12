@@ -1087,6 +1087,11 @@ export class NightmareAutoBattleService {
         }
         return 'already_fought';
       }
+      // 7100040: 当前队长位置不对，无法出战（需调整队长站位/阵容后重试）
+      if (errMsg.includes('7100040')) {
+        this._onLog(`当前队长位置不对，无法出战（${member.name}）`, 'error');
+        return false;
+      }
       // 7100140: 限流中，等待恢复
       if (errMsg.includes('7100140')) {
         this._onLog(`${member.name} 出战失败，限流中，等待恢复即可`, 'warning');
@@ -1173,16 +1178,20 @@ export class NightmareAutoBattleService {
   _decrementPillowCache() {
     try {
       const raw = JSON.parse(localStorage.getItem('nightmare-pillow-cache') || '{}');
+      // ✅ 按 roleId 扣减（角色身份稳定，与卡片组件缓存 key 一致），tokenId 兜底键一并同步
+      const roleIds = [...(this._presetMemberRoleIds || []), this._captainRoleId].filter(Boolean).map(String);
       const tokenIds = [...(this._presetMemberTokenIds || []), this._captainTokenId].filter(Boolean);
       let changed = false;
-      for (const tid of tokenIds) {
-        const entry = raw[tid];
+      const dec = (k) => {
+        const entry = raw[k];
         if (entry && typeof entry.cnt === 'number' && entry.cnt > 0) {
           entry.cnt -= 1;
           entry.ts = Date.now();
           changed = true;
         }
-      }
+      };
+      roleIds.forEach(dec);
+      tokenIds.forEach(dec);
       if (changed) {
         localStorage.setItem('nightmare-pillow-cache', JSON.stringify(raw));
         window.dispatchEvent(new CustomEvent('nightmare-pillow-cache-updated'));
@@ -1198,14 +1207,29 @@ export class NightmareAutoBattleService {
         { teamId: Number(this._teamId) }, 10000
       );
       let roomId = openResp?.roomId || openResp?.roomid || openResp?.roomInfo?.roomId || null;
-      // ✅ BUG修复：返回数字类型（原先返回 String，重建后 nightmare_fight/getroominfo 等会把字符串 roomId 发给服务器，与其他 Number(this._roomId) 调用口径不一致）
+      // ✅ matchteam_openteam 仅返回 teamId（不含战斗 battle roomId），需回退查询 nightmare_getroleinfo
+      //    （与 BatchDailyTasks 正常开房流程一致：matchteam_openteam 拿不到 roomId 时改从 nightmare_getroleinfo 取）
+      if (!roomId) {
+        this._onLog(`[debug] _reopenRoom: matchteam_openteam 未返回 roomId（仅 ${(openResp && JSON.stringify(openResp)) || '空'}），改从 nightmare_getroleinfo 获取...`, 'info');
+        for (let attempt = 1; attempt <= 10; attempt++) {
+          if (this._stopped) return null;
+          try {
+            const resp = await this._tokenStore.sendMessageWithPromise(
+              this._captainTokenId, 'nightmare_getroleinfo',
+              this._captainRoleId ? { roleId: Number(this._captainRoleId) } : {}, 10000
+            );
+            roomId = resp?.nightMareData?.roomId || resp?.nightmareData?.roomId || resp?.roomId || resp?.roomid || null;
+            if (roomId) break;
+          } catch { /* 忽略单次失败，继续轮询 */ }
+          await sleep(3000);
+        }
+      }
       if (roomId) {
         this._decrementPillowCache(); // 重建房间即全员再消耗 1 个枕头
         return Number(roomId);
       }
-      this._onLog(`[debug] _reopenRoom: 无法从响应中提取 roomId，原始响应：${JSON.stringify(openResp || null)}`, 'warning');
-        
-      // ✅ 不再轮询重试，直接返回 null
+      this._onLog(`[debug] _reopenRoom: 无法获取 roomId，原始响应：${JSON.stringify(openResp || null)}`, 'warning');
+
       this._onLog('新 RoomId 尚未生成，结束挑战', 'error');
       return null;
     } catch (err) {

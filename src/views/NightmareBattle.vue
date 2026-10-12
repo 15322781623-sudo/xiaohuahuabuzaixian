@@ -371,6 +371,9 @@ const startAttack = async (member) => {
     if (errMsg.includes('6100070')) {
       addBattleLog(`${member.name} 已出战过（6100070），请选择其他成员`, 'warning');
       recordMemberFought(member.roleId);
+    } else if (errMsg.includes('7100040')) {
+      addBattleLog(`当前队长位置不对，无法出战（${member.name}）`, 'error');
+      autoFailStreak.value += 1;
     } else if (errMsg.includes('7100140')) {
       addBattleLog(`${member.name} 出战失败，限流中，等待恢复即可`, 'warning');
       autoFailStreak.value += 1;

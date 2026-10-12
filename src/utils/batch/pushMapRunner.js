@@ -50,7 +50,11 @@ const isPushPauseRequested = () => {
 };
 
 /** 推图是否应该为定时任务让路（暂停等待） */
-const shouldPauseForSchedule = () => isScheduledTaskBusy() || isPushPauseRequested();
+const shouldPauseForSchedule = () => {
+  // 推关模式：推图绝对优先，调度器已抑制定时任务，手动触发也强制让推图保活不暂停
+  if (typeof window !== "undefined" && window._pushMapMode === 'push') return false;
+  return isScheduledTaskBusy() || isPushPauseRequested();
+};
 
 
 /**

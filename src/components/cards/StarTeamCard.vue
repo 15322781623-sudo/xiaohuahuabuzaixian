@@ -391,6 +391,26 @@ const getMemberStarCount = (member) => {
   return 0;
 };
 
+/**
+ * 从成员的 extParam 中获取星数，并标记星数是否「可读取」
+ * known=false 表示 extParam 中根本没有任何星数键（多为外部/跨服成员、刷新响应未带星数），
+ * 此时不应当作 0 星误踢，应保守保留。
+ */
+const getMemberStarInfo = (member) => {
+  if (!member) return { stars: 0, known: false };
+  const ext = member.extParam;
+  if (!ext || typeof ext !== 'object') return { stars: 0, known: false };
+  const starKey = getStarKey();
+  if (starKey in ext) return { stars: Number(ext[starKey]) || 0, known: true };
+  // Fallback：其他周键存在也算可读
+  for (const key of Object.keys(ext)) {
+    if (key.startsWith(STAR_KEY_PREFIX) && key !== starKey) {
+      return { stars: Number(ext[key]) || 0, known: true };
+    }
+  }
+  return { stars: 0, known: false };
+};
+
 // 从 matchteam_getroleteaminfo 响应中查找星级队伍 teamId
 const findStarTeamId = (roleTeamRes) => {
   const gDMTData = roleTeamRes?.roleMTData?.gDMTData || {};
@@ -2648,6 +2668,7 @@ const isFullAutoBuilding = ref(false);
 const pendingTeamPlans = ref([]); // 剩余待创建队伍计划
 const isRecruiting = ref(false);
 const recruitAbortRef = { abort: false }; // 招募循环取消标记
+const recruitSeenRoleIds = ref(new Set()); // 招募循环中已审查过的成员 roleId，避免重复审查导致误踢
 const sendChannelInvite = async () => {
   if (!teamId.value) { message.warning("请先创建队伍"); return; }
   if (!captainTokenId.value) { message.warning("队长未设置"); return; }
@@ -2775,6 +2796,8 @@ const startRecruitLoop = async (needStars) => {
 
   isRecruiting.value = true;
   recruitAbortRef.abort = false;
+  // 把当前队伍成员预置为「已审查」，使循环只针对后续新加入的成员做踢人判定
+  recruitSeenRoleIds.value = new Set(teamMembers.value.map((m) => String(m.roleId)));
   const target = needStars || (targetStars.value - teamTotalStars.value);
   addLog(`=== 招募循环开始 === 需要成员≥${target}星，每30秒刷新检查`, "info");
 
@@ -2803,25 +2826,45 @@ const startRecruitLoop = async (needStars) => {
       await refreshTeam();
       if (recruitAbortRef.abort) break;
 
-      // 5. 检查新加入的成员是否满足星数要求（按每个空缺位置平均需求计算）
+      // 5. 检查「本次新加入」的成员是否满足星数要求
+      // 只审查新成员（recruitSeenRoleIds 之外的），避免每轮全量重审导致平均线抬高后
+      // 把已合格的成员误踢；且对读不到星数的外部/跨服成员保守保留，不误踢。
       const remainingSlots = Math.max(5 - teamMembers.value.length, 1); // 剩余空缺位置数
       const totalRemainingNeed = Math.max(targetStars.value - teamTotalStars.value, 0); // 总共还需多少星
       const avgNeedPerSlot = Math.ceil(totalRemainingNeed / remainingSlots); // 每个位置平均需要多少星
-      const nonCaptainMembers = teamMembers.value.filter((m) => !isTeamCaptain(m));
-      for (const m of nonCaptainMembers) {
-        const memberStars = getMemberStarCount(m);
-        // 检查是否是我们扫描过的已知账号（已知账号不需要踢）
+      const alreadyMetTarget = teamTotalStars.value >= targetStars.value; // 队伍已达标则无需再踢
+      const newNonCaptain = teamMembers.value.filter(
+        (m) => !isTeamCaptain(m) && !recruitSeenRoleIds.value.has(String(m.roleId))
+      );
+      // 记录本次已见成员，后续循环不再重复审查
+      newNonCaptain.forEach((m) => recruitSeenRoleIds.value.add(String(m.roleId)));
+
+      for (const m of newNonCaptain) {
+        const info = getMemberStarInfo(m);
+        // 已知账号（扫描过的本家账号）不踢
         const isKnownAccount = accountStarData.value.some(
           (a) => a.roleId && String(a.roleId) === String(m.roleId)
         );
-        if (!isKnownAccount && memberStars < avgNeedPerSlot) {
-          addLog(`成员 ${m.name} 星数 ${memberStars} < 每位置需求 ${avgNeedPerSlot}（总需${totalRemainingNeed}÷${remainingSlots}位），踢出`, "warning");
+        if (isKnownAccount) continue;
+        // 已达标：保留所有人
+        if (alreadyMetTarget) {
+          addLog(`成员 ${m.name} 加入，队伍已达标(${teamTotalStars.value}/${targetStars.value})，保留`, "info");
+          continue;
+        }
+        // 星数不可读取（外部/跨服成员刷新数据未带星数键）：保守保留，不误踢
+        if (!info.known) {
+          addLog(`成员 ${m.name} 星数未知（extParam 无星数键），保守保留`, "info");
+          continue;
+        }
+        // 星数可读但未达每位置平均需求：踢出
+        if (info.stars < avgNeedPerSlot) {
+          addLog(`成员 ${m.name} 星数 ${info.stars} < 每位置需求 ${avgNeedPerSlot}（总需${totalRemainingNeed}÷${remainingSlots}位），踢出`, "warning");
           try {
             await tokenStore.sendMessageWithPromise(
               captainTokenId.value, "matchteam_kick",
               { teamId: toTeamIdParam(teamId.value), kickRoleId: Number(m.roleId) }, 10000
             );
-            addLog(`已踢出不符合成员: ${m.name} (${memberStars}星)`, "success");
+            addLog(`已踢出不符合成员: ${m.name} (${info.stars}星)`, "success");
             await refreshTeam();
           } catch (err) {
             addLog(`踢出失败: ${err.message || err}`, "error");
