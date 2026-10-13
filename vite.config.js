@@ -320,6 +320,19 @@ export default defineConfig(async () => {
             "Content-Type": "application/json; charset=utf-8",
           },
         },
+        // 脚本 WebSocket 中继（网页版）：同源 wss 转发到 al.yuanxing.icu，
+        // 绕过浏览器跨域 Origin 限制；带 hortorgames Origin/Referer 以兼容上游校验。
+        "/ws-yuanxing": {
+          target: "wss://al.yuanxing.icu",
+          changeOrigin: true,
+          ws: true,
+          secure: true,
+          rewrite: (path) => path.replace(/^\/ws-yuanxing/, ""),
+          headers: {
+            Origin: "https://xxz-xyzw.hortorgames.com",
+            Referer: "https://xxz-xyzw.hortorgames.com/",
+          },
+        },
       },
     },
     css: {

@@ -1,7 +1,11 @@
-﻿use tauri::{Manager, WebviewWindowBuilder};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+﻿use tauri::{Emitter, Manager, WebviewWindowBuilder};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::collections::HashMap;
 use std::process::Child;
+use tokio::sync::{mpsc, Mutex as AsyncMutex};
+use tokio_tungstenite::tungstenite::Message;
+use futures_util::{SinkExt, StreamExt};
 
 // 应用宝协议服务子进程（随主程序生命周期管理）
 static YYB_CHILD: Mutex<Option<Child>> = Mutex::new(None);
@@ -55,6 +59,131 @@ fn diag_log(app: &tauri::AppHandle, label: &str, message: &str) {
 #[tauri::command]
 fn game_window_diag(app: tauri::AppHandle, label: String, message: String) {
   diag_log(&app, &label, &message);
+}
+
+// ────────────────────────── WebSocket 桥接（脚本网络权限） ──────────────────────────
+// 游戏内自定义脚本连接非官方域名（如 wss://al.yuanxing.icu）时，受页面 CSP connect-src
+// 拦截（原生 new WebSocket 会被浏览器在握手前拒绝）。本桥接改为由 Rust 侧用
+// tokio-tungstenite 建立真实 wss 连接，完全不受页面 CSP 约束；连接经 Tauri 事件回传，
+// 受下方 ALLOWED_WS_HOSTS 域名白名单约束（即“脚本网络权限默认放行列表”）。游戏自身域
+// （hortor*）在 game.html 桥接脚本层就被判为非桥接域名，走原生 WebSocket，不受影响。
+
+/// 脚本网络权限默认放行域名（精确匹配或子域）。新增默认放行请改这里（与
+/// src-tauri/capabilities/default.json 中 http:default 的 wss 条目保持一致）。
+const ALLOWED_WS_HOSTS: &[&str] = &["al.yuanxing.icu"];
+
+static WS_CONN_ID: AtomicU64 = AtomicU64::new(1);
+static WS_CONNS: OnceLock<AsyncMutex<HashMap<String, mpsc::UnboundedSender<Message>>>> =
+  OnceLock::new();
+
+fn ws_conns() -> &'static AsyncMutex<HashMap<String, mpsc::UnboundedSender<Message>>> {
+  WS_CONNS.get_or_init(|| AsyncMutex::new(HashMap::new()))
+}
+
+#[tauri::command]
+async fn ws_connect(app: tauri::AppHandle, url: String) -> Result<String, String> {
+  // ── 域名白名单校验（脚本网络权限）──
+  let parsed = url::Url::parse(&url).map_err(|e| format!("URL 解析失败: {}", e))?;
+  let host = parsed
+    .host_str()
+    .ok_or_else(|| "WebSocket 地址缺少 host".to_string())?;
+  let allowed = ALLOWED_WS_HOSTS
+    .iter()
+    .any(|h| host == *h || host.ends_with(&format!(".{}", h)));
+  if !allowed {
+    return Err(format!("脚本网络权限不允许连接该域名: {}", host));
+  }
+
+  // ── 建立真实 wss 连接 ──
+  let (ws_stream, _resp) =
+    tokio_tungstenite::connect_async(url.as_str()).await.map_err(|e| format!("连接失败: {}", e))?;
+
+  let id = WS_CONN_ID
+    .fetch_add(1, Ordering::SeqCst)
+    .to_string();
+  let (mut write, mut read) = ws_stream.split();
+  let (tx, mut rx) = mpsc::unbounded_channel::<Message>();
+  ws_conns().lock().await.insert(id.clone(), tx);
+
+  let state_event = format!("ws-state-{}", id);
+  let msg_event = format!("ws-msg-{}", id);
+  // 连接已建立
+  let _ = app.emit(&state_event, serde_json::json!({ "t": "open" }));
+
+  let app2 = app.clone();
+  let conn_id = id.clone();
+  tokio::spawn(async move {
+    let id = conn_id;
+    loop {
+      tokio::select! {
+        incoming = read.next() => {
+          match incoming {
+            Some(Ok(Message::Text(t))) => {
+              let _ = app2.emit(&msg_event, serde_json::json!({ "kind": "text", "data": t.to_string() }));
+            }
+            Some(Ok(Message::Binary(b))) => {
+              let _ = app2.emit(&msg_event, serde_json::json!({ "kind": "binary", "data": b }));
+            }
+            Some(Ok(Message::Close(_))) | None => {
+              let _ = app2.emit(&state_event, serde_json::json!({ "t": "close" }));
+              break;
+            }
+            Some(Ok(_)) => { /* Ping/Pong/Frame 忽略 */ }
+            Some(Err(e)) => {
+              let _ = app2.emit(&state_event, serde_json::json!({ "t": "error", "message": e.to_string() }));
+              let _ = app2.emit(&state_event, serde_json::json!({ "t": "close" }));
+              break;
+            }
+          }
+        }
+        outgoing = rx.recv() => {
+          match outgoing {
+            Some(msg) => {
+              if write.send(msg).await.is_err() {
+                let _ = app2.emit(&state_event, serde_json::json!({ "t": "close" }));
+                break;
+              }
+            }
+            None => {
+              // 发送端被丢弃（ws_close 移除）-> 主动关闭写半边
+              let _ = write.close().await;
+              let _ = app2.emit(&state_event, serde_json::json!({ "t": "close" }));
+              break;
+            }
+          }
+        }
+      }
+    }
+    ws_conns().lock().await.remove(&id);
+  });
+
+  Ok(id)
+}
+
+#[tauri::command]
+async fn ws_send(id: String, kind: String, data: String) -> Result<(), String> {
+  let msg = if kind == "binary" {
+    let bytes: Vec<u8> = serde_json::from_str::<Vec<u8>>(&data)
+      .map_err(|e| format!("binary 数据解析失败: {}", e))?;
+    Message::Binary(bytes)
+  } else {
+    Message::Text(data.into())
+  };
+  let tx = ws_conns().lock().await.get(&id).cloned();
+  match tx {
+    Some(tx) => {
+      let _ = tx.send(msg);
+      Ok(())
+    }
+    None => Err("WebSocket 连接不存在或已关闭".to_string()),
+  }
+}
+
+#[tauri::command]
+async fn ws_close(id: String) -> Result<(), String> {
+  // 移除发送端 -> 连接任务 rx.recv() 返回 None -> 自然关闭写半边
+  ws_conns().lock().await.remove(&id);
+  Ok(())
 }
 
 /// 游戏窗口注入的早期诊断脚本（initialization_script，先于页面 HTML 解析执行）
@@ -575,7 +704,10 @@ pub fn run() {
       get_devtools_enabled,
       open_game_window,
       fetch_game_manifest,
-      game_window_diag
+      game_window_diag,
+      ws_connect,
+      ws_send,
+      ws_close
     ])
     .build(tauri::generate_context!())
     .expect("error while building tauri application");

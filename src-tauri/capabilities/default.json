@@ -18,6 +18,7 @@
         "https://open.weixin.qq.com/*",
         "https://long.open.weixin.qq.com/*",
         "https://comb-platform.hortorgames.com/*",
+        "https://ucenter-app-server.hortorgames.com/*",
         "https://xxz-xyzw.hortorgames.com/*",
         "http://127.0.0.1",
         "http://127.0.0.1:8000",
@@ -31,7 +32,9 @@
         "http://172.19.*.*",
         "http://172.2*.*.*",
         "http://172.30.*.*",
-        "http://172.31.*.*"
+        "http://172.31.*.*",
+        "wss://al.yuanxing.icu/*",
+        "wss://al.yuanxing.icu/club/629554/ws"
       ]
     }
   ]

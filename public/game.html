@@ -206,6 +206,150 @@
   })();
   </script>
 
+  <!-- ===== -0.92. EXE(Tauri) 下的 WebSocket 桥接（绕过页面 CSP） ===== -->
+  <!-- 游戏内自定义脚本连接非官方域名(如 wss://al.yuanxing.icu)时：
+       · EXE(Tauri)：改为走 Tauri invoke，由 Rust 侧(tokio-tungstenite)建真实连接，
+         不受页面 CSP 约束，域名白名单见 src-tauri/src/lib.rs ALLOWED_WS_HOSTS。
+       · 网页版：改为连同源 /ws-yuanxing/*，由 Vite dev 代理 / Cloudflare Worker 转发到
+         真实域名，绕过浏览器跨域 Origin 限制。
+       游戏自身域(hortor*)始终走原生 WebSocket，不受影响。 -->
+  <script>
+  (function () {
+    try {
+      var internals = window.__TAURI_INTERNALS__;
+      var HAS_TAURI = !!(internals && typeof internals.invoke === 'function' && typeof internals.listen === 'function');
+      var invoke = HAS_TAURI ? internals.invoke.bind(internals) : null;
+      var listen = HAS_TAURI ? internals.listen.bind(internals) : null;
+
+      // 游戏自身 WebSocket 域：保持原生，绝不走桥接（避免影响游戏内核）
+      var GAME_WS_RE = /hortor/i;
+      var _origWS = window.WebSocket;
+
+      // ---- 桥接连接对象 ----
+      function WsBridge(url) {
+        this.url = url;
+        this.readyState = 0;            // CONNECTING
+        this.binaryType = 'blob';
+        this.extensions = '';
+        this.protocol = '';
+        this.onopen = this.onmessage = this.onclose = this.onerror = null;
+        this._listeners = {};
+        this._id = null;
+        this._queue = [];
+        var self = this;
+
+        invoke('ws_connect', { url: url }).then(function (id) {
+          self._id = id;
+          listen('ws-state-' + id, function (e) { self._onState(e && e.payload); });
+          listen('ws-msg-' + id, function (e) { self._onMsg(e && e.payload); });
+        }).catch(function (err) {
+          self.readyState = 3;
+          self._fire('error', { message: String((err && err.message) || err) });
+          self._fire('close', {});
+        });
+      }
+      WsBridge.prototype.CONNECTING = 0; WsBridge.prototype.OPEN = 1;
+      WsBridge.prototype.CLOSING = 2; WsBridge.prototype.CLOSED = 3;
+
+      WsBridge.prototype._fire = function (type, init) {
+        var ev = { type: type, target: this };
+        if (init) Object.assign(ev, init);
+        var fn = this['on' + type];
+        if (typeof fn === 'function') { try { fn.call(this, ev); } catch (e) {} }
+        var ls = this._listeners[type];
+        if (ls) ls.slice().forEach(function (cb) { try { cb(ev); } catch (e) {} });
+      };
+      WsBridge.prototype._onState = function (p) {
+        if (!p) return;
+        if (p.t === 'open') {
+          this.readyState = 1; this._flush(); this._fire('open');
+        } else if (p.t === 'close') {
+          this.readyState = 3; this._fire('close');
+        } else if (p.t === 'error') {
+          this._fire('error', { message: p.message || 'unknown' });
+        }
+      };
+      WsBridge.prototype._onMsg = function (p) {
+        if (!p) return;
+        var data;
+        if (p.kind === 'binary') {
+          var arr = p.data || [];
+          data = (this.binaryType === 'arraybuffer') ? new Uint8Array(arr) : new Blob([new Uint8Array(arr)]);
+        } else {
+          data = p.data;
+        }
+        this._fire('message', { data: data });
+      };
+      WsBridge.prototype._flush = function () {
+        var q = this._queue; this._queue = [];
+        var self = this;
+        q.forEach(function (item) { self.send(item); });
+      };
+      WsBridge.prototype.send = function (data) {
+        if (this.readyState === 1 && this._id) {
+          if (typeof data === 'string') {
+            invoke('ws_send', { id: this._id, kind: 'text', data: data }).catch(function () {});
+          } else if (data instanceof ArrayBuffer) {
+            invoke('ws_send', { id: this._id, kind: 'binary', data: JSON.stringify(Array.from(new Uint8Array(data))) }).catch(function () {});
+          } else if (data instanceof Uint8Array) {
+            invoke('ws_send', { id: this._id, kind: 'binary', data: JSON.stringify(Array.from(data)) }).catch(function () {});
+          } else {
+            invoke('ws_send', { id: this._id, kind: 'text', data: String(data) }).catch(function () {});
+          }
+        } else {
+          this._queue.push(data);
+        }
+      };
+      WsBridge.prototype.close = function () {
+        if (this.readyState === 3) return;
+        this.readyState = 2;
+        if (this._id) invoke('ws_close', { id: this._id }).catch(function () {});
+        var self = this;
+        setTimeout(function () { if (self.readyState !== 3) { self.readyState = 3; self._fire('close'); } }, 1500);
+      };
+      WsBridge.prototype.addEventListener = function (type, cb) {
+        (this._listeners[type] = this._listeners[type] || []).push(cb);
+      };
+      WsBridge.prototype.removeEventListener = function (type, cb) {
+        var ls = this._listeners[type]; if (!ls) return;
+        this._listeners[type] = ls.filter(function (f) { return f !== cb; });
+      };
+
+      // 网页版同源中继映射：命中后把 wss://<host><path> 改写为 <origin>/ws-<key><path>，
+      // 由 Vite dev 代理 / Cloudflare Worker 转发到真实域名（绕过浏览器跨域 Origin 限制）。
+      var WS_RELAY = { 'al.yuanxing.icu': '/ws-yuanxing' };
+
+      // ---- 包装全局 WebSocket：游戏域走原生；EXE 走 Tauri 桥接；网页走同源中继 ----
+      function WsWrapper(url, protocols) {
+        // 游戏域恒走原生
+        if (typeof url === 'string' && GAME_WS_RE.test(url)) {
+          return protocols ? new _origWS(url, protocols) : new _origWS(url);
+        }
+        // EXE/Tauri：走 Rust 桥接（不受页面 CSP 约束）
+        if (HAS_TAURI) {
+          return new WsBridge(url, protocols);
+        }
+        // 网页版：命中白名单域名 -> 同源中继
+        if (typeof url === 'string') {
+          var m = /^wss?:\/\/([^\/?#]+)(\/[^?#]*)?/.exec(url);
+          if (m && WS_RELAY[m[1]]) {
+            var relayUrl = location.origin + WS_RELAY[m[1]] + (m[2] || '');
+            return protocols ? new _origWS(relayUrl, protocols) : new _origWS(relayUrl);
+          }
+        }
+        // 其余：原生
+        return protocols ? new _origWS(url, protocols) : new _origWS(url);
+      }
+      WsWrapper.CONNECTING = 0; WsWrapper.OPEN = 1; WsWrapper.CLOSING = 2; WsWrapper.CLOSED = 3;
+      try { WsWrapper.prototype = _origWS.prototype; } catch (e) {}
+      window.WebSocket = WsWrapper;
+      console.log('[WsBridge] 已接管非游戏域 WebSocket（走 Tauri 原生桥接，受 ALLOWED_WS_HOSTS 白名单约束）');
+    } catch (e) {
+      console.error('[WsBridge] 初始化失败:', e && e.message);
+    }
+  })();
+  </script>
+
   <!-- ===== 0. 登录数据初始化 (必须在所有其他脚本之前) ===== -->
   <script>
   (function() {

@@ -106,6 +106,7 @@
             v-model:value="importMethod"
           >
             <n-radio-button value="wxQrcode">微信扫码</n-radio-button>
+            <n-radio-button value="phone">手机号</n-radio-button>
             <n-radio-button value="yybQrcode">应用宝扫码</n-radio-button>
             <n-radio-button value="bin">BIN多角色</n-radio-button>
             <n-radio-button value="singlebin">BIN单角色</n-radio-button>
@@ -129,6 +130,11 @@
             @cancel="() => (showImportForm = false)"
             @ok="() => (showImportForm = false)"
           ></WxQrcodeForm>
+          <PhoneTokenForm
+            v-if="importMethod === 'phone'"
+            @cancel="() => (showImportForm = false)"
+            @ok="() => (showImportForm = false)"
+          ></PhoneTokenForm>
           <YybQrcodeForm
             v-if="importMethod === 'yybQrcode'"
             @cancel="() => (showImportForm = false)"
@@ -388,7 +394,7 @@
                       token.importMethod === 'url'
                         || token.importMethod === 'bin'
                         || token.importMethod === 'wxQrcode'
-                        || token.importMethod === 'yybQrcode'
+                        || token.importMethod === 'yybQrcode' || token.importMethod === 'phone'
                         || token.upgradedToPermanent
                         ? 'success'
                         : 'warning'
@@ -398,7 +404,7 @@
                       token.importMethod === "url"
                         || token.importMethod === "bin"
                         || token.importMethod === "wxQrcode"
-                        || token.importMethod === "yybQrcode"
+                        || token.importMethod === "yybQrcode" || token.importMethod === "phone"
                         || token.upgradedToPermanent
                         ? "长期有效"
                         : "临时存储"
@@ -413,7 +419,7 @@
                       token.importMethod === 'url'
                       || token.importMethod === 'bin'
                       || token.importMethod === 'wxQrcode'
-                      || token.importMethod === 'yybQrcode'
+                      || token.importMethod === 'yybQrcode' || token.importMethod === 'phone'
                       || token.upgradedToPermanent
                     )
                   "
@@ -537,13 +543,13 @@
             <div class="item-right">
               <n-tag
                 size="small"
-                :type="token.importMethod === 'url' || token.importMethod === 'bin' || token.importMethod === 'wxQrcode' || token.importMethod === 'yybQrcode' || token.upgradedToPermanent ? 'success' : 'warning'"
+                :type="token.importMethod === 'url' || token.importMethod === 'bin' || token.importMethod === 'wxQrcode' || token.importMethod === 'yybQrcode' || token.importMethod === 'phone' || token.upgradedToPermanent ? 'success' : 'warning'"
                 round
               >
-                {{ token.importMethod === "url" || token.importMethod === "bin" || token.importMethod === "wxQrcode" || token.importMethod === "yybQrcode" || token.upgradedToPermanent ? "长期" : "临时" }}
+                {{ token.importMethod === "url" || token.importMethod === "bin" || token.importMethod === "wxQrcode" || token.importMethod === "yybQrcode" || token.importMethod === "phone" || token.upgradedToPermanent ? "长期" : "临时" }}
               </n-tag>
               <n-button
-                v-if="!(token.importMethod === 'url' || token.importMethod === 'bin' || token.importMethod === 'wxQrcode' || token.importMethod === 'yybQrcode' || token.upgradedToPermanent)"
+                v-if="!(token.importMethod === 'url' || token.importMethod === 'bin' || token.importMethod === 'wxQrcode' || token.importMethod === 'yybQrcode' || token.importMethod === 'phone' || token.upgradedToPermanent)"
                 ghost
                 size="tiny"
                 type="success"
@@ -661,6 +667,7 @@ import BinTokenForm from "./bin.vue";
 import singleBinTokenForm from "./singlebin.vue";
 import WxQrcodeForm from "./wxqrcode.vue";
 import YybQrcodeForm from "./yybqrcode.vue";
+import PhoneTokenForm from "./phone.vue";
 
 import { selectedTokenId, useTokenStore } from "@/stores/tokenStore";
 import {
@@ -996,7 +1003,7 @@ const refreshToken = async (token) => {
         }, 500);
       }
     } else if (
-      token.importMethod === "yybQrcode"
+      token.importMethod === "yybQrcode" || token.importMethod === "phone"
     ) {
       // 应用宝扫码导入的Token：通过应用宝协议服务免扫码重新登录（内部失败时自动回退本地BIN刷新）
       const yybSuccess = await tokenStore.attemptTokenRefresh(token.id, true);
@@ -1007,6 +1014,7 @@ const refreshToken = async (token) => {
     } else if (
       token.importMethod === "wxQrcode"
       || token.importMethod === "bin"
+      || token.importMethod === "phone"
     ) {
       let userToken = await getArrayBuffer(token.id);
       let usedOldKey = false;
@@ -1570,7 +1578,8 @@ const refreshAllTokens = async () => {
       token.importMethod === "url"
       || token.importMethod === "wxQrcode"
       || token.importMethod === "yybQrcode"
-      || token.importMethod === "bin",
+      || token.importMethod === "bin"
+      || token.importMethod === "phone",
   );
   const manualTokens = tokenStore.gameTokens.filter(
     (token) => token.importMethod === "manual",

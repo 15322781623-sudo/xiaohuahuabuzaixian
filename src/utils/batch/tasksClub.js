@@ -48,8 +48,8 @@ export const DEFAULT_CAMP_CHALLENGE_SETTINGS = {
   targetFilter: "none", // none无限制 | commanderGeneral仅统帅骁将 | hardHell仅困难炼狱 | both两者
   excludeLineups: [], // 排除阵容（LINEUP_RULES 的 name）
   cowardEnabled: true, // 畏首畏尾总开关：关闭后不因对手过强而退缩
-  powerRatio: 1.0, // 对手战力是自己 N 倍时退缩（0.8~2.0）
-  quenchRatio: 1.0, // 对手总红淬炼是自己 N 倍时退缩（0.8~2.0）
+  powerRatio: 1.0, // 对手战力是自己 N 倍时退缩（0.8~5.0）
+  quenchRatio: 1.0, // 对手总红淬炼是自己 N 倍时退缩（0.8~5.0）
   formation: "peach", // peach盐场蟠桃预设（账号"盐场蟠桃"配置的预设槽，0=跟随当前不切换）| arena竞技场阵容 | current不切换
   behavior: "airdrop", // airdrop真人无把握时收手、收尾空投补足 | pause收手且不空投 | useAll次数全部用于真人（收尾同样空投补足）
   maxConsecutiveFail: 2, // 同一对手连续失败上限 1~10（默认2：失败2次就换打其他成员）
@@ -72,8 +72,8 @@ const normalizeCampSettings = (s) => {
     out.maxConsecutiveFail = 2;
   }
   out.cowardEnabled = out.cowardEnabled !== false;
-  out.powerRatio = clampNum(out.powerRatio, 0.8, 2.0, 1.0);
-  out.quenchRatio = clampNum(out.quenchRatio, 0.8, 2.0, 1.0);
+  out.powerRatio = clampNum(out.powerRatio, 0.8, 5.0, 1.0);
+  out.quenchRatio = clampNum(out.quenchRatio, 0.8, 5.0, 1.0);
   out.maxConsecutiveFail = Math.round(clampNum(out.maxConsecutiveFail, 1, 10, 2));
   if (!(out.regionFirst in CAMP_REGION_FIRST_INDEX)) out.regionFirst = "auto";
   if (!Array.isArray(out.excludeLineups)) out.excludeLineups = [];
@@ -2925,11 +2925,14 @@ export function createTasksClub(deps) {
             let chosen = CAMP_REGION_FIRST_INDEX[settings.regionFirst] ?? -1;
             const specChosen = chosen >= 0 && specRegionHasWork(chosen);
             if (!specChosen) chosen = -1;
+            // ✅ 始终基于全量 defenders 计算各区剩余可击败数：既供"自动选剩余最少区"使用，
+            //    也供下方日志展示。原代码只在 chosen<0 分支内定义 regionRemain，
+            //    导致指定优先区域(specChosen=true)时该变量未定义、引用即抛 ReferenceError。
+            const regionRemain = [0, 0, 0];
+            for (const d of list) {
+              regionRemain[campNodeRegion(d.nodeId)] += 5 - d.wins;
+            }
             if (chosen < 0) {
-              const regionRemain = [0, 0, 0];
-              for (const d of list) {
-                regionRemain[campNodeRegion(d.nodeId)] += 5 - d.wins;
-              }
               let min = Infinity;
               // 剩余相同时优先下区，其次中区，最后上区
               for (const r of [2, 1, 0]) {
@@ -3604,6 +3607,9 @@ export function createTasksClub(deps) {
           let guard = 0;
           let current = null; // 当前目标（失败未达上限时保持连续挑战同一对手）
           let regionWaitGuard = 0; // 指定区域未清空时原地重试计数（防死等）
+          // 指定区域长时间无进展（守军始终不可挑战）时，放弃该区域剩余守军、
+          // 转去挑战其他区域的守军。达到该次数即转移（避免一直循环重试本区域）
+          const MAX_REGION_WAIT = 10;
           let noMarginNotified = false; // 「无失败余地」提示只打一次，避免刷屏
           while (
             !shouldStop.value &&
@@ -3616,7 +3622,7 @@ export function createTasksClub(deps) {
               current = await selectTarget(true);
               // 指定区域尚未清空且当前无合适目标：原地等待/刷新后重试本区域，不跳到其他区域
               if (current && current.wait) {
-                if (++regionWaitGuard > 30) {
+                if (++regionWaitGuard >= MAX_REGION_WAIT) {
                   // 长时间无进展：放弃指定区域剩余未击败守军，回落到其他区域继续
                   const specIdx = CAMP_REGION_FIRST_INDEX[settings.regionFirst] ?? -1;
                   if (specIdx >= 0) {

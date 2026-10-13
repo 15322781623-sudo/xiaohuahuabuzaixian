@@ -243,16 +243,95 @@ export const hortorLoginWithCode = async (
     throw new Error("登录响应结构异常");
   }
 
+  // 优先取三件套（timestamp/sign 缺失时 serverlist 只能返回降级数据），
+  // 找不到时回退旧行为（info 直接放 combUser 字符串）
+  const cred = findCredentialHolder(json);
+  return generateBinFromCombUser(cred ?? combUser);
+};
+
+/**
+ * 登录凭据三件套：sign 是对 encryptCombUser+timestamp 的签名，必须整体保存。
+ * 缺少 timestamp/sign 时服务端无法完整解析账号，serverlist 会返回降级数据
+ * （areaList、角色名称/战力全空）。
+ */
+type CombCredential = { encryptCombUser: string; timestamp: number; sign: string };
+
+/**
+ * 深度查找登录响应里带三件套的对象（对应 Kotlin 的 findCredentialHolder）。
+ *
+ * 服务端把它放在 data 下，但层级随版本变过；combUser 也可能直接是那段
+ * base64 字符串，此时三件套散在同层。找不到时返回 null。
+ */
+const findCredentialHolder = (root: any, depth = 0): CombCredential | null => {
+  if (!root || typeof root !== "object" || depth > 4) return null;
+  if (typeof root.encryptCombUser === "string" && root.encryptCombUser) {
+    return {
+      encryptCombUser: root.encryptCombUser,
+      timestamp: Number(root.timestamp) || 0,
+      sign: typeof root.sign === "string" ? root.sign : "",
+    };
+  }
+  const direct = typeof root.combUser === "string" ? root.combUser : "";
+  if (direct.length > 64 && typeof root.sign === "string" && root.sign) {
+    return {
+      encryptCombUser: direct,
+      timestamp: Number(root.timestamp) || 0,
+      sign: root.sign,
+    };
+  }
+  // combUser 自身是含三件套的 JSON 字符串的情况
+  if (direct.startsWith("{")) {
+    try {
+      const inner = JSON.parse(direct);
+      if (typeof inner?.encryptCombUser === "string" && inner.encryptCombUser) {
+        return {
+          encryptCombUser: inner.encryptCombUser,
+          timestamp: Number(inner.timestamp) || 0,
+          sign: typeof inner.sign === "string" ? inner.sign : "",
+        };
+      }
+    } catch {
+      /* 不是 JSON，忽略 */
+    }
+  }
+  for (const k of Object.keys(root)) {
+    const child = root[k];
+    if (child && typeof child === "object") {
+      const found = findCredentialHolder(child, depth + 1);
+      if (found) return found;
+    }
+  }
+  return null;
+};
+
+/**
+ * 通过凭据生成 bin（游戏加密模块 __require("13")）。
+ * 微信扫码与手机号登录共用。
+ *
+ * info 必须是 {encryptCombUser, timestamp, sign} 三件套嵌套对象
+ * （对应 Kotlin BinBuilder.credentialFromCombUser）；传旧式字符串时
+ * 保持原行为兼容（此时凭据不完整，serverlist 可能拿不到角色详情）。
+ */
+const generateBinFromCombUser = (cred: CombCredential | string): Uint8Array => {
   const dm = (window as any).__require?.("13");
   if (!dm?.encMsg || !dm?.lz4XorEncode) {
     throw new Error("游戏加密模块未加载，不能生成bin");
   }
 
+  const info: any =
+    typeof cred === "string"
+      ? cred
+      : {
+          encryptCombUser: cred.encryptCombUser,
+          timestamp: cred.timestamp,
+          sign: cred.sign,
+        };
+
   const encryptedBuffer = dm.encMsg(
     {
       platform: "hortor",
       platformExt: "mix",
-      info: combUser,
+      info,
       serverId: null,
       scene: 0,
       referrerInfo: "",
@@ -261,4 +340,252 @@ export const hortorLoginWithCode = async (
   );
 
   return new Uint8Array(encryptedBuffer);
+};
+
+/**
+ * 加密规则（码本）：iOS 手机登录通过 crypt/mix 动态下发，与 Android 写死的码本不同。
+ */
+export type CryptRule = {
+  codeBook: string;
+  swapTimes: number;
+  keySkip: number;
+  keyOffset: number;
+};
+
+/**
+ * 用指定的码本规则加密登录 JSON（与 encodePayload 同源，但码本来自服务端下发）。
+ */
+const encodePayloadWithRule = (text: string, rule: CryptRule): string | null => {
+  const mid = codeBase64(text, rule.codeBook, rule.swapTimes, rule.keySkip, rule.keyOffset);
+  return mid ? encodeBase64(mid) : null;
+};
+
+// ---------- 设备指纹（iOS 模板，供手机号登录使用） ----------
+const hex = (n: number): string => {
+  const cs = "0123456789abcdef";
+  let s = "";
+  for (let i = 0; i < n; i++) s += cs[Math.floor(Math.random() * 16)];
+  return s;
+};
+const uuidUpper = (): string => (crypto as any).randomUUID().toUpperCase();
+
+const makeIosDevice = () => {
+  const uid = uuidUpper();
+  return {
+    distinctId: uid,
+    deviceUniqueId: uid,
+    idfv: uuidUpper(),
+    androidId: hex(16),
+    activeLoginMatchId: `${Date.now()}_${uid}`,
+    iosVer: "26.4.2",
+    iosModel: "iPhone15,3",
+    hwModel: "D74AP",
+  };
+};
+
+// 同一次导入流程内复用：保证「发短信」与「登录」是同一台设备
+// （对应 Kotlin 的 DeviceInfo.cached / newSession() 与 session()）
+let cachedDevice: ReturnType<typeof makeIosDevice> | null = null;
+const getDeviceSession = (fresh = false): ReturnType<typeof makeIosDevice> => {
+  if (fresh || !cachedDevice) cachedDevice = makeIosDevice();
+  return cachedDevice;
+};
+
+/** iOS 端 sysInfo：登录明文与抓包一致，服务端按字符串字段接收（对应 Kotlin iosSysInfo() 的 .toString()） */
+const iosSysInfo = (d: ReturnType<typeof makeIosDevice>): string =>
+  JSON.stringify({
+    system: `iOS ${d.iosVer}`,
+    model: d.iosModel,
+    brand: "Apple",
+    hortorSDKVersion: "1.9.3",
+  });
+
+/**
+ * iOS 端 caidInfo：服务端按对象（dto.CaidReq）接收，必须传对象而非字符串！
+ * 对应 Kotlin 的 caidInfo(): JSONObject（注意它返回的是 JSONObject，不是 .toString()）。
+ * 之前的实现误用 JSON.stringify 包成字符串，导致服务端报
+ * "cannot unmarshal string into Go struct field LoginReq.caidInfo of type dto.CaidReq"。
+ */
+const iosCaidInfo = (d: ReturnType<typeof makeIosDevice>): Record<string, unknown> => ({
+  carrierInfo: "unknown",
+  machine: d.iosModel,
+  mntId: `${hex(64).toUpperCase()}@/dev/disk1s1`,
+  sysFileTime: (Date.now() / 1000).toFixed(6),
+  countryCode: "CN",
+  deviceInitTime: "1679115838.749221083",
+  deviceName: hex(32),
+  systemVersion: d.iosVer,
+  language: "zh-Hans-CN",
+  memory: "5909987328",
+  disk: "255866785792",
+  bootTimeInSec: String(Math.floor(Date.now() / 1000) - 86400),
+  timeZone: "28800",
+  model: d.hwModel,
+});
+
+/** 安卓端 sysInfo：发短信验证码用，对应 Kotlin 的 sysInfo()（android 模板，字符串） */
+const androidSysInfo = (): string =>
+  JSON.stringify({
+    system: "Android 10",
+    hortorSDKVersion: "4.2.1-cn-release",
+    model: "23116PN5BC",
+    brand: "Xiaomi",
+  });
+
+const COMB_GAME_ID = "xyzwapp";
+const BUNDLE_ID = "com.hortor.games.xyzw";
+const SIGN_PRINT = "E6:F7:FE:A9:EC:8E:24:D0:4F:2A:32:50:28:78:E1:C5:5E:70:81:13";
+const IOS_VERSION = "0.33.0";
+const CRYPT_VERSION = "1.1.0";
+
+/**
+ * 获取 iOS 登录加密码本（crypt/mix）。免鉴权 GET。
+ * 与 Android 写死的码本不同，iOS 登录必须动态下发，否则服务端按另一套规则解密失败。
+ */
+export const fetchCryptRule = async (deviceId: string): Promise<CryptRule> => {
+  const path =
+    "/comb-login-server/api/v1/login/crypt/mix" +
+    "?combGameId=xyzw_mix&deviceUniqueId=" + deviceId +
+    "&gameTp=app&packageName=" + BUNDLE_ID +
+    "&system=ios&version=" + IOS_VERSION;
+  const url = useDirectRequest
+    ? "https://comb-platform.hortorgames.com" + path
+    : "/api/hortor" + path;
+  const res = await requestFetch(url, { method: "GET", headers: HORTOR_HEADERS });
+  if (!res.ok) throw new Error("获取加密规则失败 (HTTP " + res.status + ")");
+  const json = await res.json();
+  const rule = json?.data?.cryptRule;
+  if (!rule?.codeBook) throw new Error("加密规则响应异常");
+  return {
+    codeBook: rule.codeBook,
+    swapTimes: Number(rule.swapTimes ?? 6),
+    keySkip: Number(rule.keySkip ?? 3),
+    keyOffset: Number(rule.keyOffset ?? 1),
+  };
+};
+
+/**
+ * 发送短信验证码（ucenter-app-server）。
+ * @param mobile 11 位手机号
+ */
+export const sendSmsCode = async (mobile: string): Promise<void> => {
+  if (!/^1[3-9]\d{9}$/.test(mobile)) throw new Error("手机号格式不正确");
+  const device = getDeviceSession(true);
+  const payload = {
+    gameId: COMB_GAME_ID,
+    gameTp: "app",
+    accountNum: mobile,
+    sysInfo: androidSysInfo(),
+    activeLoginMatchId: device.activeLoginMatchId,
+    channel: "android",
+    verifyCodeTp: "login",
+    distinctId: device.distinctId,
+    oaidThirdSdk: "",
+    ipv6: "",
+    limit: true,
+    packageName: BUNDLE_ID,
+    signPrint: SIGN_PRINT,
+    androidId: device.androidId,
+    oaId: "",
+    oaid: "",
+  };
+  const path = "/ucenter-app-server/api/v1/login/verify/code";
+  const url = useDirectRequest
+    ? "https://ucenter-app-server.hortorgames.com" + path
+    : "/api/ucenter" + path;
+  const headers: Record<string, string> = { "Content-Type": "application/json; charset=utf-8" };
+  if (useDirectRequest) {
+    headers["Host"] = "ucenter-app-server.hortorgames.com";
+    headers["User-Agent"] =
+      "Mozilla/5.0 (Linux; Android 10; 23116PN5BC Build/HUAWEIJNY-AL10; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/74.0.3729.186 Mobile Safari/537.36";
+  }
+  const res = await requestFetch(url, { method: "POST", headers, body: JSON.stringify(payload) });
+  if (!res.ok) throw new Error("发送失败 (HTTP " + res.status + ")");
+  const json = await res.json();
+  const meta = json?.meta;
+  const err = (meta?.errCode ?? json?.errCode ?? 0) as number;
+  if (err !== 0) {
+    throw new Error("发送失败: " + (meta?.errMsg ?? json?.errMsg ?? err));
+  }
+};
+
+/**
+ * 用短信验证码换取登录态，并生成 bin。
+ * 与微信登录共用 generateBinFromCombUser。
+ * @returns bin 二进制数据（Uint8Array）
+ */
+export const hortorLoginWithPhone = async (
+  mobile: string,
+  smsCode: string,
+): Promise<Uint8Array> => {
+  if (!/^1[3-9]\d{9}$/.test(mobile)) throw new Error("手机号格式不正确");
+  if (!/^\d{4,6}$/.test(smsCode)) throw new Error("验证码格式不正确");
+
+  const device = getDeviceSession(false);
+  const rule = await fetchCryptRule(device.deviceUniqueId);
+
+  const payload = {
+    smsCode,
+    mac: "02:00:00:00:00:00",
+    tp: "app-mobile",
+    mobile,
+    gameId: COMB_GAME_ID,
+    channel: "AppStore",
+    idfa: "00000000-0000-0000-0000-000000000000",
+    version: IOS_VERSION,
+    distinctId: device.distinctId,
+    activeLoginMatchId: device.distinctId,
+    gameTp: "app",
+    packageName: BUNDLE_ID,
+    sysInfo: iosSysInfo(device),
+    caidInfo: iosCaidInfo(device),
+    idfv: device.idfv,
+    deviceUniqueId: device.deviceUniqueId,
+  };
+
+  const encoded = encodePayloadWithRule(JSON.stringify(payload), rule);
+  if (!encoded) throw new Error("编码失败，无法生成登录请求");
+
+  const loginPath =
+    "/comb-login-server/api/v1/login" +
+    "?gameId=" + COMB_GAME_ID +
+    "&gameTp=app&system=ios&cryptVersion=" + CRYPT_VERSION +
+    "&version=" + IOS_VERSION +
+    "&deviceUniqueId=" + device.deviceUniqueId +
+    "&timestamp=" + Date.now();
+  const url = useDirectRequest
+    ? "https://comb-platform.hortorgames.com" + loginPath
+    : "/api/hortor" + loginPath;
+
+  let json: any;
+  if (useDirectRequest) {
+    const response = await requestFetch(url, { method: "POST", headers: HORTOR_HEADERS, body: encoded });
+    if (!response.ok) throw new Error("HTTP 状态码：" + response.status);
+    json = await response.json();
+  } else {
+    const res = await new Promise<any>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", url, true);
+      xhr.timeout = 15000;
+      xhr.setRequestHeader("Accept", "*/*");
+      xhr.setRequestHeader("Content-Type", "text/plain; charset=utf-8");
+      xhr.onload = () => resolve(xhr);
+      xhr.onerror = () => reject(new Error("登录失败"));
+      xhr.ontimeout = () => reject(new Error("登录超时"));
+      xhr.send(encoded);
+    });
+    if (res.status !== 200) throw new Error("HTTP 状态码：" + res.status);
+    json = JSON.parse(res.responseText);
+  }
+
+  if (json.meta?.errCode !== 0) {
+    throw new Error("登录失败：" + (json.meta?.errMsg || "未知错误"));
+  }
+  const combUser = json.data?.combUser;
+  if (!combUser) throw new Error("登录响应结构异常");
+
+  // 手机号登录响应里三件套散在 data 同层，必须整体带入 bin，
+  // 否则 serverlist 无法解析账号（对应 Kotlin credentialFromCombUser）
+  const cred = findCredentialHolder(json);
+  return generateBinFromCombUser(cred ?? combUser);
 };

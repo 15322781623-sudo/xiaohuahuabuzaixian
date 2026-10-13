@@ -6802,6 +6802,7 @@
             class="import-method-tabs"
           >
             <n-radio-button value="wxQrcode">微信扫码</n-radio-button>
+            <n-radio-button value="phone">手机号</n-radio-button>
             <n-radio-button value="yybQrcode">应用宝扫码</n-radio-button>
             <n-radio-button value="bin">BIN多角色</n-radio-button>
             <n-radio-button value="singlebin">BIN单角色</n-radio-button>
@@ -6823,6 +6824,11 @@
         />
         <WxQrcodeForm
           v-if="addTokenImportMethod === 'wxQrcode'"
+          @cancel="() => (showAddTokenModal = false)"
+          @ok="handleAddedToken"
+        />
+        <PhoneTokenForm
+          v-if="addTokenImportMethod === 'phone'"
           @cancel="() => (showAddTokenModal = false)"
           @ok="handleAddedToken"
         />
@@ -7372,6 +7378,7 @@ import BinTokenForm from "@/views/TokenImport/bin.vue";
 import SingleBinTokenForm from "@/views/TokenImport/singlebin.vue";
 import WxQrcodeForm from "@/views/TokenImport/wxqrcode.vue";
 import YybQrcodeForm from "@/views/TokenImport/yybqrcode.vue";
+import PhoneTokenForm from "@/views/TokenImport/phone.vue";
 import NightmareChallengeCard from "@/components/cards/NightmareChallengeCard.vue";
 import StarTeamCard from "@/components/cards/StarTeamCard.vue";
 import ConsumeActivityCard from "@/components/cards/ConsumeActivityCard.vue";
@@ -9730,17 +9737,15 @@ const executeHeroFourSaintsUpgrade = () => {
     return;
   }
   
-  // ✅ 显示并发数量日志，与定时任务和其他手动任务保持一致
-  const totalAccounts = selectedTokens.value.length;
-  const maxConcurrent = batchSettings.maxActive > 0 ? batchSettings.maxActive : '全局设置';
-  addLog({
-    time: new Date().toLocaleTimeString(),
-    message: `📊 开始执行 英雄四圣升级，共 ${totalAccounts} 个账号，并发数:${maxConcurrent}`,
-    type: 'info',
-  });
-  
   showHeroFourSaintsModal.value = false;
-  heroFourSaintsUpgrade([selectedHeroSingle.value]);
+  // ✅ 走 executeManualTaskWithRecord，使执行后也在「任务完成情况」生成记录
+  //    （原函数直接调用 heroFourSaintsUpgrade 不进记录体系，导致记录列表看不到该项）
+  //    进度/成功/失败数由 heroFourSaintsUpgrade 内部更新 tokenStatus 自动追踪
+  executeManualTaskWithRecord(
+    'heroFourSaintsUpgrade',
+    '英雄四圣升级',
+    () => heroFourSaintsUpgrade([selectedHeroSingle.value])
+  );
 };
 
 // 宝箱周自选大奖 Modal State
@@ -19573,33 +19578,41 @@ const deleteSelectedTokens = async () => {
 
 /**
  * 处理新添加的 Token：自动将其添加到所有未开启的定时任务中
- * 当用户通过任意方式（扫码、BIN、手动输入等）添加 Token 时触发
+ * 当用户通过任意方式（扫码、BIN、手动输入、手机号等）添加 Token 时触发
+ * @param {string | string[]} newTokenId 新 Token 的 id（手机号导入可能为多个，传数组）
  */
 const handleAddedToken = async (newTokenId) => {
   // 关闭弹窗前稍作等待，确保 Token 已完全添加到列表中
   await new Promise(resolve => setTimeout(resolve, 300));
   
   const latestTokens = tokens.value;
-  let targetTokenId = newTokenId;
-  
-  // 如果没有提供 token ID，尝试获取最后添加的一个
-  if (!targetTokenId && latestTokens.length > 0) {
-    // 找到最近添加的那个（可能根据时间戳或其他标识）
-    // 简单做法：获取最后一个
+  let targetTokenIds = [];
+
+  // 归一化为 id 数组（兼容单 id、数组、undefined 三种情况）
+  if (Array.isArray(newTokenId)) {
+    targetTokenIds = newTokenId.filter(Boolean);
+  } else if (newTokenId) {
+    targetTokenIds = [newTokenId];
+  }
+
+  // 如果没有提供 token ID，尝试获取最后添加的一个（兼容旧表单不返回 id 的情况）
+  if (targetTokenIds.length === 0 && latestTokens.length > 0) {
     const lastToken = latestTokens[latestTokens.length - 1];
     if (lastToken) {
-      targetTokenId = lastToken.id;
+      targetTokenIds = [lastToken.id];
     }
   }
   
-  if (!targetTokenId) {
+  if (targetTokenIds.length === 0) {
     console.log('未识别新添加的 Token，跳过自动添加到定时任务');
     return;
   }
   
-  const tokenToAdd = latestTokens.find(t => t.id === targetTokenId);
-  if (!tokenToAdd) {
-    console.warn(`找不到 Token: ${targetTokenId}`);
+  const tokensToAdd = targetTokenIds
+    .map(id => latestTokens.find(t => t.id === id))
+    .filter(Boolean);
+  if (tokensToAdd.length === 0) {
+    console.warn(`找不到 Token: ${targetTokenIds.join(', ')}`);
     return;
   }
   
@@ -19614,34 +19627,36 @@ const handleAddedToken = async (newTokenId) => {
     // 跳过已关闭的任务
     if (!task.enabled) continue;
     
-    // 检查该 token 是否已在任务中
     if (!task.selectedTokens) {
       task.selectedTokens = [];
     }
     
-    const alreadyExists = task.selectedTokens.includes(targetTokenId);
-    if (alreadyExists) {
-      continue; // 已经在列表中，跳过
+    for (const tokenToAdd of tokensToAdd) {
+      // 检查该 token 是否已在任务中
+      const alreadyExists = task.selectedTokens.includes(tokenToAdd.id);
+      if (alreadyExists) {
+        continue; // 已经在列表中，跳过
+      }
+      
+      // 将新 Token 添加到该定时任务
+      task.selectedTokens.push(tokenToAdd.id);
+      addLog({
+        time: new Date().toLocaleTimeString(),
+        message: `定时任务「${task.name}」自动添加了账号：${tokenToAdd.name}`,
+        type: "info"
+      });
+      updatedCount++;
     }
-    
-    // 将新 Token 添加到该定时任务
-    task.selectedTokens.push(targetTokenId);
-    addLog({
-      time: new Date().toLocaleTimeString(),
-      message: `定时任务「${task.name}」自动添加了账号：${tokenToAdd.name}`,
-      type: "info"
-    });
-    updatedCount++;
   }
   
   // 保存修改后的定时任务
   if (updatedCount > 0) {
     saveScheduledTasks();
-    message.success(`已将新账号添加到 ${updatedCount} 个定时任务中`);
+    message.success(`已将 ${tokensToAdd.length} 个新账号添加到 ${updatedCount} 个定时任务中`);
   } else {
     addLog({
       time: new Date().toLocaleTimeString(),
-      message: `新账号「${tokenToAdd.name}」未添加到任何定时任务（所有任务已包含或已关闭）`,
+      message: `新账号（${tokensToAdd.map(t => t.name).join('、')}）未添加到任何定时任务（所有任务已包含或已关闭）`,
       type: "warning"
     });
   }

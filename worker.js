@@ -676,6 +676,28 @@ export default {
       return new Response(null, { headers: corsHeaders });
     }
 
+    // ==================== 脚本 WebSocket 中继（网页版） ====================
+    // 浏览器连同源 wss://<origin>/ws-yuanxing/<path>，由 Worker 建立到
+    // wss://al.yuanxing.icu/<path> 的真实连接并双向转发，绕过浏览器跨域 Origin 限制。
+    if (request.headers.get('Upgrade') === 'websocket' && url.pathname.startsWith('/ws-yuanxing')) {
+      try {
+        const targetPath = url.pathname.replace('/ws-yuanxing', '') || '/';
+        const targetUrl = 'wss://al.yuanxing.icu' + targetPath + url.search;
+        const [client, server] = Object.values(new WebSocketPair());
+        server.accept();
+        const upstream = new WebSocket(targetUrl);
+        upstream.onopen = () => {};
+        upstream.onmessage = (e) => { try { server.send(e.data); } catch (_) {} };
+        upstream.onclose = () => { try { server.close(1000); } catch (_) {} };
+        upstream.onerror = () => { try { server.close(1000); } catch (_) {} };
+        server.onmessage = (e) => { try { upstream.send(e.data); } catch (_) {} };
+        server.onclose = () => { try { upstream.close(1000); } catch (_) {} };
+        return new Response(null, { status: 101, webSocket: client });
+      } catch (e) {
+        return new Response('WS relay error: ' + e.message, { status: 500, headers: corsHeaders });
+      }
+    }
+
     // ==================== 云端配置同步接口 ====================
     const cloudResp = await handleCloudApi(request, env, url, corsHeaders);
     if (cloudResp) return cloudResp;

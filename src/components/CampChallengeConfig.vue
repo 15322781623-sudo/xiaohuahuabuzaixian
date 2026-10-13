@@ -147,7 +147,7 @@ const regionFirstOptions = [
         <n-input-number
           :value="form.powerRatio"
           :min="0.8"
-          :max="2.0"
+          :max="5.0"
           :step="0.1"
           size="small"
           style="width: 110px"
@@ -161,7 +161,7 @@ const regionFirstOptions = [
         <n-input-number
           :value="form.quenchRatio"
           :min="0.8"
-          :max="2.0"
+          :max="5.0"
           :step="0.1"
           size="small"
           style="width: 110px"

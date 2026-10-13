@@ -24,6 +24,12 @@ log = "0.4"
 tauri = { version = "2.11.0", features = ["devtools"] }
 tauri-plugin-log = "2"
 tauri-plugin-http = "2"
+# WebSocket 桥接（脚本网络权限）：由 Rust 侧建立真实 wss 连接，绕过页面 CSP
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "net", "time", "io-util"] }
+tokio-tungstenite = "0.24"
+futures-util = "0.3"
+url = "2"
+serde_json = "1"
 
 [target.'cfg(windows)'.dependencies]
 winapi = { version = "0.3", features = ["winbase"] }

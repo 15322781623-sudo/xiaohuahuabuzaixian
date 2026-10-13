@@ -14,6 +14,20 @@ export const useChangelogStore = defineStore("changelog", () => {
    */
   const changelogs = ref([
     {
+      version: "v2.56.6",
+      date: new Date().toISOString().split('T')[0],
+      type: "minor",
+      title: "新增「手机号 + 短信验证码」导入 Token；修复手机号登录报错与查区服数据异常",
+      features: [
+        "**新增「手机号 + 短信验证码」导入 Token**：在「添加 Token」页「微信扫码」旁新增手机号标签页，走「输入 11 位手机号 → 发送短信验证码 → 短信登录换取账号级凭据 → 查区服 → 选择角色导入」的完整链路，与微信扫码、bin 文件同为对等导入路径",
+      ],
+      fixes: [
+        "**修复手机号登录报 `caidInfo` 参数错误（cannot unmarshal string into dto.CaidReq）**：登录请求体 `caidInfo` 服务端按对象接收，原实现误用 `JSON.stringify` 包成字符串导致登录被拒。现改为返回对象（对齐 Kotlin 端 `DeviceInfo.caidInfo()` 返回 `JSONObject`），并把发短信 `sysInfo` 对齐为安卓模板字符串（此前误用 iOS 模板）",
+        "**修复手机号登录「查区服」返回数据不对（区服/角色名称/战力为空或异常）**：账号级 bin 的 `info` 必须携带 `encryptCombUser / timestamp / sign` 三件套，原实现只放了 `encryptCombUser`，凭据不完整导致 `serverlist` 返回降级数据（areaList、角色名称与战力全空）。现从登录响应递归提取三件套并整体写入 bin（对齐 Kotlin `credentialFromCombUser`），新增 `findCredentialHolder` 兼容响应中三件套的多种布局（嵌套对象 / `combUser` 字符串 + 同层 `sign` / `combUser` 自身为含三件套的 JSON 字符串）；同时保证发短信与登录复用同一台伪造设备身份（新增 `getDeviceSession` 缓存）",
+        "**（营地挑战）修复 `regionRemain is not defined` 导致挑战中断**：`tasksClub.js` 清空区域策略中 `regionRemain` 原仅在 `chosen<0` 分支内定义，指定优先区域（`specChosen=true`）时引用未定义变量抛出 `ReferenceError`。现将其计算提到分支判断之前，所有路径均已定义",
+      ],
+    },
+    {
       version: "v2.56.4",
       date: new Date().toISOString().split('T')[0],
       type: "patch",
