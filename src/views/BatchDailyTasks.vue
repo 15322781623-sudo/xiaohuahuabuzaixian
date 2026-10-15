@@ -5246,6 +5246,29 @@
             </div>
           </div>
 
+          <!-- 报名配置（合并盐场/蟠桃/营地） -->
+          <div v-if="taskForm.selectedTasks.includes('batchSignup')" class="task-config-card">
+            <div class="config-card-header">
+              <span class="config-card-title">📝 报名 - 选择报名类型</span>
+            </div>
+            <div class="config-card-content">
+              <n-alert type="info" size="small" style="margin-bottom: 12px;">
+                盐场报名 / 蟠桃报名 / 营地报名合并为统一「报名」；勾选要执行的报名类型，互不影响
+              </n-alert>
+              <n-checkbox-group v-model:value="taskForm.signupTypes">
+                <n-space vertical :size="4">
+                  <n-checkbox
+                    v-for="opt in signupTypeOptions"
+                    :key="opt.value"
+                    :value="opt.value"
+                  >
+                    {{ opt.label }}
+                  </n-checkbox>
+                </n-space>
+              </n-checkbox-group>
+            </div>
+          </div>
+
           <!-- 玄武活动奖励领取配置 -->
           <div v-if="taskForm.selectedTasks.includes('batchXuanwuClaim')" class="task-config-card">
             <div class="config-card-header">
@@ -10856,6 +10879,7 @@ const taskForm = reactive({
   bookBatchDelay: 0, // 批量图鉴升星每次请求间隔（毫秒，0=跟随全局延迟分组设置）
   campClaimTypes: [...DEFAULT_CAMP_CLAIM_TYPES], // 营地奖励领取类型: task=任务奖励, prestige=声望, bonfire=篝火抽奖（默认前两项）
   xuanwuClaimTypes: [...DEFAULT_XUANWU_CLAIM_TYPES], // 玄武活动领取项: free/sign/lottery/daily/phase/pass（默认勾选），lotteryMulti=多次赐福抽奖（默认不勾选）
+  signupTypes: [...DEFAULT_SIGNUP_TYPES], // 报名类型: legion=盐场, payload=蟠桃, club=营地（合并为统一「报名」）
   xuanwuShopItems: {}, // 玄武商店购买配置（key=goodsId，条目由任务配置卡片按需创建，见 taskXuanwuShopItem）
   simplifiedDailyItems: SIMPLIFIED_TASK_ITEMS.map(item => item.key), // 日常精简补齐勾选的任务项（默认全选）
   maxActive: 0, // 任务级并发控制：0=使用全局设置，>0=使用此任务的并发数
@@ -11363,6 +11387,7 @@ const cancelTaskEdit = () => {
     taskForm.bookBatchClaimReward = true;
     taskForm.bookBatchDelay = 0;
     taskForm.campClaimTypes = [...DEFAULT_CAMP_CLAIM_TYPES];
+    taskForm.signupTypes = [...DEFAULT_SIGNUP_TYPES];
     taskForm.xuanwuClaimTypes = [...DEFAULT_XUANWU_CLAIM_TYPES];
     taskForm.xuanwuShopItems = {};
     taskForm.maxActive = 0;
@@ -11712,6 +11737,8 @@ const editTask = (task) => {
     bookBatchDelay: Number(task.bookBatchDelay) > 0 ? Number(task.bookBatchDelay) : 0,
     campClaimTypes: task.campClaimTypes && task.campClaimTypes.length > 0 ? [...task.campClaimTypes] : [...DEFAULT_CAMP_CLAIM_TYPES],
     xuanwuClaimTypes: task.xuanwuClaimTypes && task.xuanwuClaimTypes.length > 0 ? [...task.xuanwuClaimTypes] : [...DEFAULT_XUANWU_CLAIM_TYPES],
+    // 报名类型（合并盐场/蟠桃/营地）：旧任务无该字段时按默认全选
+    signupTypes: (Array.isArray(task.signupTypes) && task.signupTypes.length > 0) ? [...task.signupTypes] : [...DEFAULT_SIGNUP_TYPES],
     // 玄武商店购买配置（老任务无该字段时为空对象，配置卡片按需补全条目）
     xuanwuShopItems: task.xuanwuShopItems ? JSON.parse(JSON.stringify(task.xuanwuShopItems)) : {},
     simplifiedDailyItems: task.simplifiedDailyItems && task.simplifiedDailyItems.length > 0 ? [...task.simplifiedDailyItems] : SIMPLIFIED_TASK_ITEMS.map(item => item.key),
@@ -11744,7 +11771,20 @@ const editTask = (task) => {
       return new Date(d.getFullYear(), d.getMonth(), d.getDate(), h, m).getTime();
     })() : null,
   };
-  
+
+  // ✅ 旧报名任务迁移：selectedTasks 中的独立报名项 → 合并「报名(batchSignup)」
+  // 旧任务勾了 盐场/蟠桃/营地报名 中的若干个，编辑载入时把 selectedTasks 改为 batchSignup，
+  // 并按曾勾选的类型回填 signupTypes，使界面正确显示「报名」并带对应类型；保存后旧任务即升级为新结构
+  const _OLD_SIGNUP_TO_TYPE = { batchLegionSignup: 'legion', batchClubSignup: 'club', batchPayloadSignup: 'payload' };
+  const _oldSignupNames = (taskData.selectedTasks || []).filter(t => _OLD_SIGNUP_TO_TYPE[t]);
+  if (_oldSignupNames.length > 0) {
+    taskData.selectedTasks = taskData.selectedTasks.filter(t => !_OLD_SIGNUP_TO_TYPE[t]);
+    if (!taskData.selectedTasks.includes('batchSignup')) taskData.selectedTasks.push('batchSignup');
+    taskData.signupTypes = (Array.isArray(task.signupTypes) && task.signupTypes.length > 0)
+      ? task.signupTypes
+      : _oldSignupNames.map(t => _OLD_SIGNUP_TO_TYPE[t]);
+  }
+
   if (
     task.runType === "daily" &&
     task.runTime &&
@@ -12049,6 +12089,7 @@ const saveTask = () => {
     bookBatchDelay: Number(taskForm.bookBatchDelay) || 0,
     campClaimTypes: [...(taskForm.campClaimTypes || DEFAULT_CAMP_CLAIM_TYPES)],
     xuanwuClaimTypes: [...(taskForm.xuanwuClaimTypes || DEFAULT_XUANWU_CLAIM_TYPES)],
+    signupTypes: [...(taskForm.signupTypes || DEFAULT_SIGNUP_TYPES)], // 报名类型：合并盐场/蟠桃/营地
     xuanwuShopItems: JSON.parse(JSON.stringify(taskForm.xuanwuShopItems || {})),
     simplifiedDailyItems: [...(taskForm.simplifiedDailyItems || SIMPLIFIED_TASK_ITEMS.map(item => item.key))],
     arenaFightCount: taskForm.arenaFightCount || 3, // 竞技场战斗次数配置
@@ -15930,7 +15971,34 @@ const executeScheduledTask = async (task, options = {}) => {
     
     // ✅ 使用局部变量避免永久修改原始配置
     let activeTasks = [...task.selectedTasks];
-    
+
+    // ✅ 旧定时任务报名迁移：盐场 / 蟠桃 / 营地报名 → 合并「报名(batchSignup)」
+    // 旧任务在 selectedTasks 中单独勾选了各报名项（无 signupTypes 字段），
+    // 运行时自动映射为 batchSignup 并按曾勾选的类型执行，无需手动改配置
+    const OLD_SIGNUP_TO_TYPE = {
+      batchLegionSignup: 'legion',
+      batchClubSignup: 'club',
+      batchPayloadSignup: 'payload',
+    };
+    const OLD_SIGNUP_LABELS = {
+      batchLegionSignup: '盐场报名',
+      batchClubSignup: '营地报名',
+      batchPayloadSignup: '蟠桃报名',
+    };
+    const oldSignupNames = activeTasks.filter(t => OLD_SIGNUP_TO_TYPE[t]);
+    let migratedSignupTypes = null;
+    if (oldSignupNames.length > 0) {
+      migratedSignupTypes = oldSignupNames.map(t => OLD_SIGNUP_TO_TYPE[t]);
+      activeTasks = activeTasks.filter(t => !OLD_SIGNUP_TO_TYPE[t]);
+      if (!activeTasks.includes('batchSignup')) activeTasks.push('batchSignup');
+      const labelText = oldSignupNames.map(n => OLD_SIGNUP_LABELS[n]).join('+');
+      addLog({
+        time: new Date().toLocaleTimeString(),
+        message: `🔄 检测到旧报名任务（${labelText}），已自动映射为「报名」并按曾勾选的类型执行`,
+        type: "info",
+      });
+    }
+
     // 新增：检查任务是否包含活动周限制的任务
     const weirdTowerTasks = [
       "climbWeirdTower",
@@ -16944,6 +17012,20 @@ const executeScheduledTask = async (task, options = {}) => {
                 type: "info",
               });
               await taskFunction(claimTypes);
+            } else if (taskName === 'batchSignup') {
+              // 报名（合并盐场 / 蟠桃 / 营地），传入勾选的报名类型
+              // 旧任务经运行时迁移后由 migratedSignupTypes 提供；新任务读 task.signupTypes
+              const types = (Array.isArray(task.signupTypes) && task.signupTypes.length > 0)
+                ? task.signupTypes
+                : (migratedSignupTypes && migratedSignupTypes.length > 0 ? migratedSignupTypes : DEFAULT_SIGNUP_TYPES);
+              const signupLabels = Object.fromEntries(SIGNUP_TYPE_OPTIONS.map(o => [o.value, o.label]));
+              const labelText = types.map(t => signupLabels[t] || t).join('+');
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `📝 报名：执行【${labelText}】`,
+                type: "info",
+              });
+              await taskFunction(types);
             } else if (taskName === 'batchXuanwuClaim') {
               // 玄武活动奖励领取，传入勾选的领取项（老任务无该字段时按默认全选）
               const xwLabels = Object.fromEntries(xuanwuClaimOptions.map(o => [o.value, o.label]));
