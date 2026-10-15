@@ -25,6 +25,21 @@ export const CAMP_CLAIM_TYPE_LABELS = CAMP_CLAIM_TYPE_OPTIONS.reduce(
 export const DEFAULT_CAMP_CLAIM_TYPES = ["task", "prestige"];
 
 /**
+ * 「报名」可选报名类型（盐场报名 / 蟠桃报名 / 营地报名），UI 勾选项与执行口径共用同一份定义
+ * 默认全部勾选（均为独立报名动作，互不影响）
+ */
+export const SIGNUP_TYPE_OPTIONS = [
+  { label: "盐场报名", value: "legion" },
+  { label: "蟠桃报名", value: "payload" },
+  { label: "营地报名", value: "club" },
+];
+export const SIGNUP_TYPE_LABELS = SIGNUP_TYPE_OPTIONS.reduce(
+  (acc, o) => ((acc[o.value] = o.label), acc),
+  {},
+);
+export const DEFAULT_SIGNUP_TYPES = ["legion", "payload", "club"];
+
+/**
  * 创建挂机、答题、签到类任务执行器
  * @param {object} deps - 依赖项
  * @returns {object} 任务函数集合
@@ -1004,14 +1019,17 @@ export function createTasksHangUp(deps) {
           await safeDelay(_getModuleDelay('hangup'));
           addLog({ time: new Date().toLocaleTimeString(), message: `✅ ${token.name} 营地报名成功`, type: "success" });
         } catch (e) {
-          if (e.message && e.message.includes('2300280')) {
+          const _clubMsg = e.message || String(e);
+          if (_clubMsg.includes('2300280')) {
             addLog({ time: new Date().toLocaleTimeString(), message: `ℹ️ ${token.name} 已报名，无需重复报名`, type: "info" });
+          } else if (_clubMsg.includes('4800020')) {
+            addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 不在营地报名时间内，无法报名`, type: "warning" });
           } else {
             throw e;
           }
         }
       };
-  
+
       await batchWithRetry(selectedTokens.value, "营地报名", signupForToken);
     } finally {
       isRunning.value = false;
@@ -1049,7 +1067,12 @@ export function createTasksHangUp(deps) {
           await callWithRetry(tokenId, "legion_buypayloaditem", { num: 60 });
           addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 提交铃铛成功`, type: "success" });
         } catch (e) {
-          addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 提交铃铛失败：${e.message?.substring(0, 50) || e}，继续报名`, type: "warning" });
+          const _bellMsg = e.message || String(e);
+          if (_bellMsg.includes('12100012')) {
+            addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 不在提交时间内，无法提交铃铛`, type: "warning" });
+          } else {
+            addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 提交铃铛失败：${_bellMsg.substring(0, 50)}，继续报名`, type: "warning" });
+          }
         }
           
         await safeDelay(_getModuleDelay('hangup'));
@@ -1059,8 +1082,11 @@ export function createTasksHangUp(deps) {
           await callWithRetry(tokenId, "legion_payloadsignup", {});
           addLog({ time: new Date().toLocaleTimeString(), message: `✅ ${token.name} 蟠桃报名成功`, type: "success" });
         } catch (e) {
-          if (e.message && e.message.includes('2300280')) {
+          const _signupMsg = e.message || String(e);
+          if (_signupMsg.includes('2300280')) {
             addLog({ time: new Date().toLocaleTimeString(), message: `️ ${token.name} 已报名，无需重复报名`, type: "info" });
+          } else if (_signupMsg.includes('12100026')) {
+            addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 蟠桃报名不在报名时间内无法报名`, type: "warning" });
           } else {
             throw e;
           }
@@ -1072,6 +1098,35 @@ export function createTasksHangUp(deps) {
       isRunning.value = false;
       currentRunningTokenId.value = null;
       message.success("批量蟠桃报名结束");
+    }
+  };
+
+  /**
+   * 批量报名（合并盐场 / 蟠桃 / 营地报名，按勾选类型执行）
+   * @param {string[]} [types] 勾选的报名类型（见 SIGNUP_TYPE_OPTIONS）；
+   *   未传时按默认全选；显式传了空数组视为「用户主动不报名」，提示后跳过
+   */
+  const batchSignup = async (types) => {
+    const signupTypes = Array.isArray(types) ? types : DEFAULT_SIGNUP_TYPES;
+    if (signupTypes.length === 0) {
+      message.info("报名：未勾选任何报名类型，已跳过");
+      return;
+    }
+    if (selectedTokens.value.length === 0) return;
+    const labels = signupTypes.map((t) => SIGNUP_TYPE_LABELS[t] || t).join(" + ");
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: `📝 批量报名：执行【${labels}】`,
+      type: "info",
+    });
+    for (const t of signupTypes) {
+      if (t === "legion") {
+        await batchLegionSignup();
+      } else if (t === "payload") {
+        await batchPayloadSignup();
+      } else if (t === "club") {
+        await batchClubSignup();
+      }
     }
   };
 
@@ -1537,6 +1592,7 @@ export function createTasksHangUp(deps) {
     batchAirdropChallenge,
     batchAirdropClaim,
     batchPayloadSignup,
+    batchSignup,
     batchWarGuessCheer,
     batchHangUpUpgrade,
   };
