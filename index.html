@@ -72,17 +72,54 @@
 
       .loading {
         display: flex;
+        flex-direction: column;
         justify-content: center;
         align-items: center;
         height: 100vh;
         color: white;
-        font-size: 18px;
+        text-align: center;
+        gap: 16px;
+      }
+
+      .loading-logo {
+        width: 96px;
+        height: 96px;
+        border-radius: 20px;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+        background: rgba(255, 255, 255, 0.12);
+        object-fit: contain;
+      }
+
+      .loading-title {
+        font-size: 30px;
+        font-weight: 700;
+        letter-spacing: 2px;
+        text-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+      }
+
+      .loading-sub {
+        font-size: 14px;
+        opacity: 0.85;
+      }
+
+      .loading-dot {
+        display: inline-block;
+        animation: blink 1.2s infinite;
+      }
+
+      @keyframes blink {
+        0%, 100% { opacity: 0.3; }
+        50% { opacity: 1; }
       }
     </style>
   </head>
   <body>
     <div id="app">
-      <div class="loading">正在加载应用...</div>
+      <div class="loading">
+        <img class="loading-logo" src="/favicon.png" alt="肝王之王" />
+        <div class="loading-title">肝王之王</div>
+        <div class="loading-sub">正在加载<span class="loading-dot">…</span></div>
+      </div>
     </div>
     <script type="module" src="/src/main.js"></script>
     <script type="module" src="/src/xyzw/cocos2d-js-min.js"></script>
