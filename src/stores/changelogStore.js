@@ -14,16 +14,6 @@ export const useChangelogStore = defineStore("changelog", () => {
    */
   const changelogs = ref([
     {
-      version: "v2.56.10",
-      date: new Date().toISOString().split('T')[0],
-      type: "patch",
-      title: "盐场报名失败 2300100 识别为「不是团长或副团无法报名」",
-      features: [],
-      fixes: [
-        "**盐场报名失败 `2300100` 友好提示**：`tasksHangUp.js` 的 `batchLegionSignup`（盐场报名）原先对 `2300100`（服务器文案「未知错误」）直接 `throw` 中断整批，现识别为「不是团长或副团无法报名」并提示（warning），不再中断批量执行；已报名 `2300280`、已报名或不在报名时间 `2300290` 逻辑保持不变。统一入口 `batchSignup` 因复用 `batchLegionSignup`，同样生效",
-      ],
-    },
-    {
       version: "v2.56.9",
       date: new Date().toISOString().split('T')[0],
       type: "patch",
@@ -31,11 +21,13 @@ export const useChangelogStore = defineStore("changelog", () => {
       features: [
         "**「报名」合并为统一批量任务并支持勾选多选**：盐场报名 / 蟠桃报名 / 营地报名三者收敛为同一份类型定义（`SIGNUP_TYPE_OPTIONS` / `DEFAULT_SIGNUP_TYPES`），新增 `batchSignup(types)` 按勾选类型顺序执行对应报名（未传按默认全选，显式空数组视为主动不报名并提示跳过）；界面勾选项与执行口径共用一份数据，避免「界面有、执行没对应」或手动执行与定时任务默认值不一致",
         "**定时任务支持「报名」**：`constants.js` 新增「报名」任务类型（映射 `batchSignup`），定时任务可配置执行报名，未单独勾选时报错按默认全选执行",
+        "**旧定时任务报名自动兼容新方式**：旧任务在 selectedTasks 中单独勾选了 `batchLegionSignup`/`batchClubSignup`/`batchPayloadSignup`（无 `signupTypes` 字段）。执行时 runner 自动把这些旧名映射为合并 `batchSignup` 并按曾勾选的类型回填（如旧勾了盐场+蟠桃 → `['legion','payload']`），只执行曾勾选的类型；编辑载入时表单同样迁移，使界面正确显示「报名」已勾选并带对应类型，保存后旧任务即升级为新结构。`taskForm` 新增 `signupTypes` 字段，定时任务弹窗新增「报名」配置卡片（勾选盐场/蟠桃/营地，绑定 `taskForm.signupTypes`）",
       ],
       fixes: [
         "**铃铛提交失败 `12100012` 友好提示**：`tasksHangUp.js` 的 `batchPayloadSignup`（蟠桃报名）原先遇到铃铛提交失败只提示「提交铃铛失败：…继续报名」，现对错误码 `12100012` 单独识别并提示「不在提交时间内，无法提交铃铛」，其余错误仍维持原有提示并继续后续报名",
         "**蟠桃报名失败 `12100026` 友好提示**：`batchPayloadSignup` 的报名步骤原先对 `12100026` 直接 `throw` 中断整批，现识别为「不在报名时间内」并提示「蟠桃报名不在报名时间内无法报名」（warning），不再中断批量执行，已报名 `2300280` 逻辑保持不变",
         "**营地报名失败 `4800020` 友好提示**：`batchClubSignup` 的报名步骤新增对错误码 `4800020` 的识别，提示「不在营地报名时间内，无法报名」（warning），不再 `throw` 中断整批，已报名 `2300280` 逻辑保持不变",
+        "**盐场报名失败 `2300100` 友好提示**：`batchLegionSignup`（盐场报名）原先对 `2300100`（服务器文案「未知错误」）直接 `throw` 中断整批，现识别为「不是团长或副团无法报名」并提示（warning），不再中断批量执行；已报名 `2300280`、已报名或不在报名时间 `2300290` 逻辑保持不变。统一入口 `batchSignup` 因复用 `batchLegionSignup`，同样生效",
       ],
     },
     {
