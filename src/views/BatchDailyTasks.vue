@@ -1131,20 +1131,43 @@
                 >
                   一键俱乐部签到
                 </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('batchLegionSignup', '盐场报名', batchLegionSignup)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  盐场报名
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('batchClubSignup', '营地报名', batchClubSignup)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  营地报名
-                </n-button>
+                <n-popover trigger="click" placement="bottom">
+                  <template #trigger>
+                    <n-button
+                      size="small"
+                      :disabled="isRunning || selectedTokens.length === 0"
+                    >
+                      报名 ▾
+                    </n-button>
+                  </template>
+                  <div style="padding: 4px; min-width: 160px;">
+                    <div style="margin-bottom: 8px; font-weight: 500;">选择报名类型：</div>
+                    <n-checkbox-group v-model:value="signupTypes">
+                      <n-space vertical :size="4">
+                        <n-checkbox
+                          v-for="opt in signupTypeOptions"
+                          :key="opt.value"
+                          :value="opt.value"
+                        >
+                          {{ opt.label }}
+                        </n-checkbox>
+                      </n-space>
+                    </n-checkbox-group>
+                    <div style="margin-top: 6px; font-size: 12px; color: var(--text-tertiary);">
+                      三项均为独立报名动作，互不影响
+                    </div>
+                    <n-button
+                      type="primary"
+                      size="small"
+                      block
+                      style="margin-top: 8px;"
+                      :disabled="signupTypes.length === 0"
+                      @click="executeSignup"
+                    >
+                      执行
+                    </n-button>
+                  </div>
+                </n-popover>
                 <n-button
                   size="small"
                   @click="executeManualTaskWithRecord('batchAirdropChallenge', '营地空投挑战', batchAirdropChallenge)"
@@ -1204,13 +1227,6 @@
                   title="提前进场布阵：每批N个账号并发布阵，一批完成关闭连接后切下一批（手动执行不受20:00-21:00时间窗限制）"
                 >
                   盐场布阵
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('batchPayloadSignup', '蟠桃报名', batchPayloadSignup)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  蟠桃报名
                 </n-button>
                 <n-button
                   size="small"
@@ -7477,6 +7493,8 @@ import {
 import {
   CAMP_CLAIM_TYPE_OPTIONS,
   DEFAULT_CAMP_CLAIM_TYPES,
+  SIGNUP_TYPE_OPTIONS,
+  DEFAULT_SIGNUP_TYPES,
 } from "@/utils/batch/tasksHangUp.js";
 import {
   DEFAULT_XUANWU_CLAIM_TYPES,
@@ -10916,7 +10934,7 @@ const taskGroupDefinitions = [
   { name: 'dungeon', label: '副本', tasks: ['climbTower', 'batchmengjing', 'skinChallenge', 'skinTreasure', 'newSkinChallenge', 'newSkinTreasure', 'batchClaimPeachTasks', 'batchBuyDreamItems', 'batchGenieChallenge', 'batchDeepSeaChallenge'] },
   { name: 'weirdTower', label: '怪异塔', tasks: ['climbWeirdTower', 'batchUseItems', 'batchMergeItems', 'batchClaimFreeEnergy', 'claim_weird_tower_all', 'claim_weird_tower_pass'] },
   { name: 'illustration', label: '图鉴', tasks: ['openHeroFourSaintsModal', 'batchHeroUpgrade', 'batchBookUpgrade', 'batchBookBatchUpgrade', 'batchFishUpgrade', 'batchClaimStarRewards', 'batchCollectionActivate'] },
-  { name: 'club', label: '俱乐部', tasks: ['batchclubsign', 'batchLegionSignup', 'batchClubSignup', 'batchAirdropChallenge', 'batchAirdropClaim', 'batchSaltFieldDig', 'batchSaltFieldLineup', 'batchPayloadSignup', 'switchSaltFieldPeachFormation', 'batchCampChallenge'] },
+  { name: 'club', label: '俱乐部', tasks: ['batchclubsign', 'batchSignup', 'batchAirdropChallenge', 'batchAirdropClaim', 'batchSaltFieldDig', 'batchSaltFieldLineup', 'switchSaltFieldPeachFormation', 'batchCampChallenge'] },
   { name: 'pet', label: '宠物', tasks: ['legion_buy_spotted_egg', 'use_spotted_egg', 'claim_pet_book', 'batch_pet_merge', 'egg_merge_cycle', 'batch_pet_upgrade'] },
   { name: 'nightmare', label: '十殿', tasks: ['batchNightmareChallengePresets', 'nightmare_draw_lottery', 'nightmare_claim_book_reward', 'star_drawturntable', 'batch_star_challenge'] },
   { name: 'resource', label: '资源', tasks: ['batchOpenBox', 'batchOpenBoxByPoints', 'batchOpenDiamondBox', 'batchOpenFragmentPacks', 'batchClaimBoxWeeklyRewards', 'batchClaimBoxPointReward', 'batchFish', 'batchRecruit', 'legion_storebuygoods', 'legionStoreBuySkinCoins', 'weekly_market_buy', 'weekly_market_free_gift', 'store_purchase', 'manual_buy', 'collection_exchange', 'legion_buy_red_jade', 'salt_crystal_shop_buy', 'salt_ingot_shop_buy', 'apex_buy', 'batchGenieSweep', 'batchClaimCdkReward', 'batchClaimApexRewards', 'batchSaltCupBet'] },
@@ -18850,6 +18868,21 @@ const executeCampClaim = () => {
   executeManualTaskWithRecord('batchAirdropClaim', `营地奖励领取(${selectedLabels})`, () => batchAirdropClaim(campClaimTypes.value));
 };
 
+// 报名类型选择（盐场 / 蟠桃 / 营地合并为统一「报名」入口：勾选后点执行）
+// 类型定义与 batchSignup 执行口径共用同一份数据；默认全部勾选
+const signupTypes = ref([...DEFAULT_SIGNUP_TYPES]);
+const signupTypeOptions = SIGNUP_TYPE_OPTIONS;
+
+const executeSignup = () => {
+  if (signupTypes.value.length === 0) {
+    message.warning('请至少选择一种报名类型');
+    return;
+  }
+  const labelMap = Object.fromEntries(signupTypeOptions.map(o => [o.value, o.label]));
+  const selectedLabels = signupTypes.value.map(t => labelMap[t] || t).join('+');
+  executeManualTaskWithRecord('batchSignup', `报名(${selectedLabels})`, () => batchSignup(signupTypes.value));
+};
+
 // 玄武活动领取项选择（与「营地奖励领取」同一交互：勾选后点执行）
 // 默认勾选除「多次赐福抽奖」外的项；顺序固定为 免费抽奖 → 7天奖励 → 赐福抽奖(每次只抽1次) → 每日任务 → 本期任务 → 通行证 → 累抽奖励 → 多次赐福抽奖(默认不勾选)
 const xuanwuClaimTypes = ref([...DEFAULT_XUANWU_CLAIM_TYPES]);
@@ -21241,7 +21274,7 @@ const wrapTaskFunctions = (obj) => {
 
 // 初始化任务模块
 const tasksHangUp = wrapTaskFunctions(createTasksHangUp(createTaskDeps()));
-const { claimHangUpRewards, batchAddHangUpTime, batchStudy, batchStudyClaimReward, batchclubsign, batchLegionSignup, batchClubSignup, batchAirdropChallenge, batchAirdropClaim, batchPayloadSignup, batchWarGuessCheer, batchHangUpUpgrade } = tasksHangUp;
+const { claimHangUpRewards, batchAddHangUpTime, batchStudy, batchStudyClaimReward, batchclubsign, batchLegionSignup, batchClubSignup, batchAirdropChallenge, batchAirdropClaim, batchPayloadSignup, batchSignup, batchWarGuessCheer, batchHangUpUpgrade } = tasksHangUp;
 
 const tasksBottle = wrapTaskFunctions(createTasksBottle(createTaskDeps()));
 const { resetBottles, batchlingguanzi } = tasksBottle;
