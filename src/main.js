@@ -163,5 +163,20 @@ window.__XYZW_WS_RELAY__ = import.meta.env.VITE_SALT_WS_RELAY || "";
   });
 })();
 
-// 挂载应用
-app.mount("#app");
+// 挂载应用：等待初始路由（含懒加载组件）就绪后再挂载。
+// 若直接挂载，闪屏会随 #app 一起被清掉，而路由懒加载组件尚在加载，
+// 会出现 1~2 秒「紫色空白页」间隙；等 router.isReady() 后挂载即可无缝衔接闪屏。
+Promise.race([
+  router.isReady().catch(() => {}),
+  new Promise((resolve) => setTimeout(resolve, 10000)), // 兜底：路由异常时最多等 10s 强制挂载
+]).then(() => {
+  app.mount("#app");
+  // 首屏渲染就绪，淡出并移除启动闪屏
+  requestAnimationFrame(() => {
+    const splash = document.getElementById("splash");
+    if (splash) {
+      splash.classList.add("splash-hide");
+      setTimeout(() => splash.remove(), 350);
+    }
+  });
+});

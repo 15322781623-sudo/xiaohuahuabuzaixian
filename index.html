@@ -111,16 +111,38 @@
         0%, 100% { opacity: 0.3; }
         50% { opacity: 1; }
       }
+
+      /* 启动闪屏：独立于 #app 的全屏覆盖层。
+         Vue 挂载会清空 #app 内的占位内容，若路由懒加载组件尚未就绪会出现「紫色空白页」间隙；
+         把闪屏放在 #app 之外，等首屏真正渲染后再淡出，消除该间隙。 */
+      #splash {
+        position: fixed;
+        inset: 0;
+        z-index: 9999;
+        background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        opacity: 1;
+        transition: opacity 0.3s ease;
+      }
+
+      #splash.splash-hide {
+        opacity: 0;
+        pointer-events: none;
+      }
     </style>
   </head>
   <body>
-    <div id="app">
+    <!-- 启动闪屏：位于 #app 之外，由 main.js 在首屏就绪后淡出移除 -->
+    <div id="splash">
       <div class="loading">
         <img class="loading-logo" src="/favicon.png" alt="肝王之王" />
         <div class="loading-title">肝王之王</div>
         <div class="loading-sub">正在加载<span class="loading-dot">…</span></div>
       </div>
     </div>
+    <div id="app"></div>
     <script type="module" src="/src/main.js"></script>
     <script type="module" src="/src/xyzw/cocos2d-js-min.js"></script>
     <script type="module" src="/src/xyzw/game-defines.js"></script>
