@@ -14,6 +14,16 @@ export const useChangelogStore = defineStore("changelog", () => {
    */
   const changelogs = ref([
     {
+      version: "v2.56.10",
+      date: new Date().toISOString().split('T')[0],
+      type: "patch",
+      title: "盐场报名失败 2300100 识别为「不是团长或副团无法报名」",
+      features: [],
+      fixes: [
+        "**盐场报名失败 `2300100` 友好提示**：`tasksHangUp.js` 的 `batchLegionSignup`（盐场报名）原先对 `2300100`（服务器文案「未知错误」）直接 `throw` 中断整批，现识别为「不是团长或副团无法报名」并提示（warning），不再中断批量执行；已报名 `2300280`、已报名或不在报名时间 `2300290` 逻辑保持不变。统一入口 `batchSignup` 因复用 `batchLegionSignup`，同样生效",
+      ],
+    },
+    {
       version: "v2.56.9",
       date: new Date().toISOString().split('T')[0],
       type: "patch",

@@ -986,6 +986,8 @@ export function createTasksHangUp(deps) {
             addLog({ time: new Date().toLocaleTimeString(), message: `ℹ️ ${token.name} 已报名，无需重复报名`, type: "info" });
           } else if (e.message && e.message.includes('2300290')) {
             addLog({ time: new Date().toLocaleTimeString(), message: `ℹ️ ${token.name} 当前盐场报名已报名或不在报名时间内`, type: "info" });
+          } else if (e.message && e.message.includes('2300100')) {
+            addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 不是团长或副团无法报名`, type: "warning" });
           } else {
             throw e;
           }
