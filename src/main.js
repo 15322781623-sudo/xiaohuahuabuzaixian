@@ -15,6 +15,14 @@ import { initDeveloperMode } from "@/composables/useDeveloperMode";
 import { startSubscriptionAutoUpdate, startProxyHealthCheck } from "@/utils/proxyPool";
 // import { i18n } from './locales';
 
+// 与全应用一致，直接静态导入官方 invoke / listen。
+// 注：动态 import('@tauri-apps/api/core') 在本项目混淆包里拿到的命名导出形态异常
+// （invoke 不在命名导出上），故此处必须用静态 import，与 TokenCard.vue/Profile.vue 等保持一致。
+// Tauri v2 中 invoke 在 @tauri-apps/api/core，listen 在 @tauri-apps/api/event。
+import { invoke as tauriInvoke, isTauri } from "@tauri-apps/api/core";
+import { listen as tauriListen } from "@tauri-apps/api/event";
+import { Capacitor } from "@capacitor/core";
+
 // 创建应用实例
 const app = createApp(App);
 
@@ -68,6 +76,92 @@ startSubscriptionAutoUpdate();
 
 // 代理池定时巡检：后台定期测活全部 IP，自动剔除连续失效的 IP
 startProxyHealthCheck();
+
+// 游戏窗口（iframe/独立窗口）的 WebSocket 中继基址：原生打包环境（EXE iframe / APK）
+// 没有同源 /ws-yuanxing 路由，game.html 据此改连 Cloudflare Worker。
+// 与 src/utils/batch/tasksSaltField.js 的 VITE_SALT_WS_RELAY 同源配置。
+window.__XYZW_WS_RELAY__ = import.meta.env.VITE_SALT_WS_RELAY || "";
+
+// ==================== 同源 iframe 的 WebSocket 桥接代理 ====================
+// 批量登录网格里的 game.html 以 iframe 运行，部分环境取不到 __TAURI_INTERNALS__
+// （internals 只注入 WebView 主框架），WS 只能走原生连接，而上游 al.yuanxing.icu
+// 会校验 Origin/Referer/UA，原生 WS 带的是 tauri.localhost/capacitor://localhost 被判 403 拒绝。
+// 这里由主窗口（持有 Tauri / Capacitor 能力）代子窗口建立桥接，经 postMessage 双向转发，
+// 使 iframe 内的 WS 也带上正确的 Origin/Referer/UA：
+//   - EXE (Tauri)：invoke('ws_connect') 走 Rust 桥接（src-tauri/src/lib.rs）
+//   - APK (Capacitor)：走原生 WsBridge 插件（okhttp，android/.../WsBridgePlugin.java）
+// 两套后端对外暴露完全一致的命令/事件/负载形状，故本代理逻辑统一。
+(function installWsBridgeProxy() {
+  const IS_TAURI = (typeof isTauri === "function") ? isTauri() : false;
+  const IS_CAP = (typeof Capacitor !== "undefined") && Capacitor.isNativePlatform && Capacitor.isNativePlatform();
+
+  // 统一桥接抽象：connect/send/close/listen
+  let _bridge = null;
+  function getBridge() {
+    if (_bridge) return _bridge;
+    if (IS_TAURI && typeof tauriInvoke === "function" && typeof tauriListen === "function") {
+      _bridge = {
+        connect: (url) => tauriInvoke("ws_connect", { url }).then((r) => (typeof r === "string" ? { id: r } : r)),
+        send: (id, kind, data) => tauriInvoke("ws_send", { id, kind, data }),
+        close: (id) => tauriInvoke("ws_close", { id }),
+        // Tauri 将 emit 负载包在 { payload } 里
+        listen: (event, cb) => tauriListen(event, (e) => cb(e && e.payload)),
+      };
+    } else if (IS_CAP) {
+      const WsBridge = Capacitor.registerPlugin("WsBridge");
+      _bridge = {
+        connect: (url) => WsBridge.connect({ url }),
+        send: (id, kind, data) => WsBridge.send({ id, kind, data }),
+        close: (id) => WsBridge.close({ id }),
+        // Capacitor notifyListeners 直接把负载作为回调参数
+        listen: (event, cb) => WsBridge.addListener(event, (data) => cb(data)),
+      };
+    }
+    return _bridge;
+  }
+
+  window.addEventListener("message", async (ev) => {
+    const d = ev && ev.data;
+    if (!d || d.__xyzWs !== 1) return;
+    const source = ev.source;
+    // CJSafe: 同源/跨源子窗口都要能收到回执，统一用 '*'
+    const reply = (payload) => {
+      try { source.postMessage({ __xyzWs: 1, reqId: d.reqId, ...payload }, "*"); } catch (_) { /* 子窗口已销毁 */ }
+    };
+    const push = (payload) => {
+      try { source.postMessage({ __xyzWs: 1, ...payload }, "*"); } catch (_) { /* 同上 */ }
+    };
+
+    const bridge = getBridge();
+    if (!bridge) {
+      console.warn("[WsBridgeProxy] 当前环境既非 Tauri 也非 Capacitor，无可用 WS 桥接能力",
+        "| isTauri =", IS_TAURI, "| isCapacitor =", IS_CAP);
+      return reply({ ok: false, error: "主窗口无 WS 桥接能力" });
+    }
+
+    try {
+      if (d.op === "connect") {
+        const res = await bridge.connect(d.args && d.args.url);
+        const id = (res && res.id) ? res.id : res;
+        await bridge.listen("ws-state-" + id, (payload) => push({ conn: id, type: "state", payload }));
+        await bridge.listen("ws-msg-" + id, (payload) => push({ conn: id, type: "msg", payload }));
+        console.warn("[WsBridgeProxy] 已为子窗口建立桥接:", d.args && d.args.url, "->", id, IS_CAP ? "(Capacitor)" : "(Tauri)");
+        reply({ ok: true, result: id });
+      } else if (d.op === "send") {
+        await bridge.send(d.args && d.args.id, d.args && d.args.kind, d.args && d.args.data);
+        reply({ ok: true });
+      } else if (d.op === "close") {
+        await bridge.close(d.args && d.args.id);
+        reply({ ok: true });
+      } else {
+        reply({ ok: false, error: "未知操作: " + d.op });
+      }
+    } catch (e) {
+      console.warn("[WsBridgeProxy] 调用 WS 桥接失败:", String((e && e.message) || e), "| url =", d.args && d.args.url);
+      reply({ ok: false, error: String((e && e.message) || e) });
+    }
+  });
+})();
 
 // 挂载应用
 app.mount("#app");

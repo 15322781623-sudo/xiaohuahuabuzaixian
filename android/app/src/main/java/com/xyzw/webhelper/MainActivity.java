@@ -15,6 +15,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(YybServicePlugin.class);
         registerPlugin(ProxyTunnelPlugin.class);
         registerPlugin(DeviceIdPlugin.class);
+        registerPlugin(WsBridgePlugin.class);
 
         super.onCreate(savedInstanceState);
         

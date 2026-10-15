@@ -698,6 +698,65 @@ export default {
       }
     }
 
+    // ==================== 盐场 WebSocket 中继（网页版） ====================
+    // 浏览器连同源 wss://<origin>/ws-salt/<path>，由 Worker 建立到
+    // wss://xxz-xyzw-new.hortorgames.com/<path> 的真实连接，并重写 UA/Origin 为
+    // 微信小程序身份（与服务端「主要看 UA」校验一致），绕过浏览器禁改 UA/Origin 限制。
+    if (request.headers.get('Upgrade') === 'websocket' && url.pathname.startsWith('/ws-salt')) {
+      try {
+        const targetPath = url.pathname.replace('/ws-salt', '') || '/';
+        const targetUrl = 'wss://xxz-xyzw-new.hortorgames.com' + targetPath + url.search;
+        const [client, server] = Object.values(new WebSocketPair());
+        server.accept();
+        const upstream = new WebSocket(targetUrl, [], {
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36 MicroMessenger/7.0.20.1781(0x6700143B) NetType/WIFI MiniProgramEnv/Windows WindowsWechat/WMPF WindowsWechat(0x63090a13) UnifiedPCWindowsWechat(0xf2541937) XWEB/19823',
+            'Origin': 'https://servicewechat.com',
+          },
+        });
+        upstream.onopen = () => {};
+        upstream.onmessage = (e) => { try { server.send(e.data); } catch (_) {} };
+        upstream.onclose = () => { try { server.close(1000); } catch (_) {} };
+        upstream.onerror = () => { try { server.close(1000); } catch (_) {} };
+        server.onmessage = (e) => { try { upstream.send(e.data); } catch (_) {} };
+        server.onclose = () => { try { upstream.close(1000); } catch (_) {} };
+        return new Response(null, { status: 101, webSocket: client });
+      } catch (e) {
+        return new Response('WS relay error: ' + e.message, { status: 500, headers: corsHeaders });
+      }
+    }
+
+    // ==================== 盐场 WS 中继（网页版） ====================
+    // 浏览器直连 wss://xxz-xyzw-new.hortorgames.com 会被服务端因 UA 非微信拒绝
+    // （「客户端数据异常」）。网页版经本中继：浏览器连 wss://<origin>/ws-salt/<path>?<query>，
+    // 由 Worker 建立到 wss://xxz-xyzw-new.hortorgames.com/<path>?<query> 的真实连接，
+    // 并注入与 EXE（tauri.conf.json）完全一致的微信小程序 UA / Origin，
+    // 绕过浏览器禁改 UA 的限制。客户端改写见 src/utils/batch/tasksSaltField.js。
+    if (request.headers.get('Upgrade') === 'websocket' && url.pathname.startsWith('/ws-salt')) {
+      try {
+        const WECHAT_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36 MicroMessenger/7.0.20.1781(0x6700143B) NetType/WIFI MiniProgramEnv/Windows WindowsWechat/WMPF WindowsWechat(0x63090a13) UnifiedPCWindowsWechat(0xf2541937) XWEB/19823';
+        const targetPath = url.pathname.replace('/ws-salt', '') || '/';
+        const targetUrl = 'wss://xxz-xyzw-new.hortorgames.com' + targetPath + url.search;
+        const [client, server] = Object.values(new WebSocketPair());
+        server.accept();
+        const upstream = new WebSocket(targetUrl, [], {
+          headers: {
+            'User-Agent': WECHAT_UA,
+            'Origin': 'https://servicewechat.com',
+          },
+        });
+        upstream.onopen = () => {};
+        upstream.onmessage = (e) => { try { server.send(e.data); } catch (_) {} };
+        upstream.onclose = () => { try { server.close(1000); } catch (_) {} };
+        upstream.onerror = () => { try { server.close(1000); } catch (_) {} };
+        server.onmessage = (e) => { try { upstream.send(e.data); } catch (_) {} };
+        server.onclose = () => { try { upstream.close(1000); } catch (_) {} };
+        return new Response(null, { status: 101, webSocket: client });
+      } catch (e) {
+        return new Response('WS relay error: ' + e.message, { status: 500, headers: corsHeaders });
+      }
+    }
+
     // ==================== 云端配置同步接口 ====================
     const cloudResp = await handleCloudApi(request, env, url, corsHeaders);
     if (cloudResp) return cloudResp;

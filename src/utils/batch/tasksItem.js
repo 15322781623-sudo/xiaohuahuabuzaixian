@@ -1667,7 +1667,7 @@ export function createTasksItem(deps) {
         let remainingTickets = sweepTicketCount;
 
         while (remainingTickets > 0 && !shouldStop.value) {
-          const sweepCnt = Math.min(remainingTickets, 20);
+          const sweepCnt = Math.min(remainingTickets, 99);
 
           try {
             const res = await tokenStore.sendMessageWithPromise(

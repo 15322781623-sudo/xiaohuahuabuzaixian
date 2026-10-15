@@ -7176,6 +7176,25 @@
               </n-button>
             </div>
             <div class="push-toolbar-right">
+              <div class="push-col-control">
+                <span class="push-col-label">每行</span>
+                <n-input-number
+                  v-model:value="pushCardColumns"
+                  :min="1"
+                  :max="6"
+                  :step="1"
+                  size="small"
+                  style="width: 80px"
+                  :disabled="pushAutoColumns"
+                />
+                <n-checkbox
+                  :checked="pushAutoColumns"
+                  size="small"
+                  @update:checked="(c) => (pushAutoColumns = c)"
+                >
+                  <span class="push-col-label">自动</span>
+                </n-checkbox>
+              </div>
               <n-button size="small" type="success" @click="pushStartAll" :disabled="!pushCards.length" class="push-action-btn">
                 全部开始
               </n-button>
@@ -7275,7 +7294,7 @@
         </div>
 
         <!-- 战斗卡片区域 - 两列网格 -->
-        <div v-if="pushCards.length" class="push-cards-grid">
+        <div v-if="pushCards.length" class="push-cards-grid" :style="{ gridTemplateColumns: pushCardGridCols }">
           <div v-for="card in pushCards" :key="card.id" class="push-card" :class="{ 'push-card--running': card.running }">
             <!-- 紧凑头部：左信息组 + 右操作组，超宽时仅名称省略，不再溢出串位 -->
             <div class="push-card-head">
@@ -7302,11 +7321,12 @@
             </div>
                         <!-- 进度条+倒计时（仅运行时显示） -->
             <div class="push-card-progress" v-if="card.running && card.totalTime > 0">
+              <span class="push-card-stage" v-if="card.level" :title="'关卡 ' + card.level + (card.bossNm ? ' · ' + card.bossNm : '')">关{{ card.level }}<template v-if="card.bossNm">·{{ card.bossNm }}</template></span>
               <n-progress
                 type="line"
                 :percentage="Math.round((1 - card.countdown / card.totalTime) * 100)"
                 :show-indicator="false"
-                :height="6"
+                :height="4"
                 :color="card.countdown < 10 ? '#f0a020' : '#2080f0'"
                 rail-color="#eef1f5"
               />
@@ -21515,6 +21535,42 @@ const _startPushCheck = () => {
 };
 _startPushCheck();
 
+// ===== 推图卡片网格每行数量（手动 / 自动）=====
+const _PUSH_GRID_KEY = 'push-card-grid-setting';
+const _loadPushGrid = () => {
+  try {
+    const raw = JSON.parse(localStorage.getItem(_PUSH_GRID_KEY) || '{}');
+    return { auto: raw.auto !== false, cols: Math.max(1, Math.min(6, Number(raw.cols) || 2)) };
+  } catch {
+    return { auto: true, cols: 2 };
+  }
+};
+const _pgInit = _loadPushGrid();
+const pushAutoColumns = ref(_pgInit.auto);
+const pushCardColumns = ref(_pgInit.cols);
+const _savePushGrid = () => {
+  localStorage.setItem(_PUSH_GRID_KEY, JSON.stringify({ auto: pushAutoColumns.value, cols: pushCardColumns.value }));
+};
+watch([pushAutoColumns, pushCardColumns], _savePushGrid);
+
+// 小屏判断：自动模式下切换卡片最小宽度（与 .push-cards-grid 移动端断点一致）
+const pushIsMobile = ref(typeof window !== 'undefined' && window.innerWidth <= 640);
+if (typeof window !== 'undefined') {
+  window.addEventListener('resize', () => {
+    pushIsMobile.value = window.innerWidth <= 640;
+  });
+}
+
+// 计算推图卡片网格的列数样式
+const pushCardGridCols = computed(() => {
+  if (pushAutoColumns.value) {
+    const minW = pushIsMobile.value ? 170 : 220;
+    return `repeat(auto-fill, minmax(${minW}px, 1fr))`;
+  }
+  const n = Math.max(1, Math.min(6, Number(pushCardColumns.value) || 2));
+  return `repeat(${n}, minmax(0, 1fr))`;
+});
+
 // 全部开始（错开启动避免限流：根据账号数量动态调整间隔）
 const pushStartAll = async () => {
   // 从卡片列表中获取账号（而不是选择器）
@@ -26961,6 +27017,19 @@ html[data-theme="dark"] .st-section-toggle {
   gap: 8px;
   flex-shrink: 0;
 }
+.push-col-control {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  padding-right: 4px;
+  border-right: 1px solid #e8eaed;
+}
+.push-col-label {
+  font-size: 12px;
+  color: #666;
+  white-space: nowrap;
+}
 /* 全部开始/全部停止按钮等宽 */
 .push-action-btn {
   flex: 1 1 auto;
@@ -27396,20 +27465,32 @@ html[data-theme="dark"] .st-section-toggle {
 .push-card-progress {
   display: flex;
   align-items: center;
-  gap: 6px;
-  margin-top: 4px;
+  gap: 4px;
+  margin-top: 2px;
 }
 .push-card-progress .n-progress {
   flex: 1;
 }
+.push-card-stage {
+  font-size: 9.5px;
+  color: #666;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 90px;
+  line-height: 12px;
+}
 .push-card-timer {
-  font-size: 10.5px;
+  font-size: 9.5px;
   color: #2080f0;
   font-weight: 600;
   font-family: 'Courier New', monospace;
   white-space: nowrap;
   flex-shrink: 0;
-  min-width: 78px;
+  min-width: 70px;
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
@@ -27441,9 +27522,10 @@ html[data-theme="dark"] .st-section-toggle {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 80px;
+  max-width: 100px;
   flex-shrink: 1;
-  min-width: 0;
+  /* 保底宽度：右侧（在线时长/停止按钮）过宽时标题不再被压缩到 0 而消失 */
+  min-width: 64px;
 }
 .push-card-level {
   font-size: 10.5px;

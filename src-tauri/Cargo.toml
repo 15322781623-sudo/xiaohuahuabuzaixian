@@ -26,7 +26,10 @@ tauri-plugin-log = "2"
 tauri-plugin-http = "2"
 # WebSocket 桥接（脚本网络权限）：由 Rust 侧建立真实 wss 连接，绕过页面 CSP
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "net", "time", "io-util"] }
-tokio-tungstenite = "0.24"
+# 必须启用 TLS 后端，否则 wss:// 握手报 "TLS support not compiled in"。
+# 选用纯 Rust 的 rustls + webpki-roots，免系统 OpenSSL 依赖，便于打包分发。
+tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
+http = "1"
 futures-util = "0.3"
 url = "2"
 serde_json = "1"

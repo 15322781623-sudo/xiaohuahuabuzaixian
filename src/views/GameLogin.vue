@@ -94,6 +94,8 @@
           </template>
         </div>
 
+        <!-- 中部功能区（滚动限高，把空间留给账号列表） -->
+        <div class="panel-middle">
         <!-- 游戏增强 -->
         <div class="script-section">
           <div class="script-header" @click="enhanceCollapsed = !enhanceCollapsed" style="cursor:pointer;">
@@ -254,6 +256,7 @@
               <span class="log-time">{{ log.time }}</span>{{ log.message }}
             </div>
           </div>
+        </div>
         </div>
 
         <!-- 账号列表 -->
@@ -497,6 +500,8 @@
           <span style="font-weight: 600; font-size: 15px;">添加游戏Token</span>
           <n-radio-group size="small" v-model:value="addTokenImportMethod">
             <n-radio-button value="wxQrcode">微信扫码</n-radio-button>
+            <n-radio-button value="yyb">应用宝</n-radio-button>
+            <n-radio-button value="phone">手机号码</n-radio-button>
             <n-radio-button value="bin">BIN多角色</n-radio-button>
             <n-radio-button value="singlebin">BIN单角色</n-radio-button>
             <n-radio-button value="manual">手动输入</n-radio-button>
@@ -516,6 +521,16 @@
       />
       <WxQrcodeForm
         v-if="addTokenImportMethod === 'wxQrcode'"
+        @cancel="showAddTokenModal = false"
+        @ok="showAddTokenModal = false"
+      />
+      <YybQrcodeForm
+        v-if="addTokenImportMethod === 'yyb'"
+        @cancel="showAddTokenModal = false"
+        @ok="showAddTokenModal = false"
+      />
+      <PhoneTokenForm
+        v-if="addTokenImportMethod === 'phone'"
         @cancel="showAddTokenModal = false"
         @ok="showAddTokenModal = false"
       />
@@ -546,6 +561,8 @@ import UrlTokenForm from '@/views/TokenImport/url.vue';
 import BinTokenForm from '@/views/TokenImport/bin.vue';
 import SingleBinTokenForm from '@/views/TokenImport/singlebin.vue';
 import WxQrcodeForm from '@/views/TokenImport/wxqrcode.vue';
+import PhoneTokenForm from '@/views/TokenImport/phone.vue';
+import YybQrcodeForm from '@/views/TokenImport/yybqrcode.vue';
 import { pickAsarFile, restoreAsarFile, requestStoredAsarFile, clearAsarHandle, parseAsarIndex, putCachedEntry, getCachedEntryStats, clearCachedEntries } from '@/utils/localResManager';
 import { ENHANCE_KEY, ENHANCE_CODES_KEY, SCRIPTS_KEY, ENHANCEMENTS, ENHANCE_CODE, DEFAULT_ENABLED, PANEL_ENHANCER_FILE, PANEL_ENHANCER_DEPS, LOCAL_RES_FILE, LOCAL_RES_CONFIG_KEY, loadScriptFile, buildAndCacheEnhanceCodes, migrateEnhancementConfig } from '@/utils/gameEnhanceConfig';
 import { getKV, setKV } from '@/utils/tokenDb';
@@ -2581,6 +2598,18 @@ onBeforeUnmount(() => {
   margin-left: auto;
 }
 
+/* 中部功能区：整体滚动 + 限高，保证下方账号列表始终有充足空间 */
+.panel-middle {
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: 52%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.panel-middle::-webkit-scrollbar { width: 5px; }
+.panel-middle::-webkit-scrollbar-thumb { background: #d5dae5; border-radius: 3px; }
+.panel-middle::-webkit-scrollbar-thumb:hover { background: #b9c0d0; }
+
 /* 日志 */
 .log-area {
   margin: 0;
@@ -2591,10 +2620,11 @@ onBeforeUnmount(() => {
 }
 .log-header {
   display: flex; justify-content: space-between; align-items: center;
-  padding: 5px 12px; background: #fafafa; border-bottom: 1px solid #eee;
+  padding: 5px 12px; background: #fafbfc; border-bottom: 1px solid #eee;
   font-size: 11px; font-weight: 500;
+  user-select: none;
 }
-.log-list { max-height: 90px; overflow-y: auto; padding: 2px 0; }
+.log-list { max-height: 66px; overflow-y: auto; padding: 2px 0; }
 .log-item { padding: 2px 12px; font-size: 11px; line-height: 1.7; color: #555; }
 .log-time { color: #aaa; margin-right: 4px; font-family: monospace; }
 .log-success { color: #34c759; }
@@ -2608,7 +2638,7 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  min-height: 0;
+  min-height: 220px;
   border-top: 1px solid #e8ecf0;
 }
 .token-section-header {
@@ -2616,6 +2646,7 @@ onBeforeUnmount(() => {
   padding: 8px 12px 6px;
   flex-shrink: 0;
   background: #fff;
+  user-select: none;
 }
 .token-section-body {
   flex: 1;
@@ -2725,21 +2756,21 @@ onBeforeUnmount(() => {
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
   min-height: 0;
-  padding: 6px 8px;
+  padding: 5px 8px 10px;
 }
 .token-item {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 7px 10px;
+  padding: 4px 10px;
   border: 1px solid #e8ecf0;
   border-radius: 8px;
   background: #fff;
   transition: all 0.15s;
   flex-shrink: 0;
-  min-height: 40px;
+  min-height: 32px;
 }
 .token-item:hover {
   border-color: #c5cce0;
@@ -2757,7 +2788,7 @@ onBeforeUnmount(() => {
 .token-item:active .drag-handle { cursor: grabbing; }
 .token-name {
   font-size: 12px; font-weight: 500; color: #333;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 120px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 170px;
 }
 .token-meta { display: flex; gap: 6px; font-size: 10px; align-items: center; flex-shrink: 0; }
 .token-server { color: #999; background: #f0f1f5; padding: 1px 6px; border-radius: 4px; font-weight: 500; }
@@ -2976,6 +3007,13 @@ onBeforeUnmount(() => {
     padding: 0 6px;
     min-width: 32px;
   }
+  /* 移动端：中部功能区限高收窄，账号列表保持可用 */
+  .panel-middle {
+    max-height: 42%;
+  }
+  .token-section {
+    min-height: 150px;
+  }
   /* 移动端分组工具栏优化 */
   .group-toolbar {
     padding: 6px 8px;
@@ -3190,9 +3228,12 @@ onBeforeUnmount(() => {
   align-items: center;
   padding: 6px 12px;
   background: #fff;
+  user-select: none;
+  transition: background 0.15s;
 }
+.script-header:hover { background: #fafbfc; }
 .script-list {
-  max-height: 150px;
+  max-height: 132px;
   overflow-y: auto;
 }
 .script-item {
@@ -3223,7 +3264,7 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
 }
 .enhance-scroll {
-  max-height: 320px;
+  max-height: 260px;
   overflow-y: auto;
   padding: 2px 0;
 }

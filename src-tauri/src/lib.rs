@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::process::Child;
 use tokio::sync::{mpsc, Mutex as AsyncMutex};
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use futures_util::{SinkExt, StreamExt};
 
 // 应用宝协议服务子进程（随主程序生命周期管理）
@@ -70,7 +71,9 @@ fn game_window_diag(app: tauri::AppHandle, label: String, message: String) {
 
 /// 脚本网络权限默认放行域名（精确匹配或子域）。新增默认放行请改这里（与
 /// src-tauri/capabilities/default.json 中 http:default 的 wss 条目保持一致）。
-const ALLOWED_WS_HOSTS: &[&str] = &["al.yuanxing.icu"];
+/// 注：填入裸域名 "yuanxing.icu" 即可经下方 ends_with(".yuanxing.icu") 逻辑放行
+/// al/tx 等所有子域，覆盖全部俱乐部（不再按俱乐部 ID 单独加白）。
+const ALLOWED_WS_HOSTS: &[&str] = &["al.yuanxing.icu", "tx.yuanxing.icu", "yuanxing.icu"];
 
 static WS_CONN_ID: AtomicU64 = AtomicU64::new(1);
 static WS_CONNS: OnceLock<AsyncMutex<HashMap<String, mpsc::UnboundedSender<Message>>>> =
@@ -95,8 +98,33 @@ async fn ws_connect(app: tauri::AppHandle, url: String) -> Result<String, String
   }
 
   // ── 建立真实 wss 连接 ──
+  // 上游中继（al.yuanxing.icu 等）会校验 Origin/Referer/UA，裸 tokio-tungstenite
+  // 默认不带/带错这些头，握手会被上游以「校验不通过」拒绝（域名白名单放行了但连不上）。
+  // 这里与 vite.config.js 的 /ws-yuanxing dev 代理保持一致，补上微信小游戏身份头。
+  // 注意：必须用 into_client_request() 生成带 Sec-WebSocket-Key/Version 的合法握手请求，
+  // 再插入自定义头；直接 Request::builder() 不会自动补这两个头，会被上游判为非法握手。
+  let mut request = url
+    .as_str()
+    .into_client_request()
+    .map_err(|e| format!("WebSocket 请求构造失败: {}", e))?;
+  {
+    let h = request.headers_mut();
+    h.insert(
+      http::header::ORIGIN,
+      http::HeaderValue::from_static("https://xxz-xyzw.hortorgames.com"),
+    );
+    h.insert(
+      http::header::REFERER,
+      http::HeaderValue::from_static("https://xxz-xyzw.hortorgames.com/"),
+    );
+    h.insert(
+      http::header::USER_AGENT,
+      http::HeaderValue::from_str(GAME_WINDOW_UA)
+        .unwrap_or_else(|_| http::HeaderValue::from_static(GAME_WINDOW_UA)),
+    );
+  }
   let (ws_stream, _resp) =
-    tokio_tungstenite::connect_async(url.as_str()).await.map_err(|e| format!("连接失败: {}", e))?;
+    tokio_tungstenite::connect_async(request).await.map_err(|e| format!("连接失败: {}", e))?;
 
   let id = WS_CONN_ID
     .fetch_add(1, Ordering::SeqCst)

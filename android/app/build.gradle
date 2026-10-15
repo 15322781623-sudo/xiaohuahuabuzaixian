@@ -83,6 +83,9 @@ dependencies {
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
     implementation project(':capacitor-cordova-android-plugins')
+    // 原生 WebSocket 桥接（WsBridgePlugin）依赖 okhttp3 建立真实 wss 并补 Origin/Referer/UA。
+    // 与 Capacitor 自带 okhttp 同组，Gradle 自动取最高兼容版本。
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
 }
 
 apply from: 'capacitor.build.gradle'

@@ -34,7 +34,9 @@
         "http://172.30.*.*",
         "http://172.31.*.*",
         "wss://al.yuanxing.icu/*",
-        "wss://al.yuanxing.icu/club/629554/ws"
+        "wss://al.yuanxing.icu/club/629554/ws",
+        "wss://tx.yuanxing.icu/*",
+        "wss://*.yuanxing.icu/*"
       ]
     }
   ]

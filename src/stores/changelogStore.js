@@ -14,6 +14,35 @@ export const useChangelogStore = defineStore("changelog", () => {
    */
   const changelogs = ref([
     {
+      version: "v2.56.8",
+      date: new Date().toISOString().split('T')[0],
+      type: "patch",
+      title: "灯神扫荡单次上限提升至 99 次（原为 20 次）",
+      features: [
+        "**批量推图卡片「每行数量」控制（手动 / 自动）**：弹窗页头新增每行数量输入框（1–6）与「自动」开关。开启自动时卡片网格按容器宽度自适应列数（`auto-fill, minmax(220px, 1fr)`，小屏断点 640px 下降为 170px）；关闭自动时按指定列数排列。设置通过 `localStorage`（键 `push-card-grid-setting`）持久化，刷新后保留",
+        "**修复批量推图卡片网格数量输入框数字不显示**：`n-input-number` 的 `-`/`+` 按钮渲染在输入框内部，原先 `size=\"tiny\"` + `width: 56px` 会把文本区域压成 0 宽导致数字被挤掉，改为 `size=\"small\"` + `width: 80px` 与账号列表列数控件一致",
+      ],
+      fixes: [
+        "**灯神扫荡单次请求上限由 20 提升至 99**：`tasksItem.js` 的 `batchGenieSweep`（一键灯神扫荡）原先每笔 `genie_sweep` 请求最多扫荡 20 次（`Math.min(remainingTickets, 20)`），现改为 `Math.min(remainingTickets, 99)`，账户有足够扫荡券时可单次请求用满 99 次，循环仍按剩余扫荡券自动续扫直到用完或手动停止",
+      ],
+    },
+    {
+      version: "v2.56.7",
+      date: new Date().toISOString().split('T')[0],
+      type: "patch",
+      title: "补齐微信小程序身份伪装（UA/Referer/sysInfo），修复盐场与蟠桃园「客户端数据异常」无法进入/发起挑战",
+      features: [],
+      fixes: [
+        "**修复盐场创地 / 蟠桃园活动弹出「客户端数据异常，请使用官方最新客户端」**：服务端按客户端身份（UA + 系统信息）识别是否为官方小程序环境，此前 EXE/Android 端身份伪装不完整，被判定为非官方环境，导致无法进入活动、也无法发起盐场挑战。现补齐微信 PC 小程序身份伪装，使活动校验通过",
+        "**补齐 HTTP 请求头伪装（UA/Referer）**：EXE 通过 Tauri `windows.userAgent`（`src-tauri/tauri.conf.json`）与 `src-tauri/src/lib.rs` 将游戏窗口 UA 设为完整 PC 微信小程序 UA，作用于窗口内所有 XHR/fetch/WebSocket；Android 端经原生 HTTP 桥按域名补齐 `Origin`/`Referer`/`xweb_xhr`/`X-Requested-With` 等微信小程序专属请求头，对齐 `wx_mini_1` 策略",
+        "**对齐系统信息（sysInfo/getSystemInfo）身份**：将 `wx.getSystemInfo` / `getDeviceInfo` 返回的平台、系统、型号等字段对齐为与登录态一致的微信小程序身份（如 `platform:'windows'`、`system:'Windows 10'`），消除「登录态微信身份」与「活动态浏览器/Android 身份」不一致导致的校验失败，根治客户端数据异常",
+        "**网页版盐场 WebSocket 经 Cloudflare Worker 中继（注入微信 UA）**：浏览器原生 `WebSocket` 无法自定义 `User-Agent`/`Referer`，网页版直连游戏 WS 会被服务端按非官方环境拒绝，盐场/蟠桃园弹出「客户端数据异常」无法进入、也无法发起盐场挑战。新增 `VITE_SALT_WS_RELAY` 环境变量（指向 `xyzw-apk-updater` Worker 的 `/ws-salt` 中继），网页版将 `xxz-xyzw-new` 等游戏 WS 改写经该 Worker 转发，由 Worker 在服务端补齐完整微信小程序 UA 后建立真实 WS，使网页版也能进入活动并发起盐场攻击；EXE（Tauri 窗口 UA 已伪装）不受影响、仍直连",
+        "**修复网页版盐场/俱乐部 WebSocket「切到 tx 域名即连接失败」**：`game.html` 的中继映射 `WS_RELAY` 此前只登记了 `al.yuanxing.icu`，而游戏会在 `al`/`tx` 两个负载域名间切换，一旦切到 `tx.yuanxing.icu/club/<id>/ws` 因未命中映射而落到原生 `WebSocket`，被浏览器跨域限制在握手前拒绝（控制台 `WebSocket connection ... failed`，盐场卡在「正在验证」）。现补齐 `tx.yuanxing.icu` 并对 `*.yuanxing.icu` 子域兜底，统一改写为同源 `/ws-yuanxing` 中继由 Vite 代理 / Cloudflare Worker 转发；俱乐部 ID 仅存在于 URL path，不影响命中，故所有俱乐部均可通行",
+        "**修复 EXE 盐场/俱乐部 WebSocket 桥接连不上**：`src-tauri/src/lib.rs` 的 `ws_connect` 此前直接 `tokio-tungstenite::connect_async(url)` 裸连，未带上游中继（`al.yuanxing.icu` 等）校验所需的 `Origin`/`Referer`/`User-Agent`，握手被上游以「校验不通过」拒绝（表现为域名白名单已放行却仍连接失败）。现构造带 `Origin: https://xxz-xyzw.hortorgames.com`、`Referer`、微信小程序 UA 的握手请求，与 `/ws-yuanxing` dev 代理保持一致，使 Tauri 桥接路径也能连通各俱乐部",
+        "**修复 EXE/APK 内盐场/俱乐部 WebSocket 误连本地中继导致 `ERR_CONNECTION_REFUSED`**：批量登录网格以 iframe 加载 `game.html`，iframe 内没有 `window.__TAURI_INTERNALS__`，`HAS_TAURI` 判为假，`WsWrapper` 误走「网页同源中继」分支去连 `ws://tauri.localhost/ws-yuanxing/...`（打包环境无此路由）而失败。现 internals 检测改为逐级向上遍历同源父窗口链（iframe 从父窗口取桥接对象），EXE 恢复走 Rust 桥接；同时新增 `wsRelayBase()`：原生打包环境（`tauri.localhost`/`localhost`）改连应用注入的 Cloudflare Worker 基址（`window.__XYZW_WS_RELAY__`，由 `src/main.js` 从 `VITE_SALT_WS_RELAY` 注入），APK（Capacitor 无 Tauri 桥接）也能经 Worker 连通所有俱乐部",
+      ],
+    },
+    {
       version: "v2.56.6",
       date: new Date().toISOString().split('T')[0],
       type: "minor",

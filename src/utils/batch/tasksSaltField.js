@@ -122,9 +122,31 @@ class SaltFieldWSClient {
 
   async init() {
     return new Promise((resolve, reject) => {
-      const url = `wss://xxz-xyzw-new.hortorgames.com/agent`
+      let url = `wss://xxz-xyzw-new.hortorgames.com/agent`
         + `?p=${encodeURIComponent(this.token)}`
         + `&e=x&sid2=${this.sid}&lang=chinese&sid2=${this.sid}`;
+
+      // ★ 网页版盐场 WS 经 Cloudflare Worker 中继（注入微信 UA），绕过浏览器禁改 UA
+      //   导致的「客户端数据异常」。EXE（Tauri）由 tauri.conf.json 强制微信 UA，保持直连即可。
+      //   通过 Vite 环境变量 VITE_SALT_WS_RELAY 配置 Worker 的 wss 基地址，例如：
+      //     wss://xyzw-apk-updater.<subdomain>.workers.dev
+      //   未配置（或 EXE 环境）则保持直连。
+      const SALT_WS_RELAY = (import.meta && import.meta.env && import.meta.env.VITE_SALT_WS_RELAY) || '';
+      // 原生打包环境（EXE=Tauri / APK=Capacitor）的 WebView 已强制微信小程序 UA，
+      // 直连即可通过服务端身份校验，无需再经 Cloudflare Worker 中继（*.workers.dev
+      // 在国内网络常被阻断，实测 12s 超时不可达）。仅网页版（非原生）才走 Worker 注入 UA。
+      const isNativeApp = !!(
+        typeof window !== 'undefined' &&
+        (window.__TAURI_INTERNALS__ || window.__TAURI__ ||
+          (window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform()))
+      );
+      if (SALT_WS_RELAY && !isNativeApp) {
+        const relayBase = SALT_WS_RELAY.replace(/^https:/, 'wss:').replace(/\/$/, '');
+        url = url.replace('wss://xxz-xyzw-new.hortorgames.com', relayBase + '/ws-salt');
+        console.log('[盐场] 经 Worker 中继连接:', url.split('?')[0]);
+      } else if (SALT_WS_RELAY && isNativeApp) {
+        console.log('[盐场] 原生直连（跳过 Worker 中继，WebView 已强制微信 UA）:', url.split('?')[0]);
+      }
 
       // ✅ 重连时先剥掉旧 socket 的事件与句柄，避免旧 onclose 在重连成功后
       //   又把 connected 翻回 false（导致下一轮循环误判断线反复重连）
@@ -141,6 +163,7 @@ class SaltFieldWSClient {
       this.connected = false;
       this.seq = 0;
       this.ack = 0;
+      console.log('[盐场] 最终 WS 地址:', url.split('?')[0], '| UA 由 WebView 全局设置透传');
       this.socket = new WebSocket(url);
       // ★ 关键：必须按 ArrayBuffer 接收二进制消息，否则默认 binaryType='blob'
       //   服务器回包会变成 Blob，导致解析不到 packet（Cannot read '_raw'）
@@ -158,7 +181,7 @@ class SaltFieldWSClient {
       };
 
       this.socket.onerror = (err) => {
-        console.error('[SaltField] 连接错误:', err);
+        console.error('[SaltField] 连接错误:', err, '| url=', url.split('?')[0], 'readyState=', this.socket && this.socket.readyState);
         if (!connected) reject(new Error('盐场 WS 连接失败'));
         if (this.onError) this.onError(err);
       };
