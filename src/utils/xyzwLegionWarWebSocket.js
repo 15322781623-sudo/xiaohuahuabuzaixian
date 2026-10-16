@@ -141,7 +141,22 @@ export class XyzwLegionWarWebSocketClient {
   init() {
     wsLogger.info(`连接: ${this.url.split("?")[0]}`);
 
-    this.socket = new WebSocket(this.url);
+    // 网页版(非 Tauri)：盐场 WS 域名经同源 /ws-salt 中继，由 Worker/Vite 重写微信 UA/Origin；
+    // EXE(Tauri) WebView 已强制 UA，仍直连真实域名。
+    const _saltHost = "xxz-xyzw-new.hortorgames.com";
+    let _wsUrl = this.url;
+    try {
+      const _u = new URL(this.url);
+      const _hasTauri = !!(
+        window.__TAURI_INTERNALS__ &&
+        typeof window.__TAURI_INTERNALS__.invoke === "function"
+      );
+      if (_u.host === _saltHost && !_hasTauri) {
+        _wsUrl = location.origin + "/ws-salt" + _u.pathname + _u.search;
+        wsLogger.info(`网页版: 盐场 WS 改写经 /ws-salt 中继 -> ${_wsUrl.split("?")[0]}`);
+      }
+    } catch (_) {}
+    this.socket = new WebSocket(_wsUrl);
 
     this.socket.onopen = () => {
       wsLogger.info("连接成功");

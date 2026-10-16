@@ -48,8 +48,8 @@ export const DEFAULT_CAMP_CHALLENGE_SETTINGS = {
   targetFilter: "none", // none无限制 | commanderGeneral仅统帅骁将 | hardHell仅困难炼狱 | both两者
   excludeLineups: [], // 排除阵容（LINEUP_RULES 的 name）
   cowardEnabled: true, // 畏首畏尾总开关：关闭后不因对手过强而退缩
-  powerRatio: 1.0, // 对手战力是自己 N 倍时退缩（0.8~5.0）
-  quenchRatio: 1.0, // 对手总红淬炼是自己 N 倍时退缩（0.8~5.0）
+  powerRatio: 1.0, // 对手战力是自己 N 倍时退缩（0.8~2.0）
+  quenchRatio: 1.0, // 对手总红淬炼是自己 N 倍时退缩（0.8~2.0）
   formation: "peach", // peach盐场蟠桃预设（账号"盐场蟠桃"配置的预设槽，0=跟随当前不切换）| arena竞技场阵容 | current不切换
   behavior: "airdrop", // airdrop真人无把握时收手、收尾空投补足 | pause收手且不空投 | useAll次数全部用于真人（收尾同样空投补足）
   maxConsecutiveFail: 2, // 同一对手连续失败上限 1~10（默认2：失败2次就换打其他成员）

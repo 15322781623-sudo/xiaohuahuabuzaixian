@@ -333,6 +333,21 @@ export default defineConfig(async () => {
             Referer: "https://xxz-xyzw.hortorgames.com/",
           },
         },
+        // 盐场 WebSocket 中继（网页版）：同源 wss 转发到 xxz-xyzw-new.hortorgames.com/agent，
+        // 重写微信小程序 UA/Origin，使网页版通过服务端「客户端数据异常」身份校验。
+        "/ws-salt": {
+          target: "wss://xxz-xyzw-new.hortorgames.com",
+          changeOrigin: true,
+          ws: true,
+          secure: true,
+          rewrite: (path) => path.replace(/^\/ws-salt/, ""),
+          headers: {
+            "User-Agent":
+              "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36 MicroMessenger/7.0.20.1781(0x6700143B) NetType/WIFI MiniProgramEnv/Windows WindowsWechat/WMPF WindowsWechat(0x63090a13) UnifiedPCWindowsWechat(0xf2541937) XWEB/19823",
+            Origin: "https://servicewechat.com",
+            Referer: "https://servicewechat.com/",
+          },
+        },
       },
     },
     css: {
