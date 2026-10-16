@@ -1,11 +1,11 @@
-﻿use tauri::{Emitter, Manager, WebviewWindowBuilder};
+use tauri::{Emitter, Manager, WebviewWindowBuilder};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::collections::HashMap;
 use std::process::Child;
 use tokio::sync::{mpsc, Mutex as AsyncMutex};
 use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use http::Request;
 use futures_util::{SinkExt, StreamExt};
 
 // 应用宝协议服务子进程（随主程序生命周期管理）

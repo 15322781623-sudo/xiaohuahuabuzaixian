@@ -4,6 +4,20 @@
  */
 
 import { getModuleDelayCompat, awaitBatchInterval } from "@/utils/batch/delayManager";
+import { buildTowerActIdCandidates, saveTodayCachedActId, readTodayCachedActId, resolveTowerActId } from "@/utils/skinChallengeActId";
+
+/**
+ * 周年庆换皮活动可勾选子项（对应 anniversaryActivity 的 selectedItems）
+ * 手动执行弹窗与定时任务配置卡片均以此为勾选项来源；
+ * ⚠️ 数组顺序 = 实际执行顺序：换皮闯关 → 免费礼包/累计奖励 → 生日祝福 → 换皮寻宝
+ *   （换皮寻宝按背包「乐普」数量循环发射，放在生日祝福之后执行）
+ */
+export const ANNIVERSARY_ACTIVITY_ITEMS = [
+  { key: "skinChallenge", label: "换皮闯关" },
+  { key: "gifts", label: "免费礼包/累计奖励" },
+  { key: "celebrate", label: "生日祝福" },
+  { key: "skinTreasure", label: "换皮寻宝" },
+];
 
 /**
  * 创建爬塔类任务执行器
@@ -1467,6 +1481,9 @@ export function createTasksTower(deps) {
   // 寻宝活动ID = 闯关actId + 1（即 maxKey - 1）
   const NEW_SERVER_TOWERS_ACT_ID = 2603131;
 
+  // 寻宝消耗道具：乐普（背包 role.items[40009].quantity，数量决定寻宝发射次数）
+  const TREASURE_ITEM_ID = 40009;
+
   /**
   * 换皮闯关（分批并发执行）
   * @param {Object} [options] - 可选 { fixedActId: 兜底活动ID, newServer: 新区模式(从 commonActivityInfo 最高 key 推导 actId，跳过日期校验), label: 日志名称 }
@@ -1514,9 +1531,12 @@ export function createTasksTower(deps) {
 
         await ensureConnection(tokenId);
 
+        // ✅ 保留本次 activity_get 结果，供候选 actId 探测使用（服务端活动 ID 编排变化时兜底）
+        let activityRes = null;
+
         // 先获取活动信息：普通模式从 actEGameInfo.actId 推导换皮闯关 actId；新区模式从 commonActivityInfo 最高 key 推导（maxKey - 2）
         if (!actId) try {
-          const activityRes = await callWithRetry(tokenId, "activity_get", {}, { retries: 1 });
+          activityRes = await callWithRetry(tokenId, "activity_get", {}, { retries: 1 });
 
           if (newServer) {
             // ✅ 新区模式：排除普通闯关礼包 key（actEGameInfo.actId + 1）后，commonActivityInfo 最高 key 即新区免费礼包 key（尾号3），闯关 actId = maxKey - 2
@@ -1574,7 +1594,7 @@ export function createTasksTower(deps) {
                 const hoursAgo = Math.round((Date.now() - cache.timestamp) / 3600000);
                 addLog({
                   time: new Date().toLocaleTimeString(),
-                  message: `${token.name} 活动检测返回空，使用 ${hoursAgo}小时前的缓存 actId=${cache.actId} 推演活动已开启`,
+                  message: `${token.name} 活动检测返回空，回退 ${hoursAgo}小时前的缓存推演活动已开启（缓存 actEGameInfo.actId=${cache.actId} → 换皮闯关 actId=${actId}）`,
                   type: "warning",
                 });
               }
@@ -1600,7 +1620,7 @@ export function createTasksTower(deps) {
               const hoursAgo = Math.round((Date.now() - cache.timestamp) / 3600000);
               addLog({
                 time: new Date().toLocaleTimeString(),
-                message: `${token.name} activity_get 失败，使用 ${hoursAgo}小时前的缓存 actId=${cache.actId} 推演活动已开启`,
+                message: `${token.name} activity_get 失败，回退 ${hoursAgo}小时前的缓存推演活动已开启（缓存 actEGameInfo.actId=${cache.actId} → 换皮闯关 actId=${actId}）`,
                 type: "warning",
               });
             }
@@ -1615,29 +1635,66 @@ export function createTasksTower(deps) {
         }
 
         // 获取换皮闯关信息（传入 actId，towers_getinfo 实测抓数据动态赋值；7900021/7900022 判定未开启）
+        // ✅ 候选 actId 探测：服务端活动 ID = yymmdd*10 + 当天创建序号（抓包实测 2026-10-16：免费礼包
+        //    2610161/2610165/2610166/2610167/26101610/26101611，换皮闯关 2610163），且 activity_get 不一定
+        //    下发 actEGameInfo，因此固定偏移（actEGameInfo.actId-1 / maxKey-2）会失配，表现为
+        //    「活动明明已开启却取不到活动ID」。候选生成见 @/utils/skinChallengeActId，
+        //    逐个用只读的 towers_getinfo 验证，命中即用；主推导结果排第一，正常情况仍然只发一次请求。
+        const buildActIdCandidates = () => buildTowerActIdCandidates({
+          activityRes,
+          primaryActId: actId ? Number(actId) : null,
+          maxCandidates: 12,
+        });
+
         let res;
         let activityNotOpenFlag = false;
-        if (actId) {
-          try {
-            res = await callWithRetry(tokenId, "towers_getinfo", { actId: Number(actId) });
-            addLog({
-              time: new Date().toLocaleTimeString(),
-              message: `${token.name} 成功获取闯关信息`,
-              type: "success",
-            });
-          } catch (e) {
-            const errMsg = e.message || '';
-            // 7900021 或其他错误表示活动未开启
-            if (errMsg.includes('7900021') || errMsg.includes('7900022')) {
-              activityNotOpenFlag = true;
+        // ✅ 即使主推导（actEGameInfo.actId-1）没拿到值也要继续：服务端 activity_get 可能不再下发 actEGameInfo，
+        //    此时用当日缓存 / 日期前缀+序号 / 同批活动 key 生成候选，交给 towers_getinfo 逐个验证
+        const candidates = buildActIdCandidates();
+        if (candidates.length > 0) {
+          const primaryActId = actId ? Number(actId) : null;
+          for (const candidate of candidates) {
+            try {
+              res = await callWithRetry(
+                tokenId,
+                "towers_getinfo",
+                { actId: candidate },
+                candidate === primaryActId ? {} : { retries: 0 }, // 主推导保持原有重试策略，候选只试一次
+              );
+              if (candidate !== primaryActId) {
+                addLog({
+                  time: new Date().toLocaleTimeString(),
+                  message: primaryActId
+                    ? `${token.name} 推导 actId=${primaryActId} 未命中，改用候选 actId=${candidate}（towers_getinfo 验证通过）`
+                    : `${token.name} 活动数据未给出 actId，候选 actId=${candidate} 经 towers_getinfo 验证通过`,
+                  type: "warning",
+                });
+              }
+              actId = candidate;
+              // ✅ 缓存本次命中的活动ID（+1 与 actEGameInfo 语义一致，读取处仍按 -1 使用），供后续检测失败时回退
+              if (!newServer) saveTodayCachedActId(candidate);
               addLog({
                 time: new Date().toLocaleTimeString(),
-                message: `${token.name} 换皮闯关活动未开启 (actId=${actId})`,
-                type: "warning",
+                message: `${token.name} 成功获取闯关信息`,
+                type: "success",
               });
-            } else {
+              break;
+            } catch (e) {
+              const errMsg = e.message || '';
+              // 7900021/7900022：该候选活动不存在或未开启 → 继续验证下一个候选
+              if (errMsg.includes('7900021') || errMsg.includes('7900022')) {
+                continue;
+              }
               throw e;
             }
+          }
+          if (!res) {
+            activityNotOpenFlag = true;
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `${token.name} 换皮闯关活动未开启 (已试 actId=${candidates.join('/')})`,
+              type: "warning",
+            });
           }
         } else {
           // 未推导出活动ID，活动未开启
@@ -2134,11 +2191,19 @@ export function createTasksTower(deps) {
       isRunning.value = false;
       currentRunningTokenId.value = null;
     }
+
   };
 
   /**
-   * 换皮寻宝（寻宝发射 + 闯关免费礼包）
-   * @param {Object} [options] - 可选 { fixedTreasureActId: 兜底寻宝活动ID, newServer: 新区模式(从 commonActivityInfo 最高 key 推导寻宝 actId), label: 日志名称 }
+   * 换皮寻宝（循环 activity_maydaylottery { times: 1 }）
+   * ✅ 2026-10-16 抓包：寻宝发射命令为 activity_maydaylottery（body: { times: 1 }），循环每次 1 次发射，
+   *    发射次数 = 背包「乐普」(itemId 40009) 持有数量；已去掉原 activity_startactegame 发射与「领取闯关免费礼包」步骤
+   * ✅ 已取消「领取发射次数」(activity_actegamestageclaim)：普通模式寻宝不再依赖任何 actId
+   *    （新区模式仍用 actId 仅判断活动是否开启）。
+   * @param {Object} [options] - 可选 {
+   *    fixedTreasureActId: 新区兜底寻宝活动ID,
+   *    newServer: 新区模式(从 commonActivityInfo 最高 key 推导寻宝 actId),
+   *    label: 日志名称 }
    */
   const skinTreasure = async (options = {}) => {
     const { fixedTreasureActId = null, newServer = false, label = '换皮寻宝' } = (options && typeof options === 'object') ? options : {};
@@ -2166,31 +2231,22 @@ export function createTasksTower(deps) {
 
         await ensureConnection(tokenId);
 
-        // 从 activity_get 动态获取寻宝活动ID和免费礼包ID
-        // activity.actEGameInfo.actId = 寻宝活动ID（用于 activity_startactegame / activity_actegamestageclaim）
-        // commonActivityInfo yymmdd3 = 免费礼包界面ID，拼接1 = goodsId（用于 activity_commonbuygoods）
+        // 从 activity_get 读取（历史结构下的）寻宝活动ID，仅新区模式用于判断活动是否开启
         let treasureActId = null;
-        let giftGoodsId = null;
         let latestGiftKey = null; // ✅ commonActivityInfo 最高 key（新区模式推导寻宝 actId = maxKey - 1）
         let newServerDeriveFailed = false; // ✅ activity_get 失败标记（新区模式仅此时回退抓包种子）
+        let activityRes = null;
         try {
-          const activityRes = await callWithRetry(tokenId, "activity_get", {}, { retries: 1 });
+          activityRes = await callWithRetry(tokenId, "activity_get", {}, { retries: 1 });
           // ✅ 移除冗余 debug 日志（2026-07-13 清理）
           
-          // 从 actEGameInfo 获取寻宝活动ID
+          // 历史结构下 activity_get 会下发 actEGameInfo.actId（寻宝活动ID）；现在不下发，普通模式也不再依赖
           const actEGameInfo = activityRes?.activity?.actEGameInfo || activityRes?.actEGameInfo;
           if (actEGameInfo?.actId) {
             treasureActId = Number(actEGameInfo.actId);
-          } else {
-            addLog({
-              time: new Date().toLocaleTimeString(),
-              message: `${token.name} 未找到寻宝活动 ID`,
-              type: "warning",
-            });
           }
           
-          // 从 commonActivityInfo 获取免费礼包 goodsId
-          // key 格式: \d{6,7}3，goodsId = key + "1" (如 key=2607103 → goodsId=26071031)
+          // 新区模式：从 commonActivityInfo 取礼包 key（尾号 3），用于推导新区寻宝 actId
           const commonActivityInfo = activityRes?.commonActivityInfo || activityRes?.activity?.commonActivityInfo || {};
           const giftKeys = Object.keys(commonActivityInfo).filter(k => /\d{6,7}3$/.test(k));
           if (giftKeys.length > 0) {
@@ -2204,7 +2260,6 @@ export function createTasksTower(deps) {
             }
             if (latestKey) {
               latestGiftKey = latestKey;
-              giftGoodsId = Number(`${latestKey}1`);
             }
           } else {
             addLog({
@@ -2221,6 +2276,9 @@ export function createTasksTower(deps) {
             type: "warning",
           });
         }
+
+        // ✅ 普通模式寻宝发射（activity_maydaylottery）不依赖 actId，不再做「闯关 actId + 1」推断探测；
+        //    仅新区模式还需要 actId 判断活动是否开启，见下方推导
 
         // 新区模式：寻宝 actId = commonActivityInfo 最高 key - 1（即推导闯关 actId + 1）；无礼包 key 时回退抓包固定值
         if (newServer) {
@@ -2241,68 +2299,60 @@ export function createTasksTower(deps) {
           } else {
             treasureActId = null; // ✅ 新区礼包 key 不存在，视为活动未开启
           }
-        } else if (fixedTreasureActId) {
-          treasureActId = Number(fixedTreasureActId);
         }
 
-        // ✅ 新区模式未推导出新区礼包 key：视为活动未开启，跳过（防止误用普通寻宝数据）
+        // ✅ 新区模式未推导出寻宝 actId：视为活动未开启，跳过
+        //    （普通模式寻宝发射已不依赖 actId，不再据此跳过整个流程）
         if (newServer && !treasureActId) {
           addLog({
             time: new Date().toLocaleTimeString(),
-            message: `${token.name} ${label}活动未开启 (commonActivityInfo 无新区礼包 key)`,
+            message: `${token.name} ${label}活动未开启（commonActivityInfo 无新区礼包 key）`,
             type: "warning",
           });
           tokenStatus.value[tokenId] = "completed";
           return;
         }
 
-        // 寻宝发射
+        // ✅ 寻宝次数按背包道具数量决定（itemId 40009 = 乐普），不再固定上限盲发
+        let treasureItemCount = 0;
+        try {
+          const roleRes = await callWithRetry(tokenId, "role_getroleinfo", {}, { retries: 1 });
+          const bagItems = roleRes?.role?.items || roleRes?.data?.role?.items || {};
+          treasureItemCount = Number(bagItems?.[TREASURE_ITEM_ID]?.quantity || 0);
+        } catch (e) {
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `${token.name} 读取背包「乐普」数量失败: ${(e.message || '').substring(0, 80)}`,
+            type: "warning",
+          });
+        }
+
+        if (treasureItemCount <= 0) {
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `${token.name} 背包无「乐普」(itemId=${TREASURE_ITEM_ID})，跳过寻宝`,
+            type: "info",
+          });
+          tokenStatus.value[tokenId] = "completed";
+          return;
+        }
+
+        // 寻宝发射（已取消「领取发射次数」activity_actegamestageclaim）
         addLog({
           time: new Date().toLocaleTimeString(),
-          message: `${token.name} 开始寻宝发射...`,
+          message: `${token.name} 开始寻宝发射（背包「乐普」x${treasureItemCount}）...`,
           type: "info",
         });
 
-        // 先尝试领取发射次数
-        try {
-          addLog({
-            time: new Date().toLocaleTimeString(),
-            message: `${token.name} 尝试领取发射次数...`,
-            type: "info",
-          });
-          
-          await tokenStore.sendMessageWithPromise(
-            tokenId,
-            "activity_actegamestageclaim",
-            { actId: treasureActId },
-            10000
-          );
-          
-          addLog({
-            time: new Date().toLocaleTimeString(),
-            message: `${token.name} 发射次数领取成功`,
-            type: "success",
-          });
-          
-          await safeDelay(500);
-        } catch (claimErr) {
-          const claimErrorMsg = claimErr.message || '';
-          if (claimErrorMsg.includes('1100010')) {
-            addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 发射次数已领取过`, type: "info" });
-          } else if (claimErrorMsg.includes('5000031')) {
-            addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 发射次数不足无法领取`, type: "info" });
-          } else {
-            addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 发射次数领取失败: ${claimErrorMsg.substring(0, 80)}`, type: "warning" });
-          }
-        }
-
         let launchCount = 0;
         let hasMoreLaunches = true;
-        const MAX_LAUNCHES = 50;
-        
+        // 次数 = 背包道具数量；另设 500 次硬上限，防止异常数量导致长时间循环
+        const MAX_LAUNCHES = Math.min(treasureItemCount, 500);
+
         while (hasMoreLaunches && !shouldStop.value && launchCount < MAX_LAUNCHES) {
           try {
-            await callWithRetry(tokenId, "activity_startactegame", { actId: treasureActId });
+            // ✅ 2026-10-16 抓包：寻宝改为 activity_maydaylottery { times: 1 }（每次 1 次循环发射，次数用尽时服务端报错即停）
+            await callWithRetry(tokenId, "activity_maydaylottery", { times: 1 });
             launchCount++;
             addLog({
               time: new Date().toLocaleTimeString(),
@@ -2310,92 +2360,25 @@ export function createTasksTower(deps) {
               type: "success",
             });
             await safeDelay(500);
-            
-            // 每发射5次，尝试领取发射次数
-            if (launchCount % 5 === 0) {
-              try {
-                addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 尝试领取发射次数...`, type: "info" });
-                await tokenStore.sendMessageWithPromise(tokenId, "activity_actegamestageclaim", { actId: treasureActId }, 10000);
-                addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 发射次数领取成功，继续寻宝...`, type: "success" });
-                await safeDelay(500);
-              } catch (claimErr) {
-                const claimErrorMsg = claimErr.message || '';
-                if (claimErrorMsg.includes('1100010')) {
-                  addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 发射次数已领取过`, type: "info" });
-                } else if (claimErrorMsg.includes('5000031')) {
-                  addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 发射次数不足无法领取`, type: "info" });
-                } else {
-                  addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 发射次数领取失败: ${claimErrorMsg.substring(0, 80)}`, type: "warning" });
-                }
-              }
-            }
           } catch (actErr) {
+            // 次数用尽 / 活动未开启等：服务端报错即停止循环（不再尝试领取发射次数）
             const actErrorMsg = actErr.message || '';
+            hasMoreLaunches = false;
             if (actErrorMsg.includes('200020') || actErrorMsg.includes('200330') || actErrorMsg.includes('400000')) {
-              addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 发射次数不足，尝试领取...`, type: "info" });
-              try {
-                await tokenStore.sendMessageWithPromise(tokenId, "activity_actegamestageclaim", { actId: treasureActId }, 10000);
-                addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 发射次数领取成功，继续寻宝...`, type: "success" });
-                await safeDelay(500);
-                continue;
-              } catch (claimErr) {
-                const claimErrorMsg = claimErr.message || '';
-                if (claimErrorMsg.includes('1100010')) {
-                  addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 发射次数已领取过`, type: "info" });
-                } else if (claimErrorMsg.includes('5000031')) {
-                  addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 发射次数不足无法领取`, type: "info" });
-                } else {
-                  addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 发射次数领取失败: ${claimErrorMsg.substring(0, 80)}`, type: "warning" });
-                }
-                hasMoreLaunches = false;
-                if (launchCount === 0) {
-                  addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 寻宝发射次数已用完`, type: "info" });
-                } else if (actErrorMsg.includes('400000')) {
-                  addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 寻宝发射完成，共发射${launchCount}次（已达次数上限）`, type: "success" });
-                } else {
-                  addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 寻宝发射完成，共发射${launchCount}次`, type: "success" });
-                }
+              if (launchCount === 0) {
+                addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 寻宝未执行（活动未开启或次数已用完）`, type: "info" });
+              } else if (actErrorMsg.includes('400000')) {
+                addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 寻宝发射完成，共发射${launchCount}次（已达次数上限）`, type: "success" });
+              } else {
+                addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 寻宝发射完成，共发射${launchCount}次`, type: "success" });
               }
             } else {
-              hasMoreLaunches = false;
               addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 寻宝发射失败: ${actErrorMsg.substring(0, 80)}`, type: "warning" });
             }
           }
         }
 
         await safeDelay(1000);
-
-        // 领取闯关免费礼包
-        if (!giftGoodsId) {
-          addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 未找到今日免费礼包ID，跳过领取`, type: "info" });
-        } else {
-          addLog({
-            time: new Date().toLocaleTimeString(),
-            message: `${token.name} 开始领取闯关免费礼包 (goodsId: ${giftGoodsId})...`,
-            type: "info",
-          });
-        
-          try {
-            await tokenStore.sendMessageWithPromise(
-              tokenId,
-              "activity_commonbuygoods",
-              { goodsId: giftGoodsId, num: 1 },
-              10000
-            );
-            addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 闯关免费礼包领取成功`, type: "success" });
-          } catch (giftErr) {
-            const giftErrorMsg = giftErr.message || '';
-            if (giftErrorMsg.includes('1100010')) {
-              addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 闯关免费礼包已领取`, type: "info" });
-            } else if (giftErrorMsg.includes('已领取') || giftErrorMsg.includes('超出上限')) {
-              addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 闯关免费礼包已领取过或已达上限`, type: "info" });
-            } else if (giftErrorMsg.includes('-10006')) {
-              addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 闯关免费礼包不满足领取条件 (-10006)`, type: "info" });
-            } else {
-              addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 闯关免费礼包领取失败: ${giftErrorMsg.substring(0, 80)}`, type: "warning" });
-            }
-          }
-        }
 
         tokenStatus.value[tokenId] = "completed";
         addLog({
@@ -2418,6 +2401,392 @@ export function createTasksTower(deps) {
 
     isRunning.value = false;
     currentRunningTokenId.value = null;
+    message.success(`批量${label}结束`);
+  };
+
+  /**
+   * 周年庆：领取免费礼包（免费福袋）+ 充值礼包（累计奖励）
+   * 抓包依据（2026-10-16）：activity_commonbuygoods { goodsId: 26101661 }（免费礼包 key 2610166 + "1"）
+   *                     common_claimtotalreward { activityId: 2610167, configId: 261016701 }（充值礼包 key + "01"）
+   * ✅ 只领这两个 key：活动 key 与换皮闯关同批创建且相对位置固定 ——
+   *    免费礼包 key = 换皮闯关 actId + 3（2610163 + 3 = 2610166）
+   *    充值礼包 key = 换皮闯关 actId + 4（2610163 + 4 = 2610167）
+   *    旧做法遍历 commonActivityInfo 全部 key（今日 6 个 → 12 条无效请求，日志刷屏），已废弃；
+   *    闯关 actId 取当日缓存，无缓存时用只读的 towers_getinfo 候选探测；两者都拿不到才回退遍历。
+   */
+  const claimAnniversaryGifts = async (tokenId, token, activityInfo) => {
+    const commonActivityInfo = activityInfo?.commonActivityInfo || {};
+    const allKeys = Object.keys(commonActivityInfo)
+      .filter(k => /^\d{7,9}$/.test(k))
+      .map(Number)
+      .sort((a, b) => a - b);
+
+    // 解析换皮闯关 actId，用于定位礼包 key（缓存优先，零请求）
+    let towerActId = readTodayCachedActId();
+    if (!towerActId && allKeys.length > 0) {
+      try {
+        const { actId: probedActId } = await resolveTowerActId({
+          probe: (id) => callWithRetry(tokenId, "towers_getinfo", { actId: id }, { retries: 0 }),
+          candidateOptions: { activityRes: activityInfo, primaryActId: null, maxCandidates: 8 },
+        });
+        towerActId = probedActId;
+      } catch {
+        // 探测失败不阻断，退回下面的遍历兜底
+      }
+    }
+
+    let targets = [];
+    if (towerActId) {
+      const giftKey = Number(towerActId) + 3; // 免费福袋
+      const chargeKey = Number(towerActId) + 4; // 充值免费领取（累计奖励）
+      targets = [
+        { key: giftKey, kinds: ["gift"] },
+        { key: chargeKey, kinds: ["charge"] },
+      ];
+      addLog({
+        time: new Date().toLocaleTimeString(),
+        message: `${token.name} 按闯关 actId=${towerActId} 定位礼包：免费礼包 key=${giftKey}、充值礼包 key=${chargeKey}`,
+        type: "info",
+      });
+    } else if (allKeys.length > 0) {
+      targets = allKeys.map((key) => ({ key, kinds: ["gift", "charge"] }));
+      addLog({
+        time: new Date().toLocaleTimeString(),
+        message: `${token.name} 未解析出闯关 actId，回退遍历全部活动 key（${allKeys.length} 个）`,
+        type: "warning",
+      });
+    } else {
+      addLog({
+        time: new Date().toLocaleTimeString(),
+        message: `${token.name} 未找到今日活动 key，跳过免费礼包`,
+        type: "info",
+      });
+      return;
+    }
+
+    for (const { key, kinds } of targets) {
+      if (shouldStop.value) break;
+
+      const record = commonActivityInfo[key]?.record || commonActivityInfo[String(key)]?.record || {};
+
+      // ① 免费福袋 / 免费道具：goodsId = key + "1"
+      if (kinds.includes("gift")) {
+        const goodsId = Number(`${key}1`);
+        if (record[goodsId] || record[String(goodsId)]) {
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `${token.name} 免费礼包已领取过 (goodsId=${goodsId})，跳过`,
+            type: "info",
+          });
+        } else {
+          try {
+            await tokenStore.sendMessageWithPromise(tokenId, "activity_commonbuygoods", { goodsId, num: 1 }, 10000);
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `${token.name} 免费礼包领取成功 (goodsId=${goodsId})`,
+              type: "success",
+            });
+          } catch (e) {
+            const msg = e.message || "";
+            if (msg.includes("1100010") || msg.includes("已领取") || msg.includes("超出上限")) {
+              addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 免费礼包已领取过 (goodsId=${goodsId})`, type: "info" });
+            } else if (msg.includes("-10006") || msg.includes("7900021") || msg.includes("200020")) {
+              addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 该活动无免费礼包可领 (goodsId=${goodsId})`, type: "info" });
+            } else {
+              addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 免费礼包领取失败 (goodsId=${goodsId}): ${msg.substring(0, 80)}`, type: "warning" });
+            }
+          }
+          await safeDelay(300);
+        }
+      }
+
+      // ② 累计奖励（累充/累计领取）：activityId = key, configId = key + "01"
+      if (kinds.includes("charge")) {
+        const configId = Number(`${key}01`);
+        if (record[configId] || record[String(configId)]) {
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `${token.name} 累计奖励已领取过 (configId=${configId})，跳过`,
+            type: "info",
+          });
+        } else {
+          try {
+            await tokenStore.sendMessageWithPromise(tokenId, "common_claimtotalreward", { activityId: key, configId }, 10000);
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `${token.name} 累计奖励领取成功 (configId=${configId})`,
+              type: "success",
+            });
+          } catch (e) {
+            const msg = e.message || "";
+            if (msg.includes("1100010") || msg.includes("已领取")) {
+              addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 累计奖励已领取过 (configId=${configId})`, type: "info" });
+            } else if (msg.includes("-10006") || msg.includes("7900021") || msg.includes("200020") || msg.includes("5000031")) {
+              addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 该活动无累计奖励/未达成 (configId=${configId})`, type: "info" });
+            } else {
+              addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 累计奖励领取失败 (configId=${configId}): ${msg.substring(0, 80)}`, type: "warning" });
+            }
+          }
+          await safeDelay(300);
+        }
+      }
+    }
+  };
+
+  /**
+   * 周年庆：生日祝福（签到 → 读取可领档位 → 领取个人祝福奖励 → 逐条分享 → 分享奖励再领）
+   * 抓包依据（2026-10-16 16:15）：
+   *   celebrate_sign {}（body 为空）
+   *   Celebrate_GetCelebrateInfoResp:
+   *     signCelebrate.personalClaimMap = { "1": { claimCnt: 0, canClaimCnt: 1, signClaimTime: 0, shareTime: 0, shareClaimTime: 0, signState: 1 } }
+   *     signCelebrate.personalSignMap  = { "261016": <时间戳> }（key 为日期前缀，表示当日已签到）
+   *     fullServerSignCnt / signCelebrate.fullServerClaimMap = 全服进度奖励
+   * ✅ 修复：idList 不再硬编码 1~7（2~7 当日并不存在，会让 celebrate_claimpersonal 整体失败），
+   *    改为先 celebrate_getcelebrateinfo 读 personalClaimMap，只对 canClaimCnt > claimCnt 的档位 id 领取；
+   *    分享用同一批档位 id，分享后再领一次（对应 shareClaimTime 字段）。
+   */
+  const claimCelebrateBlessing = async (tokenId, token) => {
+    // ① 点亮/签到生日祝福（celebrate_sign {}）
+    try {
+      await tokenStore.sendMessageWithPromise(tokenId, "celebrate_sign", {}, 10000);
+      addLog({
+        time: new Date().toLocaleTimeString(),
+        message: `${token.name} 生日祝福签到成功`,
+        type: "success",
+      });
+    } catch (e) {
+      const msg = e.message || "";
+      if (msg.includes("1100010") || msg.includes("已领取") || msg.includes("已签到")) {
+        addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 生日祝福已签到`, type: "info" });
+      } else {
+        addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 生日祝福签到失败: ${msg.substring(0, 80)}`, type: "warning" });
+      }
+    }
+    await safeDelay(300);
+
+    // ② 读取生日祝福信息，取个人祝福档位
+    let claimMap = {};
+    try {
+      const infoRes = await tokenStore.sendMessageWithPromise(tokenId, "celebrate_getcelebrateinfo", {}, 10000);
+      claimMap = infoRes?.signCelebrate?.personalClaimMap || {};
+    } catch (e) {
+      addLog({
+        time: new Date().toLocaleTimeString(),
+        message: `${token.name} 获取生日祝福信息失败: ${(e.message || "").substring(0, 80)}`,
+        type: "warning",
+      });
+    }
+
+    const allIds = Object.keys(claimMap)
+      .map(Number)
+      .filter((n) => Number.isFinite(n) && n > 0)
+      .sort((a, b) => a - b);
+    // 信息拿不到时按抓包默认档位 1 兜底
+    const ids = allIds.length > 0 ? allIds : [1];
+    const pickClaimable = (map, idList) => idList.filter((id) => {
+      const state = map[id] || map[String(id)] || {};
+      return Number(state.canClaimCnt || 0) > Number(state.claimCnt || 0);
+    });
+
+    // ③ 领取个人祝福奖励（只领可领档位）
+    const claimIds = pickClaimable(claimMap, ids);
+    if (claimIds.length === 0) {
+      addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 生日祝福暂无可领取档位`, type: "info" });
+    } else {
+      try {
+        await tokenStore.sendMessageWithPromise(tokenId, "celebrate_claimpersonal", { idList: claimIds }, 10000);
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `${token.name} 生日祝福奖励领取成功 (idList=${claimIds.join(",")})`,
+          type: "success",
+        });
+      } catch (e) {
+        const msg = e.message || "";
+        if (msg.includes("1100010") || msg.includes("已领取")) {
+          addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 生日祝福奖励已领取过`, type: "info" });
+        } else {
+          addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 生日祝福奖励领取失败: ${msg.substring(0, 80)}`, type: "warning" });
+        }
+      }
+      await safeDelay(300);
+    }
+
+    // ④ 逐条分享（celebrate_share { id }）
+    let shareCount = 0;
+    for (const id of ids) {
+      if (shouldStop.value) break;
+      try {
+        await tokenStore.sendMessageWithPromise(tokenId, "celebrate_share", { id }, 10000);
+        shareCount++;
+      } catch (e) {
+        const msg = e.message || "";
+        if (!msg.includes("1100010") && !msg.includes("已领取") && !msg.includes("-10006") && !msg.includes("已分享")) {
+          addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 生日祝福分享失败 (id=${id}): ${msg.substring(0, 60)}`, type: "warning" });
+        }
+      }
+      await safeDelay(300);
+    }
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: `${token.name} 生日祝福分享完成 ${shareCount}/${ids.length}`,
+      type: "success",
+    });
+
+    // ⑤ 分享后重新读取档位并领取「分享奖励」（对应 shareClaimTime 字段）
+    if (shareCount > 0) {
+      let shareClaimIds = [];
+      try {
+        const infoRes2 = await tokenStore.sendMessageWithPromise(tokenId, "celebrate_getcelebrateinfo", {}, 10000);
+        const claimMap2 = infoRes2?.signCelebrate?.personalClaimMap || {};
+        shareClaimIds = pickClaimable(claimMap2, Object.keys(claimMap2).map(Number).filter((n) => Number.isFinite(n) && n > 0).sort((a, b) => a - b));
+      } catch {
+        shareClaimIds = [];
+      }
+      if (shareClaimIds.length === 0) {
+        addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 生日祝福分享后无可领奖励`, type: "info" });
+      } else {
+        try {
+          await tokenStore.sendMessageWithPromise(tokenId, "celebrate_claimpersonal", { idList: shareClaimIds }, 10000);
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `${token.name} 生日祝福分享奖励领取成功 (idList=${shareClaimIds.join(",")})`,
+            type: "success",
+          });
+        } catch (e) {
+          const msg = e.message || "";
+          if (msg.includes("1100010") || msg.includes("已领取") || msg.includes("-10006")) {
+            addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 生日祝福分享奖励已领取过`, type: "info" });
+          } else {
+            addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 生日祝福分享奖励领取失败: ${msg.substring(0, 80)}`, type: "warning" });
+          }
+        }
+        await safeDelay(300);
+      }
+    }
+  };
+
+  /**
+   * 周年庆换皮活动（勾选执行）：换皮闯关 → 免费礼包/累计奖励 + 生日祝福 → 换皮寻宝
+   * 抓包依据（2026-10-16）：towers_start / towers_fight actId=2610163（yymmdd*10+当天序号）
+   *   activity_commonbuygoods { goodsId: 26101661 }、common_claimtotalreward { activityId: 2610167, configId: 261016701 }
+   *   celebrate_sign {} → celebrate_getcelebrateinfo（读 personalClaimMap 取可领档位）
+   *   → celebrate_claimpersonal { idList } → celebrate_share { id } → 分享后再领一次
+   * @param {Object} [options] - 可选 { label: 日志名称,
+   *   selectedItems: 勾选执行的子活动 key 数组（见 ANNIVERSARY_ACTIVITY_ITEMS），不传或为空时执行全部 }
+   */
+  const anniversaryActivity = async (options = {}) => {
+    const { label = "周年庆换皮活动", selectedItems = null } = (options && typeof options === "object") ? options : {};
+
+    // 勾选执行：只跑勾选的子活动；未传（老调用方/老定时任务）时默认全部执行，保持既有行为
+    const items = (Array.isArray(selectedItems) && selectedItems.length > 0)
+      ? selectedItems.filter((k) => ANNIVERSARY_ACTIVITY_ITEMS.some((item) => item.key === k))
+      : ANNIVERSARY_ACTIVITY_ITEMS.map((item) => item.key);
+    if (items.length === 0) {
+      message.warning("请至少勾选一个周年庆活动项");
+      return;
+    }
+    const has = (key) => items.includes(key);
+    const itemLabels = items.map((k) => ANNIVERSARY_ACTIVITY_ITEMS.find((item) => item.key === k)?.label || k);
+    const needGifts = has("gifts");
+    const needCelebrate = has("celebrate");
+    const needPerAccount = needGifts || needCelebrate;
+    const stageTotal = (has("skinChallenge") ? 1 : 0) + (has("skinTreasure") ? 1 : 0) + (needPerAccount ? 1 : 0);
+    let stageNo = 0;
+
+    if (selectedTokens.value.length === 0) return;
+
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: `🎂 === ${label} 开始（勾选：${itemLabels.join("、")}）===`,
+      type: "info",
+    });
+
+    // 阶段：换皮闯关（沿用现有闯关流程，含 actId 候选探测与动态验证）
+    if (has("skinChallenge")) {
+      addLog({ time: new Date().toLocaleTimeString(), message: `🎂 [${++stageNo}/${stageTotal}] ${label}：换皮闯关`, type: "info" });
+      await skinChallenge({ label: `${label}-闯关` });
+      if (shouldStop.value) return;
+    }
+
+    // 阶段：免费礼包（福袋 + 累计奖励）与生日祝福，同一连接内按账号完成
+    if (needPerAccount) {
+      const perAccountLabels = [];
+      if (needGifts) perAccountLabels.push("免费礼包");
+      if (needCelebrate) perAccountLabels.push("生日祝福");
+      addLog({ time: new Date().toLocaleTimeString(), message: `🎂 [${++stageNo}/${stageTotal}] ${label}：${perAccountLabels.join(" + ")}`, type: "info" });
+
+      isRunning.value = true;
+      shouldStop.value = false;
+      selectedTokens.value.forEach((id) => {
+        tokenStatus.value[id] = "waiting";
+      });
+
+      await runStreaming(selectedTokens.value, async (tokenId) => {
+        if (shouldStop.value) return;
+
+        tokenStatus.value[tokenId] = "running";
+        const token = tokens.value.find((t) => t.id === tokenId);
+
+        try {
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `=== ${label} 礼包/祝福: ${token.name} ===`,
+            type: "info",
+          });
+
+          await ensureConnection(tokenId);
+
+          // 免费礼包/累计奖励需要 activity_get 数据，生日祝福不需要，未勾选礼包时省掉这次请求
+          if (needGifts) {
+            let activityInfo = {};
+            try {
+              const activityRes = await callWithRetry(tokenId, "activity_get", {}, { retries: 1 });
+              activityInfo = activityRes?.activity || activityRes || {};
+            } catch (e) {
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `${token.name} 获取活动数据失败: ${(e.message || "").substring(0, 80)}`,
+                type: "warning",
+              });
+            }
+            await claimAnniversaryGifts(tokenId, token, activityInfo);
+          }
+
+          if (needCelebrate) {
+            await claimCelebrateBlessing(tokenId, token);
+          }
+
+          tokenStatus.value[tokenId] = "completed";
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `=== ${token.name} ${label} 结束 ===`,
+            type: "success",
+          });
+        } catch (error) {
+          tokenStatus.value[tokenId] = "failed";
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `${token.name} ${label} 出错: ${(error.message || "").substring(0, 100)}`,
+            type: "error",
+          });
+        } finally {
+          await safeCloseConnection(tokenId, token.name);
+        }
+      });
+
+      isRunning.value = false;
+      currentRunningTokenId.value = null;
+    }
+
+    // 阶段：换皮寻宝（放在生日祝福之后执行）：循环 activity_maydaylottery { times: 1 }，
+    //        次数 = 背包「乐普」数量，不再领取发射次数、不依赖 actId
+    if (has("skinTreasure")) {
+      addLog({ time: new Date().toLocaleTimeString(), message: `🎂 [${++stageNo}/${stageTotal}] ${label}：换皮寻宝`, type: "info" });
+      await skinTreasure({ label: `${label}-寻宝` });
+      if (shouldStop.value) return;
+    }
+
+    addLog({ time: new Date().toLocaleTimeString(), message: `🎂 ${label} 全部结束`, type: "success" });
     message.success(`批量${label}结束`);
   };
 
@@ -2752,6 +3121,8 @@ export function createTasksTower(deps) {
     // 新区换皮（commonActivityInfo 最高 key 推导 actId=maxKey-2 经 towers_getinfo 验证；寻宝=maxKey-1；礼包 key 未命中时回退抓包种子 2603131）
     newSkinChallenge: () => skinChallenge({ fixedActId: NEW_SERVER_TOWERS_ACT_ID, newServer: true, label: '新区换皮闯关' }),
     newSkinTreasure: () => skinTreasure({ fixedTreasureActId: NEW_SERVER_TOWERS_ACT_ID + 1, newServer: true, label: '新区换皮寻宝' }),
+    // 周年庆换皮活动（勾选执行）：换皮闯关 → 寻宝 → 免费礼包/累计奖励 → 生日祝福
+    anniversaryActivity,
     batchUseItems,
     batchMergeItems,
   };

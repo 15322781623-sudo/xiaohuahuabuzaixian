@@ -550,6 +550,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { Link, Settings, Unlink } from "@vicons/ionicons5";
 import { useTokenStore } from "@/stores/tokenStore";
 import { isInCurrentWeek } from "@/utils/base";
+import { resolveTowerActId, saveTodayCachedActId } from "@/utils/skinChallengeActId";
 import { DailyTaskRunner } from "@/utils/dailyTaskRunner";
 import { useMessage } from "naive-ui";
 import { getQuestionCount, preloadQuestions } from "@/utils/studyQuestionsFromJSON.js";
@@ -5060,27 +5061,35 @@ const refreshTowerInfo = async () => {
   try {
     towerInfo.value.isRefreshing = true;
 
-    // 从 activity_get 动态获取换皮闯关活动ID
-    // actEGameInfo.actId 为本周活动ID，减1即为 towers_getinfo 的 actId
-    let actId = null;
+    // 换皮闯关 actId：主推导（actEGameInfo.actId-1）+ 多候选验证
+    // 服务端活动 ID = yymmdd*10 + 当天序号，且 activity_get 不一定下发 actEGameInfo（详见 @/utils/skinChallengeActId）
+    let activityRes = null;
     try {
-      const activityRes = await tokenStore.sendMessageWithPromise(
-        props.token.id,
-        "activity_get",
-        {},
-        5000,
-      );
-      const actEGameInfo = activityRes?.activity?.actEGameInfo || activityRes?.actEGameInfo;
-      if (actEGameInfo?.actId) {
-        actId = Number(actEGameInfo.actId) - 1;
-        console.log(`[换皮闯关] actEGameInfo.actId=${actEGameInfo.actId}, 推导 towers actId: ${actId}`);
-      }
+      activityRes = await tokenStore.sendMessageWithPromise(props.token.id, "activity_get", {}, 5000);
     } catch (e) {
       console.warn("[换皮闯关] activity_get 失败:", e.message);
     }
 
-    if (!actId) {
-      // actEGameInfo 不存在，活动未开启
+    const actEGameInfo = activityRes?.activity?.actEGameInfo || activityRes?.actEGameInfo;
+    const primaryActId = actEGameInfo?.actId ? Number(actEGameInfo.actId) - 1 : null;
+    if (primaryActId) {
+      console.log(`[换皮闯关] actEGameInfo.actId=${actEGameInfo.actId}, 推导 towers actId: ${primaryActId}`);
+    }
+
+    // 卡片刷新走 UI：候选按「免费礼包 key - 3」优先，收窄到 8 个避免长时间等待
+    const { actId: resolvedActId, res } = await resolveTowerActId({
+      probe: (id) => tokenStore.sendMessageWithPromise(props.token.id, "towers_getinfo", { actId: id }, 5000),
+      candidateOptions: { activityRes, primaryActId, maxCandidates: 8 },
+      onHit: (hitActId, _res, candidates) => {
+        if (hitActId !== primaryActId) {
+          console.log(`[换皮闯关] 候选命中 actId=${hitActId}（候选: ${candidates.join("/")}）`);
+        }
+        saveTodayCachedActId(hitActId);
+      },
+    });
+
+    if (!resolvedActId || !res) {
+      // 所有候选都不可用 → 活动未开启
       towerInfo.value.actId = null;
       towerInfo.value.levelRewardMap = {};
       towerInfo.value.dailyFightNum = 0;
@@ -5089,33 +5098,24 @@ const refreshTowerInfo = async () => {
       return;
     }
 
-    const res = await tokenStore.sendMessageWithPromise(
-      props.token.id,
-      "towers_getinfo",
-      { actId },
-      5000,
-    );
+    // Handle nested data structure if necessary
+    const data = res.actId ? res : (res.towerData && res.towerData.actId ? res.towerData : res);
 
-    if (res) {
-      // Handle nested data structure if necessary
-      const data = res.actId ? res : (res.towerData && res.towerData.actId ? res.towerData : res);
+    towerInfo.value.actId = data.actId;
+    towerInfo.value.levelRewardMap = data.levelRewardMap || {};
+    towerInfo.value.dailyFightNum = data.todayUseTickCnt || 0;
+    towerInfo.value.isActivityValid = isActivityValid.value;
+    towerInfo.value.finishedCount = Object.keys(towerInfo.value.levelRewardMap).filter((key) => {
+      const numKey = Number(key);
+      return numKey % 1000 === 8; // 第8层标记通关
+    }).length;
 
-      towerInfo.value.actId = data.actId;
-      towerInfo.value.levelRewardMap = data.levelRewardMap || {};
-      towerInfo.value.dailyFightNum = data.todayUseTickCnt || 0;
-      towerInfo.value.isActivityValid = isActivityValid.value;
-      towerInfo.value.finishedCount = Object.keys(towerInfo.value.levelRewardMap).filter((key) => {
-        const numKey = Number(key);
-        return numKey % 1000 === 8; // 第8层标记通关
-      }).length;
-
-      // 如果活动已结束，不显示数据
-      if (!isActivityValid.value) {
-        towerInfo.value.actId = null;
-        towerInfo.value.levelRewardMap = {};
-        towerInfo.value.dailyFightNum = 0;
-        towerInfo.value.finishedCount = 0;
-      }
+    // 如果活动已结束，不显示数据
+    if (!isActivityValid.value) {
+      towerInfo.value.actId = null;
+      towerInfo.value.levelRewardMap = {};
+      towerInfo.value.dailyFightNum = 0;
+      towerInfo.value.finishedCount = 0;
     }
   } catch (error) {
     const errorMsg = error.message || "";

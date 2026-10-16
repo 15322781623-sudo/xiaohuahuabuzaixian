@@ -90,6 +90,7 @@
 import { computed, ref, watch, nextTick } from "vue";
 import { useTokenStore } from "@/stores/tokenStore";
 import { useMessage } from "naive-ui";
+import { resolveTowerActId, saveTodayCachedActId } from "@/utils/skinChallengeActId";
 import MyCard from "../Common/MyCard.vue";
 
 const tokenStore = useTokenStore();
@@ -203,47 +204,51 @@ const getInfo = async () => {
   if (tokenStore.getWebSocketStatus(tokenId) !== "connected") return;
 
   try {
-    // 从 activity_get 动态获取换皮闯关活动ID
-    // actEGameInfo.actId 为本周活动ID，减1即为 towers_getinfo 的 actId
-    let derivedActId = null;
+    // 换皮闯关 actId：主推导（actEGameInfo.actId-1）+ 候选，逐个用 towers_getinfo 验证
+    // 服务端活动 ID = yymmdd*10 + 当天序号，且 activity_get 不一定下发 actEGameInfo（详见 @/utils/skinChallengeActId）
+    let activityRes = null;
     try {
-      const activityRes = await tokenStore.sendMessageWithPromise(
+      activityRes = await tokenStore.sendMessageWithPromise(
         tokenId,
         "activity_get",
         {},
         5000,
       );
-      const actEGameInfo = activityRes?.activity?.actEGameInfo || activityRes?.actEGameInfo;
-      if (actEGameInfo?.actId) {
-        derivedActId = Number(actEGameInfo.actId) - 1;
-        console.log(`[换皮闯关] actEGameInfo.actId=${actEGameInfo.actId}, 推导 towers actId: ${derivedActId}`);
-      }
     } catch (e) {
       console.warn("[换皮闯关] activity_get 失败:", e.message);
     }
 
-    if (!derivedActId) {
-      // actEGameInfo 不存在，活动未开启
+    const actEGameInfo = activityRes?.activity?.actEGameInfo || activityRes?.actEGameInfo;
+    const primaryActId = actEGameInfo?.actId ? Number(actEGameInfo.actId) - 1 : null;
+    if (primaryActId) {
+      console.log(`[换皮闯关] actEGameInfo.actId=${actEGameInfo.actId}, 推导 towers actId: ${primaryActId}`);
+    }
+
+    // 卡片刷新走 UI：候选按「免费礼包 key - 3」优先，收窄到 8 个避免长时间等待
+    const { actId: resolvedActId, res } = await resolveTowerActId({
+      probe: id => tokenStore.sendMessageWithPromise(tokenId, "towers_getinfo", { actId: id }, 5000),
+      candidateOptions: { activityRes, primaryActId, maxCandidates: 8 },
+      onHit: (hitActId, _res, candidates) => {
+        if (hitActId !== primaryActId) {
+          console.log(`[换皮闯关] 候选命中 actId=${hitActId}（候选: ${candidates.join("/")}）`);
+        }
+        saveTodayCachedActId(hitActId);
+      },
+    });
+
+    if (!resolvedActId || !res) {
+      // 所有候选都不可用 → 活动未开启
       actId.value = null;
       levelRewardMap.value = {};
       dailyFightNum.value = 0;
       return;
     }
 
-    const res = await tokenStore.sendMessageWithPromise(
-      tokenId,
-      "towers_getinfo",
-      { actId: derivedActId },
-      5000,
-    );
-
-    if (res) {
-      const data = res.actId ? res : (res.towerData && res.towerData.actId ? res.towerData : res);
-      actId.value = data.actId;
-      levelRewardMap.value = data.levelRewardMap || {};
-      if (data.todayUseTickCnt !== undefined) {
-        dailyFightNum.value = data.todayUseTickCnt;
-      }
+    const data = res.actId ? res : (res.towerData && res.towerData.actId ? res.towerData : res);
+    actId.value = data.actId;
+    levelRewardMap.value = data.levelRewardMap || {};
+    if (data.todayUseTickCnt !== undefined) {
+      dailyFightNum.value = data.todayUseTickCnt;
     }
   } catch (e) {
     const errorMsg = e.message || "";

@@ -396,6 +396,19 @@ export function registerDefaultCommands(reg) {
     .register("activity_startactegame", { actId: 2605292 })
     .register("activity_actegamestageclaim", { actId: 2605292 })
 
+    // 换皮寻宝发射（2026-10-16 抓包：循环发送 activity_maydaylottery { times: 1 }）
+    // ⚠️ 未注册时 registry.build 会抛 Unknown cmd，报文根本发不出去
+    .register("activity_maydaylottery", { times: 1 })
+
+    // 周年庆换皮活动相关（2026-10-16 抓包：activity_commonbuygoods goodsId=26101661；
+    // common_claimtotalreward activityId=2610167, configId=261016701；celebrate_sign / celebrate_claimpersonal idList / celebrate_share id）
+    // ⚠️ 未注册时 registry.build 会抛 Unknown cmd，报文根本发不出去（活动奖励领取会静默失败）
+    .register("common_claimtotalreward") // 累计奖励领取 { activityId, configId }
+    .register("celebrate_sign") // 生日祝福签到 {}
+    .register("celebrate_getcelebrateinfo") // 生日祝福信息（响应 signCelebrate.personalClaimMap / fullServerClaimMap）
+    .register("celebrate_claimpersonal") // 生日祝福个人奖励 { idList }
+    .register("celebrate_share") // 生日祝福分享 { id }
+
     // 队伍相关
     .register("presetteam_getinfo")
     .register("presetteam_setteam")
@@ -1680,6 +1693,15 @@ export class XyzwWebSocketClient {
       towers_getinforesp: "towers_getinfo",
       towers_startresp: "towers_start",
       towers_fightresp: "towers_fight",
+      activity_startactegameresp: "activity_startactegame",
+      activity_actegamestageclaimresp: "activity_actegamestageclaim",
+      activity_maydaylotteryresp: "activity_maydaylottery",
+      // 周年庆活动相关响应映射（响应优先按 resp/seq 匹配，此处为按 cmd 名称回退匹配的兼容路径）
+      common_claimtotalrewardresp: "common_claimtotalreward",
+      celebrate_signresp: "celebrate_sign",
+      celebrate_getcelebrateinforesp: "celebrate_getcelebrateinfo",
+      celebrate_claimpersonalresp: "celebrate_claimpersonal",
+      celebrate_shareresp: "celebrate_share",
       // 特殊响应映射 - 有些命令有独立响应，有些用同步响应
       task_claimdailyrewardresp: "task_claimdailyreward",
       task_claimweekrewardresp: "task_claimweekreward",

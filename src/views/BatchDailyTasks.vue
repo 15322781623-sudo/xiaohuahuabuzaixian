@@ -594,6 +594,13 @@
                 </n-button>
                 <n-button
                   size="small"
+                  @click="openAnniversaryModal"
+                  :disabled="isRunning || selectedTokens.length === 0"
+                >
+                  周年庆换皮活动 ▾
+                </n-button>
+                <n-button
+                  size="small"
                   @click="executeManualTaskWithRecord('batchClaimPeachTasks', '一键领取蟠桃园任务', batchClaimPeachTasks)"
                   :disabled="isRunning || selectedTokens.length === 0"
                 >
@@ -1528,6 +1535,42 @@
           </n-tabs>
           </div>
         </n-card>
+
+        <!-- 周年庆换皮活动 - 子活动勾选弹窗（放在页签之外，避免切到其它页签时被 n-tabs 卸载而不显示） -->
+        <n-modal
+          v-model:show="showAnniversaryModal"
+          preset="card"
+          title="周年庆换皮活动"
+          style="width: 92%; max-width: 480px"
+        >
+          <n-alert type="info" size="small" style="margin-bottom: 12px;">
+            勾选要执行的活动项，未勾选的不会执行（闯关/寻宝按账号逐个执行）
+          </n-alert>
+          <n-checkbox-group v-model:value="anniversarySelectedItems">
+            <n-space vertical>
+              <n-checkbox
+                v-for="item in ANNIVERSARY_ACTIVITY_ITEMS"
+                :key="item.key"
+                :value="item.key"
+              >
+                {{ item.label }}
+              </n-checkbox>
+            </n-space>
+          </n-checkbox-group>
+          <template #footer>
+            <n-space justify="end">
+              <n-button size="small" @click="showAnniversaryModal = false">取消</n-button>
+              <n-button
+                size="small"
+                type="primary"
+                @click="startAnniversaryActivity"
+                :disabled="isRunning || anniversarySelectedItems.length === 0"
+              >
+                执行
+              </n-button>
+            </n-space>
+          </template>
+        </n-modal>
 
         <!-- Token Selection -->
         <n-card title="账号列表" style="margin-top: 16px">
@@ -4475,6 +4518,25 @@
               </n-checkbox-group>
               <n-alert v-if="!taskForm.simplifiedDailyItems || taskForm.simplifiedDailyItems.length === 0" type="warning" size="small" style="margin-top: 12px;">
                 请至少勾选一个任务项
+              </n-alert>
+            </div>
+          </div>
+
+          <!-- 周年庆换皮活动配置 -->
+          <div v-if="taskForm.selectedTasks.includes('anniversaryActivity')" class="task-config-card">
+            <div class="config-card-header">
+              <span class="config-card-title">🎂 周年庆换皮活动 - 勾选执行的活动项</span>
+            </div>
+            <div class="config-card-content">
+              <n-checkbox-group v-model:value="taskForm.anniversaryItems">
+                <n-grid :cols="taskGridCols" :x-gap="12" :y-gap="8">
+                  <n-grid-item v-for="item in ANNIVERSARY_ACTIVITY_ITEMS" :key="item.key">
+                    <n-checkbox :value="item.key" size="large">{{ item.label }}</n-checkbox>
+                  </n-grid-item>
+                </n-grid>
+              </n-checkbox-group>
+              <n-alert v-if="!taskForm.anniversaryItems || taskForm.anniversaryItems.length === 0" type="warning" size="small" style="margin-top: 12px;">
+                请至少勾选一个活动项
               </n-alert>
             </div>
           </div>
@@ -7492,6 +7554,7 @@ import {
   createTasksHangUp,
   createTasksBottle,
   createTasksTower,
+  ANNIVERSARY_ACTIVITY_ITEMS,
   createTasksCar,
   createTasksClub,
   createTasksItem,
@@ -10882,6 +10945,7 @@ const taskForm = reactive({
   signupTypes: [...DEFAULT_SIGNUP_TYPES], // 报名类型: legion=盐场, payload=蟠桃, club=营地（合并为统一「报名」）
   xuanwuShopItems: {}, // 玄武商店购买配置（key=goodsId，条目由任务配置卡片按需创建，见 taskXuanwuShopItem）
   simplifiedDailyItems: SIMPLIFIED_TASK_ITEMS.map(item => item.key), // 日常精简补齐勾选的任务项（默认全选）
+  anniversaryItems: ANNIVERSARY_ACTIVITY_ITEMS.map(item => item.key), // 周年庆换皮活动勾选的子活动（默认全选）
   maxActive: 0, // 任务级并发控制：0=使用全局设置，>0=使用此任务的并发数
 });
 
@@ -10955,7 +11019,7 @@ const fetchTaskSaltRoadOpponents = async () => {
 const taskGroupDefinitions = [
   { name: 'daily', label: '日常', tasks: ['startBatch', 'batchSimplifiedDaily', 'claimHangUpRewards', 'batchAddHangUpTime', 'batchHangUpUpgrade', 'resetBottles', 'batchlingguanzi', 'batchStudy', 'batcharenafight', 'batchSmartSendCar', 'batchClaimCars', 'batchCarResearchUpgrade', 'store_purchase', 'batch_mail_claim_and_cleanup'] },
   { name: 'welfare', label: '福利', tasks: ['charge_claimaddup_rewards', 'collection_claimfreereward', 'gacha_drawreward', 'claim_recruit_welfare', 'pkroom_appoint', 'saltcup26_openstarpack_use'] },
-  { name: 'dungeon', label: '副本', tasks: ['climbTower', 'batchmengjing', 'skinChallenge', 'skinTreasure', 'newSkinChallenge', 'newSkinTreasure', 'batchClaimPeachTasks', 'batchBuyDreamItems', 'batchGenieChallenge', 'batchDeepSeaChallenge'] },
+  { name: 'dungeon', label: '副本', tasks: ['climbTower', 'batchmengjing', 'skinChallenge', 'skinTreasure', 'newSkinChallenge', 'newSkinTreasure', 'anniversaryActivity', 'batchClaimPeachTasks', 'batchBuyDreamItems', 'batchGenieChallenge', 'batchDeepSeaChallenge'] },
   { name: 'weirdTower', label: '怪异塔', tasks: ['climbWeirdTower', 'batchUseItems', 'batchMergeItems', 'batchClaimFreeEnergy', 'claim_weird_tower_all', 'claim_weird_tower_pass'] },
   { name: 'illustration', label: '图鉴', tasks: ['openHeroFourSaintsModal', 'batchHeroUpgrade', 'batchBookUpgrade', 'batchBookBatchUpgrade', 'batchFishUpgrade', 'batchClaimStarRewards', 'batchCollectionActivate'] },
   { name: 'club', label: '俱乐部', tasks: ['batchclubsign', 'batchSignup', 'batchAirdropChallenge', 'batchAirdropClaim', 'batchSaltFieldDig', 'batchSaltFieldLineup', 'switchSaltFieldPeachFormation', 'batchCampChallenge'] },
@@ -11742,6 +11806,8 @@ const editTask = (task) => {
     // 玄武商店购买配置（老任务无该字段时为空对象，配置卡片按需补全条目）
     xuanwuShopItems: task.xuanwuShopItems ? JSON.parse(JSON.stringify(task.xuanwuShopItems)) : {},
     simplifiedDailyItems: task.simplifiedDailyItems && task.simplifiedDailyItems.length > 0 ? [...task.simplifiedDailyItems] : SIMPLIFIED_TASK_ITEMS.map(item => item.key),
+    // 周年庆换皮活动勾选项兜底（老任务无该字段时默认全选，保持原「一键」行为）
+    anniversaryItems: task.anniversaryItems && task.anniversaryItems.length > 0 ? [...task.anniversaryItems] : ANNIVERSARY_ACTIVITY_ITEMS.map(item => item.key),
     arenaFightCount: task.arenaFightCount || 3, // 竞技场战斗次数配置
     // 消耗活动道具ID / 消耗助威道具ID（定时任务级，未配置时为 null，执行时取全局已保存的值）
     activityItemId: Number(task.activityItemId) > 0 ? Number(task.activityItemId) : null,
@@ -12092,6 +12158,7 @@ const saveTask = () => {
     signupTypes: [...(taskForm.signupTypes || DEFAULT_SIGNUP_TYPES)], // 报名类型：合并盐场/蟠桃/营地
     xuanwuShopItems: JSON.parse(JSON.stringify(taskForm.xuanwuShopItems || {})),
     simplifiedDailyItems: [...(taskForm.simplifiedDailyItems || SIMPLIFIED_TASK_ITEMS.map(item => item.key))],
+    anniversaryItems: [...(taskForm.anniversaryItems || ANNIVERSARY_ACTIVITY_ITEMS.map(item => item.key))],
     arenaFightCount: taskForm.arenaFightCount || 3, // 竞技场战斗次数配置
     activityItemId: Number(taskForm.activityItemId) || 0, // 消耗活动道具ID（定时任务级）
     cheerItemId: Number(taskForm.cheerItemId) || 0, // 消耗助威道具ID（定时任务级）
@@ -17250,6 +17317,18 @@ const executeScheduledTask = async (task, options = {}) => {
                 type: "info",
               });
               await taskFunction(keys);
+            } else if (taskName === 'anniversaryActivity') {
+              // 周年庆换皮活动：按任务配置勾选的子活动执行（老任务未配置时默认全部，保持原「一键」行为）
+              const items = (task.anniversaryItems && task.anniversaryItems.length > 0)
+                ? task.anniversaryItems
+                : ANNIVERSARY_ACTIVITY_ITEMS.map(item => item.key);
+              const itemLabels = items.map(k => ANNIVERSARY_ACTIVITY_ITEMS.find(item => item.key === k)?.label || k).join('、');
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `🎂 周年庆换皮活动：${itemLabels}`,
+                type: "info",
+              });
+              await taskFunction({ selectedItems: items });
             } else if (taskName === 'batchLegacyClaimGiftTask') {
               // 领取残卷赠送奖励：传入任务级并发数
               const taskMaxConcurrent = (task.maxActive > 0) ? task.maxActive : (batchSettings.maxActive || 5);
@@ -21375,7 +21454,7 @@ const tasksBottle = wrapTaskFunctions(createTasksBottle(createTaskDeps()));
 const { resetBottles, batchlingguanzi } = tasksBottle;
 
 const tasksTower = wrapTaskFunctions(createTasksTower(createTaskDeps()));
-const { climbTower, climbWeirdTower, batchClaimFreeEnergy, skinChallenge, skinTreasure, newSkinChallenge, newSkinTreasure, batchUseItems, batchMergeItems } = tasksTower;
+const { climbTower, climbWeirdTower, batchClaimFreeEnergy, skinChallenge, skinTreasure, newSkinChallenge, newSkinTreasure, anniversaryActivity, batchUseItems, batchMergeItems } = tasksTower;
 
 const tasksCar = wrapTaskFunctions(createTasksCar(createTaskDeps()));
 const { batchSmartSendCar, batchClaimCars, batchCarResearchUpgrade } = tasksCar;
@@ -23450,6 +23529,30 @@ const startSimplifiedDaily = async () => {
   }
   showSimplifiedDailyModal.value = false;
   await executeManualTaskWithRecord('batchSimplifiedDaily', '日常精简补齐', () => batchSimplifiedDaily([...simplifiedDailySelectedItems.value]));
+};
+
+// ==================== 周年庆换皮活动（子活动勾选执行） ====================
+// 手动执行弹窗状态与勾选项（默认全选，与老行为一致）
+const showAnniversaryModal = ref(false);
+const anniversarySelectedItems = ref(ANNIVERSARY_ACTIVITY_ITEMS.map((item) => item.key));
+
+const openAnniversaryModal = () => {
+  showAnniversaryModal.value = true;
+};
+
+// 手动弹窗执行入口（带任务完成情况记录）
+const startAnniversaryActivity = async () => {
+  if (anniversarySelectedItems.value.length === 0) {
+    message.warning('请至少勾选一个周年庆活动项');
+    return;
+  }
+  const selectedItems = [...anniversarySelectedItems.value];
+  showAnniversaryModal.value = false;
+  await executeManualTaskWithRecord(
+    'anniversaryActivity',
+    '周年庆换皮活动',
+    () => anniversaryActivity({ selectedItems }),
+  );
 };
 
 const startBatch = async () => {

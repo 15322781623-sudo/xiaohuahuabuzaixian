@@ -43,6 +43,7 @@ export const SIMPLIFIED_TASK_ITEMS = [
   { key: 'gold', label: '免费点金' },
   { key: 'reward', label: '任务奖励领取' },
   { key: 'paidRecruit', label: '付费招募' },
+  { key: 'todayBoss', label: '今日BOSS' },
 ];
 
 // 错误码映射表
@@ -1333,6 +1334,44 @@ export class DailyTaskRunner {
   }
 
   /**
+   * 今日BOSS（每日BOSS）任务 —— 与日常完整流程里的 buildBossTasks 同一套逻辑
+   * 按统计里的今日已打次数，补足到 dailyBossTimes 次（差额执行）；
+   * bossId 由 getTodayBossId() 按星期取当日BOSS。
+   * @param {Object} statistics 角色统计（statistics['boss'] = 今日已打次数）
+   * @param {Object} statisticsTime 统计时间（判断今日是否已重置）
+   */
+  buildTodayBossTask(statistics = {}, statisticsTime = {}) {
+    let done = statistics['boss'] ?? 0;
+    if (isToday(statisticsTime['boss'])) done = 0;
+
+    const max = this.settings.dailyBossTimes ?? 3;
+    const remaining = Math.max(max - done, 0);
+
+    if (remaining <= 0) {
+      return [() => this.info(`今日BOSS已完成（${done}/${max}），跳过`)];
+    }
+
+    const tasks = [];
+    const bossId = getTodayBossId();
+    let switched = false;
+
+    tasks.push(async () => {
+      switched = await this.switchFormationIfNeeded(this.settings.bossFormation, 'BOSS阵容');
+    });
+
+    for (let i = 0; i < remaining; i++) {
+      tasks.push(() => this.sendCommandSafe('fight_startboss',
+        { bossId }, { description: `今日BOSS ${i + 1}/${remaining}` }));
+    }
+
+    tasks.push(async () => {
+      if (switched) await this.restoreFormation();
+    });
+
+    return tasks;
+  }
+
+  /**
    * 任务奖励领取
    */
   buildRewardTasks() {
@@ -1757,6 +1796,7 @@ export class DailyTaskRunner {
       gold: { build: () => this.buildGoldTask(statisticsTime), module: 'daily' },
       reward: { build: () => this.buildRewardTasks(), module: 'daily' },
       paidRecruit: { build: () => this.buildPaidRecruitTask(), module: 'daily' },
+      todayBoss: { build: () => this.buildTodayBossTask(statistics, statisticsTime), module: 'treasure' },
     };
 
     const keys = (Array.isArray(selectedKeys) && selectedKeys.length > 0)

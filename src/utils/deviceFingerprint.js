@@ -273,31 +273,6 @@ export async function saveActivation(cardKey) {
 }
 
 /**
- * 判断错误是否为 DNS 劫持 / TLS 证书主机名不匹配
- *
- * Capacitor(APK) 原生 OkHttp 在服务器证书 SAN 不含访问域名时会抛出：
- *   "Hostname apk.xiaohuaxyzw.top not verified: certificate: ... subjectAltNames: [...]"
- * 判定到劫持后，调用方应提示用户「更换网络 / 开启系统私人 DNS」，
- * 而非笼统的「网络错误」（服务端本身是正常的）。
- */
-export function isDnsHijackError(error) {
-  const msg = (error && (error.message || error.toString())) || '';
-  if (!msg) return false;
-  const keywords = [
-    'not verified',
-    'subjectaltnames',
-    'hostname',
-    'certificate',
-    'sslhandshake',
-    'certpathvalidator',
-    'trust anchor',
-    'x509',
-  ];
-  const lower = msg.toLowerCase();
-  return keywords.some((k) => lower.includes(k));
-}
-
-/**
  * 清除激活状态（用于调试或重新激活）
  */
 export function clearActivation() {
@@ -312,4 +287,41 @@ export function clearActivation() {
 export function resetActivationSessionCache() {
   sessionActivated = false;
   sessionChecked = false;
+}
+
+// DNS 劫持特征：网络被透明劫持到第三方服务器后，证书/主机名校验会以这些关键字报错
+// 例：APK 端 `Hostname apk.xiaohuaxyzw.top not verified: certificate ... subjectAltNames`
+//     浏览器 `net::ERR_CERT_AUTHORITY_INVALID` / `SSLHandshakeException`
+const DNS_HIJACK_KEYWORDS = [
+  'not verified',
+  'subjectaltnames',
+  'hostname',
+  'certificate',
+  'certification path',
+  'trust anchor',
+  'err_cert',
+  'sslhandshake',
+  'neterr_cert',
+];
+
+/**
+ * 判断网络错误是否为「DNS 劫持」导致（证书 / 主机名校验失败）
+ * 用于把原生报错转换成可读提示，避免用户误判为服务端故障
+ * @param {unknown} error Error 对象、字符串或任意异常值
+ * @returns {boolean}
+ */
+export function isDnsHijackError(error) {
+  if (!error) return false;
+  const text = [
+    typeof error === 'string' ? error : '',
+    error.message,
+    error.name,
+    error.cause?.message,
+    error.stack,
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+  if (!text) return false;
+  return DNS_HIJACK_KEYWORDS.some((keyword) => text.includes(keyword));
 }

@@ -129,7 +129,35 @@ export async function parseAsarIndex(file) {
       index.set(uuid, { offset: Number(child.offset), size: child.size });
     }
   })(header);
-  return { index, dataOffset, count: index.size };
+  const kind = await detectAsarKind(file, index, dataOffset);
+  return { index, dataOffset, count: index.size, kind };
+}
+
+/**
+ * 采样若干条目的魔数，判断资源包容器类型
+ * @returns {Promise<'dds'|'ktx2'|'image'|'unknown'>}
+ *   dds  : 可直接软解码（本工具支持）
+ *   ktx2 : KTX2/Basis 超压缩 GPU 贴图（本工具不支持，需改用 dds 包）
+ */
+async function detectAsarKind(file, index, dataOffset) {
+  const list = Array.from(index.values());
+  if (!list.length) return 'unknown';
+  const step = Math.max(1, Math.floor(list.length / 12));
+  for (let i = 0; i < list.length; i += step) {
+    const ent = list[i];
+    const n = Math.min(16, ent.size);
+    if (!n) continue;
+    let u8;
+    try {
+      u8 = new Uint8Array(await file.slice(dataOffset + ent.offset, dataOffset + ent.offset + n).arrayBuffer());
+    } catch (e) { continue; }
+    if (u8.length >= 4 && u8[0] === 0x44 && u8[1] === 0x44 && u8[2] === 0x53 && u8[3] === 0x20) return 'dds';
+    if (u8.length >= 8 && u8[0] === 0xAB && u8[1] === 0x4B && u8[2] === 0x54 && u8[3] === 0x58 &&
+        u8[4] === 0x20 && u8[5] === 0x32 && u8[6] === 0x30 && u8[7] === 0xBB) return 'ktx2';
+    if (u8.length >= 4 && u8[0] === 0x89 && u8[1] === 0x50 && u8[2] === 0x4E && u8[3] === 0x47) return 'image';
+    if (u8.length >= 3 && u8[0] === 0xFF && u8[1] === 0xD8 && u8[2] === 0xFF) return 'image';
+  }
+  return 'unknown';
 }
 
 // ── 贴图条目缓存（登录页预热 → 独立游戏窗口复用）──

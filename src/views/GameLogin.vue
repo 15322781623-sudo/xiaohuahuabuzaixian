@@ -949,7 +949,7 @@ const enhanceCollapsed = ref(true);
 // ── 本地资源管理（asar 贴图优先加载）──
 // 注: LOCAL_RES_CONFIG_KEY / LOCAL_RES_FILE 来自 utils/gameEnhanceConfig
 const localResCollapsed = ref(true);
-const localRes = reactive({ enabled: false, mode: 'dds', fileName: '', count: 0, needPermission: false, statusText: '未选择资源文件' });
+const localRes = reactive({ enabled: false, mode: 'dds', fileName: '', count: 0, needPermission: false, kind: '', statusText: '未选择资源文件' });
 // 贴图条目缓存统计（登录页命中 asar 条目后落 IndexedDB，供独立游戏窗口复用）
 const localResCache = reactive({ count: 0, bytes: 0, loading: false });
 try {
@@ -1003,6 +1003,9 @@ function saveLocalResConfig() {
 function updateLocalResStatus() {
   if (!_localResIndex) {
     localRes.statusText = localRes.needPermission ? '需重新授权，点击「设置」恢复上次文件' : '未选择资源文件';
+  } else if (localRes.kind === 'ktx2') {
+    // KTX2/Basis 超压缩贴图无法用本工具解码，必须改用 dds 包，否则贴图会全部回退网络
+    localRes.statusText = '⚠️ 该资源包为 KTX2(Basis) 格式，本工具只能解码 DDS 包，请改选同版本的 dds.*.asar';
   } else if (!localRes.enabled) {
     localRes.statusText = `已就绪未启用: ${localRes.fileName} (${localRes.count} 项)`;
   } else if (localRes.mode === 'dds') {
@@ -1014,12 +1017,13 @@ function updateLocalResStatus() {
 
 async function applyLocalResFile(file) {
   localRes.statusText = '正在解析资源索引...';
-  const { index, dataOffset, count } = await parseAsarIndex(file);
+  const { index, dataOffset, count, kind } = await parseAsarIndex(file);
   _localResFile = file;
   _localResIndex = index;
   _localResDataOffset = dataOffset;
   localRes.fileName = file.name;
   localRes.count = count;
+  localRes.kind = kind || '';
   localRes.needPermission = false;
   saveLocalResConfig(); // 持久化 file/size，独立窗口据此校验贴图缓存是否属于当前资源包
 }
@@ -1125,6 +1129,7 @@ function clearLocalRes() {
   _localResDataOffset = 0;
   localRes.fileName = '';
   localRes.count = 0;
+  localRes.kind = '';
   localRes.needPermission = false;
   clearAsarHandle();
   // 资源包已移除，预热缓存一并清掉（避免独立窗口继续命中旧贴图）
