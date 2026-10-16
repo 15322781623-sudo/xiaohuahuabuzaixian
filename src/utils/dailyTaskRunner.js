@@ -44,7 +44,14 @@ export const SIMPLIFIED_TASK_ITEMS = [
   { key: 'reward', label: '任务奖励领取' },
   { key: 'paidRecruit', label: '付费招募' },
   { key: 'todayBoss', label: '今日BOSS' },
+  { key: 'study', label: '一键答题' },
+  { key: 'arena', label: '一键竞技场3次' },
+  { key: 'rodFish', label: '普通鱼竿钓鱼3次' },
+  { key: 'woodBox', label: '开木质宝箱10个' },
 ];
+
+// 题库预加载缓存（多账号共用同一个模块，避免每个账号重复解析题库 JSON）
+let studyQuestionsPromise = null;
 
 // 错误码映射表
 const ERROR_MESSAGES = new Map([
@@ -798,8 +805,9 @@ export class DailyTaskRunner {
   /**
    * 竞技场任务
    */
-  buildArenaTask() {
-    if (!this.settings.arenaEnable) return [];
+  buildArenaTask(force = false, fightCount = null) {
+    // force=true（精简补齐）：勾选即执行，忽略账号级「竞技场」开关
+    if (!force && !this.settings.arenaEnable) return [];
 
     return [async () => {
       const hour = new Date().getHours();
@@ -850,7 +858,7 @@ export class DailyTaskRunner {
         }
 
         // 执行战斗（优先使用账号设置的竞技场次数，否则用默认值）
-        const maxFights = this.settings.arenaFightCount || ARENA_TIME.MAX_FIGHTS;
+        const maxFights = fightCount || this.settings.arenaFightCount || ARENA_TIME.MAX_FIGHTS;
         this.info(`竞技场战斗次数：${maxFights} 次`);
         for (let i = 1; i <= maxFights; i++) {
           await this.executeArenaFight(i, maxFights);
@@ -1117,6 +1125,32 @@ export class DailyTaskRunner {
       }
     }
     return tasks;
+  }
+
+  /**
+   * 普通鱼竿钓鱼（一键精简补齐）
+   * 使用普通鱼竿 / 免费次数（type=1），每次 1 抽，共 times 次
+   * 说明：artifact_lottery 的 newFree=true 会优先消耗免费次数，无免费次数时消耗普通鱼竿道具(1011)
+   */
+  buildRodFishTask(times = 3) {
+    const tasks = [];
+    for (let i = 1; i <= times; i++) {
+      tasks.push(() => this.sendCommandSafe('artifact_lottery',
+        { lotteryNumber: 1, newFree: true, type: 1 },
+        { description: `普通鱼竿钓鱼 ${i}/${times}` }));
+    }
+    return tasks;
+  }
+
+  /**
+   * 开木质宝箱（一键精简补齐）
+   * 单次请求开 10 个（itemId 2001），数量不足时静默跳过
+   */
+  buildWoodBoxTask() {
+    return [async () => {
+      const ok = await this.tryOpenBox(2001, '木质宝箱');
+      if (!ok) this.info('木质宝箱数量不足或开启失败，已跳过');
+    }];
   }
 
   /**
@@ -1409,6 +1443,87 @@ export class DailyTaskRunner {
       { description: '通行证奖励' }));
 
     return tasks;
+  }
+
+  /**
+   * 一键答题（题库答题，直接执行不判断）
+   * 精简补齐口径：不读取 study.maxCorrectNum 判断「本周是否已完成」，直接发起 study_startgame；
+   * 答题次数用完 / 活动未开启由服务端错误码兜底跳过。
+   */
+  buildStudyTask() {
+    return [async () => {
+      // 题库按需加载（模块级缓存，多账号共用，避免重复解析题库 JSON）
+      if (!studyQuestionsPromise) {
+        studyQuestionsPromise = (async () => {
+          const mod = await import('@/utils/studyQuestionsFromJSON.js');
+          await mod.preloadQuestions();
+          return mod.getQuestionCount();
+        })().catch((err) => {
+          studyQuestionsPromise = null; // 失败允许下次重试
+          throw err;
+        });
+      }
+      const questionCount = await studyQuestionsPromise;
+      this.info(`📚 题库就绪（${questionCount} 题），直接开始答题`);
+
+      // 直接开答：不做「本周是否已完成」预判断
+      let startResp = null;
+      try {
+        startResp = await this.sendCommand('study_startgame', {}, { description: '开始答题' });
+      } catch (error) {
+        const msg = String(error?.message || error || '');
+        if (msg.includes('3100080') || msg.includes('3100030')) {
+          this.info('答题未开始（答题次数已用完或活动未开启），跳过');
+          return;
+        }
+        throw error;
+      }
+      if (startResp && startResp.error) {
+        this.info('答题未开始（服务端返回错误），跳过');
+        return;
+      }
+
+      await delay(2000); // 等待服务端初始化答卷
+
+      // 轮询等待答题完成（最长 120 秒）
+      let remain = 120;
+      let completed = false;
+      let lastAnswered = -1;
+
+      while (remain > 0 && !completed) {
+        const status = this.tokenStore.getTokenGameData(this.tokenId)?.studyStatus;
+        if (status) {
+          const answered = status.answeredCount || 0;
+          const maxCorrectNum = status.maxCorrectNum || 0;
+
+          if (answered !== lastAnswered) {
+            lastAnswered = answered;
+            this.info(`📝 答题进度：${answered}/${status.questionCount || 10}`);
+          }
+
+          if (status.status === 'completed' && (answered >= 10 || maxCorrectNum >= 10)) {
+            completed = true;
+            this.success(`🎉 答题完成（已答 ${answered}/10，正确 ${maxCorrectNum}/10），奖励已领取`);
+            break;
+          }
+
+          if (status.status === 'failed_need_retry') {
+            if (maxCorrectNum >= 10) {
+              completed = true;
+              this.success(`🎉 答题完成（服务端验证 ${maxCorrectNum}/10）`);
+            } else {
+              this.warn(`答题未完成（正确 ${maxCorrectNum}/10），需重新执行`);
+            }
+            break;
+          }
+        }
+
+        await delay(1000);
+        remain--;
+      }
+
+      if (!completed) this.warn('答题未完成或超时');
+    }];
   }
 
   // ==================== 主流程 ====================
@@ -1797,6 +1912,10 @@ export class DailyTaskRunner {
       reward: { build: () => this.buildRewardTasks(), module: 'daily' },
       paidRecruit: { build: () => this.buildPaidRecruitTask(), module: 'daily' },
       todayBoss: { build: () => this.buildTodayBossTask(statistics, statisticsTime), module: 'treasure' },
+      study: { build: () => this.buildStudyTask(), module: 'daily' },
+      arena: { build: () => this.buildArenaTask(true, 3), module: 'arena' },
+      rodFish: { build: () => this.buildRodFishTask(3), module: 'activity' },
+      woodBox: { build: () => this.buildWoodBoxTask(), module: 'activity' },
     };
 
     const keys = (Array.isArray(selectedKeys) && selectedKeys.length > 0)

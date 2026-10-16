@@ -158,6 +158,7 @@ export const availableTasks = [
   { label: "使用消耗活动道具", value: "batchUseActivityItem" },
   { label: "兑换码领取", value: "batchClaimCdkReward" },
   { label: "消耗活动兑换购买", value: "batchActivityExchange" },
+  { label: "胶卷领取", value: "filmClaim" },
   { label: "玄武活动奖励领取", value: "batchXuanwuClaim" },
   { label: "玄武商店多选购买", value: "batchXuanwuShopBuy" },
   { label: "领取竞技大厅道具", value: "batchClaimApexRewards" },

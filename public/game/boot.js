@@ -168,11 +168,38 @@ var FORCE_REMOTE = window.PATCH_FORCE_MANIFEST_REFRESH === true ||
 
     // ========== 2. 锁定 CODE_VERSION ==========
     // 防止 Cocos launcher bundle 覆盖版本号导致启动卡住
+
+    // ★ v11.0: 客户端版本覆盖开关
+    //   微信小游戏「代码包版本」（游戏内显示的版本号，如 2.50.3）由微信平台分配，
+    //   与 manifest 下发的热更资源版本 codeVersion（如 2.48.2）并不总是同步，
+    //   且该版本号不经过游戏服务器接口，工具端无法自动拉取。
+    //   若服务端按代码包版本校验（如蟠桃园入场），可在启动前指定覆盖值：
+    //     window.__XYZW_GAME_VERSION__ = '2.50.3'   或
+    //     localStorage.setItem('xyzw_game_version', '2.50.3')
+    //   覆盖值存在时优先于远程 manifest 的 codeVersion（-wx 后缀可省略）。
+    function readVersionOverride() {
+        try {
+            var raw = (typeof window !== 'undefined' && window.__XYZW_GAME_VERSION__) ||
+                      localStorage.getItem('xyzw_game_version');
+            if (!raw) return null;
+            var v = String(raw).trim().replace(/-wx$/i, '');
+            return /^\d+\.\d+\.\d+$/.test(v) ? v : null;
+        } catch (e) {
+            return null;
+        }
+    }
+
     function lockCodeVersion(settings) {
-        var ver = settings.codeVersion ||
+        var overrideVer = readVersionOverride();
+        var ver = overrideVer ||
+                  settings.codeVersion ||
                   (typeof globalThis !== 'undefined' && globalThis.CODE_VERSION) ||
                   (typeof window !== 'undefined' && window.CODE_VERSION) ||
                   '2.44.2';
+        if (overrideVer) {
+            console.log('[boot v1.0] ⚠ 使用手动指定的客户端版本:', overrideVer,
+                        '(忽略远程 codeVersion:', settings.codeVersion, ')');
+        }
         // ★ 自动版本覆盖: manifest 返回的 codeVersion 优先拼 -wx 后缀（游戏更新后
         //   无需改代码），manifest 失败时退回 game-defines 静态值，再退兜底
         var gameVer = (settings.codeVersion ? settings.codeVersion + '-wx' : null) ||

@@ -19,12 +19,14 @@ export const useChangelogStore = defineStore("changelog", () => {
       type: "minor",
       title: "新增「周年庆换皮活动」批量任务（支持勾选子活动执行）",
       features: [
+        "**新增「胶卷领取」批量任务（可勾选子项执行）**：`src/utils/batch/tasksFilm.js` 实现胶卷活动（相片）全流程，`constants.js` 新增任务类型 `filmClaim`（归入「消耗活动」分组），`batch/index.js` 转出 `createTasksFilm` / `FILM_CLAIM_ITEMS`；手动执行弹窗与定时任务配置卡片共用同一份勾选项定义，可勾选「领取任务奖励 / 放入胶卷 / 出片领奖 / 胶卷商店」，数组顺序即执行顺序，未勾选子项不执行（老调用方 / 老定时任务未传时默认全选）。活动 ID 由 `activity_get` 的 `commonActivityInfo` 动态推导（服务端活动 ID = `yymmdd`(6 位) + 当天槽位，槽位最大者为商店，任务 = 槽位 - 2、相片 = 槽位 - 3，推导结果写入日志便于核对）；`missionId = actId * 100 + 任务序号`（与玄武战令 `activity_warordertaskclaim` 一致），商店 `goodsId = activityId * 100 + 两位商品序号`。执行链路：按 `missionId` 循环领取任务奖励 → 按背包胶卷（`itemId 5290`）数量每批 10 个循环 `activity_photo` 放入 → `activity_claimphotoreward` 出片领奖（产出满天星 5293）→ 按限购用满天星在 `activity_exchange` 购买商店商品；商店 activityId 提供两个候选、首个购买成功即锁定复用，连续两个商品无法购买时提前结束商店阶段，背包无胶卷 / 无满天星 / 活动未开启均跳过并提示",
         "**新增「周年庆换皮活动」批量任务（可勾选子活动执行）**：`constants.js` 新增任务类型 `anniversaryActivity`（归入「副本」分组），手动执行弹窗与定时任务配置卡片共用同一份勾选项定义 `ANNIVERSARY_ACTIVITY_ITEMS`（由 `tasksTower.js` 导出、`batch/index.js` 转出），可勾选「换皮闯关 / 免费礼包·累计奖励 / 生日祝福 / 换皮寻宝」，未勾选的子活动不执行；未传勾选项（老调用方 / 老定时任务）时默认全选，保持原有「一键」行为。数组顺序即实际执行顺序：换皮闯关 → 免费礼包·累计奖励 → 生日祝福 → 换皮寻宝，日志按实际勾选数量打印 `[n/m]` 阶段序号",
         "**换皮寻宝改为按背包「乐普」数量发射**：发射次数直接读背包道具「乐普」（`itemId 40009`，经 `role_getroleinfo` 即时拉取）的数量，循环 `activity_maydaylottery { times: 1 }` 逐次发射，不再依赖 actId、也不再中途调用 `activity_actegamestageclaim` 领取发射次数；背包无乐普时跳过并提示。因需读取最新背包数据，该阶段安排在「生日祝福」之后执行",
         "**生日祝福（celebrate）领取全流程**：`celebrate_sign` 点亮当天祝福 → `celebrate_getcelebrateinfo` 读 `personalClaimMap` 取出可领档位 → `celebrate_claimpersonal { idList }` 领取个人奖励 → `celebrate_share { id }` 逐条分享 → 分享完成后再读一次 `personalClaimMap` 领取分享奖励",
         "**免费礼包 / 累计奖励领取**：`activity_commonbuygoods` 领取当日免费福袋、`common_claimtotalreward` 领取活动累计奖励；与生日祝福合并为同一个「按账号」阶段（同一 WebSocket 连接内依次执行，省去重复连接），未勾选礼包时跳过 `activity_get` 请求",
       ],
       fixes: [
+        "**生日祝福签到「4600010 未知错误」友好提示**：`tasksTower.js` 的 `claimCelebrateBlessing` 对 `celebrate_sign` 返回的 `4600010`（服务端对「当日已签到」返回的通用错误）单独识别，日志改为 info 级「已签到过，无需重复签到」，不再误报为「生日祝福签到失败: 服务器错误: 4600010 - 未知错误」",
         "**修复换皮闯关「活动明明已开启却取不到活动ID」**：服务端活动 ID 编排为 `yymmdd*10 + 当天创建序号`（2026-10-16 实测：免费礼包 2610161/2610165/2610166/2610167/26101610/26101611，换皮闯关 2610163），且 `activity_get` 不一定会下发 `actEGameInfo`，原先按固定偏移（`actEGameInfo.actId - 1`、`maxKey - 2`）推导活动 ID 会失配。现新增 `src/utils/skinChallengeActId.js` 按候选列表逐一探测 `towers_getinfo` 直到命中，并把当日命中结果缓存（`saveTodayCachedActId` / `readTodayCachedActId`），`activity_get` 失败或无数据时回退缓存推演；`TokenCard.vue` 的塔信息刷新与 `SkinChallengeCard.vue` 的换皮闯关信息同步改用该探测",
         "**修复生日祝福「领取硬编码档位导致整批失败」**：`celebrate_claimpersonal` 的 `idList` 原先硬编码为 1~7，而当日实际多数档位并不存在，会让整批领取失败；现改为先读 `celebrate_getcelebrateinfo` 的 `personalClaimMap`，只对 `canClaimCnt > claimCnt` 的档位 id 发起领取",
       ],

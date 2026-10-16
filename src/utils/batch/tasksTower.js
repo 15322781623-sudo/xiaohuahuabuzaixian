@@ -2556,7 +2556,10 @@ export function createTasksTower(deps) {
       });
     } catch (e) {
       const msg = e.message || "";
-      if (msg.includes("1100010") || msg.includes("已领取") || msg.includes("已签到")) {
+      if (msg.includes("4600010")) {
+        // 4600010：服务端对「当日已签到」返回的通用错误，非真实失败
+        addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 已签到过，无需重复签到`, type: "info" });
+      } else if (msg.includes("1100010") || msg.includes("已领取") || msg.includes("已签到")) {
         addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 生日祝福已签到`, type: "info" });
       } else {
         addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 生日祝福签到失败: ${msg.substring(0, 80)}`, type: "warning" });

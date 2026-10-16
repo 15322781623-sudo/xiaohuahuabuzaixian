@@ -1464,6 +1464,13 @@
                 >
                   消耗活动兑换购买
                 </n-button>
+                <n-button
+                  size="small"
+                  @click="openFilmModal"
+                  :disabled="isRunning || selectedTokens.length === 0"
+                >
+                  🎞 胶卷领取
+                </n-button>
                 <n-popover trigger="click" placement="bottom">
                   <template #trigger>
                     <n-button
@@ -1565,6 +1572,42 @@
                 type="primary"
                 @click="startAnniversaryActivity"
                 :disabled="isRunning || anniversarySelectedItems.length === 0"
+              >
+                执行
+              </n-button>
+            </n-space>
+          </template>
+        </n-modal>
+
+        <!-- 胶卷领取 - 子项勾选弹窗（放在页签之外，避免切到其它页签时被 n-tabs 卸载而不显示） -->
+        <n-modal
+          v-model:show="showFilmModal"
+          preset="card"
+          title="胶卷领取"
+          style="width: 92%; max-width: 480px"
+        >
+          <n-alert type="info" size="small" style="margin-bottom: 12px;">
+            勾选要执行的子项，未勾选的不会执行（按账号逐个执行）
+          </n-alert>
+          <n-checkbox-group v-model:value="filmSelectedItems">
+            <n-space vertical>
+              <n-checkbox
+                v-for="item in FILM_CLAIM_ITEMS"
+                :key="item.key"
+                :value="item.key"
+              >
+                {{ item.label }}
+              </n-checkbox>
+            </n-space>
+          </n-checkbox-group>
+          <template #footer>
+            <n-space justify="end">
+              <n-button size="small" @click="showFilmModal = false">取消</n-button>
+              <n-button
+                size="small"
+                type="primary"
+                @click="startFilmClaim"
+                :disabled="isRunning || filmSelectedItems.length === 0"
               >
                 执行
               </n-button>
@@ -4537,6 +4580,25 @@
               </n-checkbox-group>
               <n-alert v-if="!taskForm.anniversaryItems || taskForm.anniversaryItems.length === 0" type="warning" size="small" style="margin-top: 12px;">
                 请至少勾选一个活动项
+              </n-alert>
+            </div>
+          </div>
+
+          <!-- 胶卷领取配置 -->
+          <div v-if="taskForm.selectedTasks.includes('filmClaim')" class="task-config-card">
+            <div class="config-card-header">
+              <span class="config-card-title">🎞 胶卷领取 - 勾选执行的子项</span>
+            </div>
+            <div class="config-card-content">
+              <n-checkbox-group v-model:value="taskForm.filmItems">
+                <n-grid :cols="taskGridCols" :x-gap="12" :y-gap="8">
+                  <n-grid-item v-for="item in FILM_CLAIM_ITEMS" :key="item.key">
+                    <n-checkbox :value="item.key" size="large">{{ item.label }}</n-checkbox>
+                  </n-grid-item>
+                </n-grid>
+              </n-checkbox-group>
+              <n-alert v-if="!taskForm.filmItems || taskForm.filmItems.length === 0" type="warning" size="small" style="margin-top: 12px;">
+                请至少勾选一个子项
               </n-alert>
             </div>
           </div>
@@ -7555,6 +7617,8 @@ import {
   createTasksBottle,
   createTasksTower,
   ANNIVERSARY_ACTIVITY_ITEMS,
+  createTasksFilm,
+  FILM_CLAIM_ITEMS,
   createTasksCar,
   createTasksClub,
   createTasksItem,
@@ -10946,6 +11010,7 @@ const taskForm = reactive({
   xuanwuShopItems: {}, // 玄武商店购买配置（key=goodsId，条目由任务配置卡片按需创建，见 taskXuanwuShopItem）
   simplifiedDailyItems: SIMPLIFIED_TASK_ITEMS.map(item => item.key), // 日常精简补齐勾选的任务项（默认全选）
   anniversaryItems: ANNIVERSARY_ACTIVITY_ITEMS.map(item => item.key), // 周年庆换皮活动勾选的子活动（默认全选）
+  filmItems: FILM_CLAIM_ITEMS.map(item => item.key), // 胶卷领取勾选的子项（默认全选）
   maxActive: 0, // 任务级并发控制：0=使用全局设置，>0=使用此任务的并发数
 });
 
@@ -11030,7 +11095,7 @@ const taskGroupDefinitions = [
   { name: 'monthly', label: '月度', tasks: ['batchTopUpFish', 'batchTopUpArena', 'claim_guess_coin', 'legion_buy_store_items', 'batchSaltRoadCheer', 'batchApexGuess', 'batchApexGuessClaim'] },
   // 注：原列有 batchApexCheer，但代码里并不存在该函数（助威只能通过弹窗交互完成），
   // 且 availableTasks 也没有对应项，属死条目，移除以免误导
-  { name: 'consumeActivity', label: '消耗活动', tasks: ['batchConsumeActivity', 'batchClaimConsumeRewards', 'batchUseActivityItem', 'batchActivityExchange', 'batchAutumnUseItem', 'batchXuanwuClaim', 'batchXuanwuShopBuy'] },
+  { name: 'consumeActivity', label: '消耗活动', tasks: ['batchConsumeActivity', 'batchClaimConsumeRewards', 'batchUseActivityItem', 'batchActivityExchange', 'filmClaim', 'batchAutumnUseItem', 'batchXuanwuClaim', 'batchXuanwuShopBuy'] },
   { name: 'baoku', label: '宝库', tasks: ['batchbaoku13', 'batchbaoku45'] }
 ];
 
@@ -11808,6 +11873,8 @@ const editTask = (task) => {
     simplifiedDailyItems: task.simplifiedDailyItems && task.simplifiedDailyItems.length > 0 ? [...task.simplifiedDailyItems] : SIMPLIFIED_TASK_ITEMS.map(item => item.key),
     // 周年庆换皮活动勾选项兜底（老任务无该字段时默认全选，保持原「一键」行为）
     anniversaryItems: task.anniversaryItems && task.anniversaryItems.length > 0 ? [...task.anniversaryItems] : ANNIVERSARY_ACTIVITY_ITEMS.map(item => item.key),
+    // 胶卷领取勾选项兜底（老任务无该字段时默认全选，保持原「一键」行为）
+    filmItems: task.filmItems && task.filmItems.length > 0 ? [...task.filmItems] : FILM_CLAIM_ITEMS.map(item => item.key),
     arenaFightCount: task.arenaFightCount || 3, // 竞技场战斗次数配置
     // 消耗活动道具ID / 消耗助威道具ID（定时任务级，未配置时为 null，执行时取全局已保存的值）
     activityItemId: Number(task.activityItemId) > 0 ? Number(task.activityItemId) : null,
@@ -12159,6 +12226,7 @@ const saveTask = () => {
     xuanwuShopItems: JSON.parse(JSON.stringify(taskForm.xuanwuShopItems || {})),
     simplifiedDailyItems: [...(taskForm.simplifiedDailyItems || SIMPLIFIED_TASK_ITEMS.map(item => item.key))],
     anniversaryItems: [...(taskForm.anniversaryItems || ANNIVERSARY_ACTIVITY_ITEMS.map(item => item.key))],
+    filmItems: [...(taskForm.filmItems || FILM_CLAIM_ITEMS.map(item => item.key))],
     arenaFightCount: taskForm.arenaFightCount || 3, // 竞技场战斗次数配置
     activityItemId: Number(taskForm.activityItemId) || 0, // 消耗活动道具ID（定时任务级）
     cheerItemId: Number(taskForm.cheerItemId) || 0, // 消耗助威道具ID（定时任务级）
@@ -17329,6 +17397,18 @@ const executeScheduledTask = async (task, options = {}) => {
                 type: "info",
               });
               await taskFunction({ selectedItems: items });
+            } else if (taskName === 'filmClaim') {
+              // 胶卷领取：按任务配置勾选的子项执行（老任务未配置时默认全部）
+              const items = (task.filmItems && task.filmItems.length > 0)
+                ? task.filmItems
+                : FILM_CLAIM_ITEMS.map(item => item.key);
+              const itemLabels = items.map(k => FILM_CLAIM_ITEMS.find(item => item.key === k)?.label || k).join('、');
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `🎞 胶卷领取：${itemLabels}`,
+                type: 'info',
+              });
+              await taskFunction({ selectedItems: items });
             } else if (taskName === 'batchLegacyClaimGiftTask') {
               // 领取残卷赠送奖励：传入任务级并发数
               const taskMaxConcurrent = (task.maxActive > 0) ? task.maxActive : (batchSettings.maxActive || 5);
@@ -21456,6 +21536,9 @@ const { resetBottles, batchlingguanzi } = tasksBottle;
 const tasksTower = wrapTaskFunctions(createTasksTower(createTaskDeps()));
 const { climbTower, climbWeirdTower, batchClaimFreeEnergy, skinChallenge, skinTreasure, newSkinChallenge, newSkinTreasure, anniversaryActivity, batchUseItems, batchMergeItems } = tasksTower;
 
+const tasksFilm = wrapTaskFunctions(createTasksFilm(createTaskDeps()));
+const { filmClaim } = tasksFilm;
+
 const tasksCar = wrapTaskFunctions(createTasksCar(createTaskDeps()));
 const { batchSmartSendCar, batchClaimCars, batchCarResearchUpgrade } = tasksCar;
 
@@ -22075,6 +22158,7 @@ const taskFunctionMap = {
   ...tasksSaltField,
   ...tasksItem,
   ...tasksDungeon,
+  ...tasksFilm,
   ...tasksArena,
   ...tasksStore,
   ...tasksXuanwu,
@@ -23552,6 +23636,30 @@ const startAnniversaryActivity = async () => {
     'anniversaryActivity',
     '周年庆换皮活动',
     () => anniversaryActivity({ selectedItems }),
+  );
+};
+
+// ==================== 胶卷领取（子项勾选执行） ====================
+// 手动执行弹窗状态与勾选项（默认全选）
+const showFilmModal = ref(false);
+const filmSelectedItems = ref(FILM_CLAIM_ITEMS.map((item) => item.key));
+
+const openFilmModal = () => {
+  showFilmModal.value = true;
+};
+
+// 手动弹窗执行入口（带任务完成情况记录）
+const startFilmClaim = async () => {
+  if (filmSelectedItems.value.length === 0) {
+    message.warning('请至少勾选一个胶卷领取项');
+    return;
+  }
+  const selectedItems = [...filmSelectedItems.value];
+  showFilmModal.value = false;
+  await executeManualTaskWithRecord(
+    'filmClaim',
+    '胶卷领取',
+    () => filmClaim({ selectedItems }),
   );
 };
 

@@ -18,6 +18,7 @@ export { createTasksBottle } from "./tasksBottle.js";
 export { createTasksCar } from "./tasksCar.js";
 export { createTasksClub } from "./tasksClub.js";
 export { createTasksDungeon } from "./tasksDungeon.js";
+export { createTasksFilm, FILM_CLAIM_ITEMS } from "./tasksFilm.js";
 // Task factories
 export { createTasksHangUp } from "./tasksHangUp.js";
 export { createTasksItem } from "./tasksItem.js";
