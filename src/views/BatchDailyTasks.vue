@@ -14325,6 +14325,17 @@ const executeManualTaskWithRecord = async (taskName, taskLabel, taskFunction) =>
     message.warning('请先选择账号');
     return;
   }
+
+  // ✅ 互斥：定时任务正在执行时禁止手动执行单功能。
+  // 手动与定时路径共用全局 tokenStatus / tokenFailReasons（且任务依赖的 addLog 会把任何
+  // 「账号名+失败：」的 error 日志写入 tokenFailReasons），并发执行会把一个功能的失败原因
+  // 串进另一个功能的「任务完成情况」记录（如「领取挂机」记录里出现「营地挑战」的失败原因）
+  if (isScheduledTaskRunning.value && isScheduledTaskReallyRunning()) {
+    message.warning(
+      `定时任务「${currentScheduledTask?.name || '未知'}」正在执行，为避免任务记录串写，请等待其完成后再手动执行`,
+    );
+    return;
+  }
   
   const taskStartTime = Date.now();
   const availableTokens = [...selectedTokens.value];
@@ -16508,8 +16519,10 @@ const executeScheduledTask = async (task, options = {}) => {
         type: "info",
       });
             
-      // ✅ 重置所有账号的状态（防止前一个任务的状态影响当前任务）
+      // ✅ 重置所有账号的状态 + 清理失败原因缓存（防止前一个任务/模块的残留状态污染本次记录：
+      // 例如上一模块「营地挑战」的失败原因「保底最弱守军…」串进下一模块「领取挂机」的失败账号详情）
       availableTokens.forEach(tokenId => {
+        delete tokenFailReasons.value[tokenId];
         tokenStatus.value[tokenId] = "waiting";
       });
             
