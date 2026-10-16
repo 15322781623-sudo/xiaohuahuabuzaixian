@@ -5,7 +5,9 @@ use std::collections::HashMap;
 use std::process::Child;
 use tokio::sync::{mpsc, Mutex as AsyncMutex};
 use tokio_tungstenite::tungstenite::Message;
-use http::Request;
+// ws_connect 用 into_client_request() 生成带 Sec-WebSocket-Key/Version 的合法握手请求，
+// 该方法是 trait 方法，必须显式引入（否则 E0599: no method named `into_client_request`）
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use futures_util::{SinkExt, StreamExt};
 
 // 应用宝协议服务子进程（随主程序生命周期管理）
