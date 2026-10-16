@@ -601,6 +601,13 @@
                 </n-button>
                 <n-button
                   size="small"
+                  @click="openFilmModal"
+                  :disabled="isRunning || selectedTokens.length === 0"
+                >
+                  🎞 胶卷领取
+                </n-button>
+                <n-button
+                  size="small"
                   @click="executeManualTaskWithRecord('batchClaimPeachTasks', '一键领取蟠桃园任务', batchClaimPeachTasks)"
                   :disabled="isRunning || selectedTokens.length === 0"
                 >
@@ -1464,13 +1471,6 @@
                 >
                   消耗活动兑换购买
                 </n-button>
-                <n-button
-                  size="small"
-                  @click="openFilmModal"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  🎞 胶卷领取
-                </n-button>
                 <n-popover trigger="click" placement="bottom">
                   <template #trigger>
                     <n-button
@@ -1564,6 +1564,19 @@
               </n-checkbox>
             </n-space>
           </n-checkbox-group>
+          <n-divider style="margin: 12px 0 8px 0;">
+            <span style="font-size: 12px;">执行设置</span>
+          </n-divider>
+          <div style="display: flex; gap: 12px; flex-wrap: wrap;">
+            <div style="display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 140px;">
+              <label style="font-size: 12px; color: var(--text-secondary);" title="命令间隔(ms)；0=跟随「延迟设置 → 重度操作」分组">命令间隔(ms)</label>
+              <n-input-number v-model:value="anniversaryDelayInput" :min="0" :max="10000" :step="100" size="small" placeholder="0=跟随延迟分组" />
+            </div>
+            <div style="display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 140px;">
+              <label style="font-size: 12px; color: var(--text-secondary);" title="并发账号数；0=跟随全局「最大并发数」">并发数</label>
+              <n-input-number v-model:value="anniversaryConcurrencyInput" :min="0" :max="50" :step="1" size="small" placeholder="0=跟随全局" />
+            </div>
+          </div>
           <template #footer>
             <n-space justify="end">
               <n-button size="small" @click="showAnniversaryModal = false">取消</n-button>
@@ -1600,6 +1613,53 @@
               </n-checkbox>
             </n-space>
           </n-checkbox-group>
+
+          <!-- 胶卷商店商品勾选（勾选「胶卷商店」子项后显示） -->
+          <div v-if="filmSelectedItems.includes('shop')" style="margin-top: 12px;">
+            <n-alert type="info" size="small" style="margin-bottom: 8px;">
+              勾选需要购买的商品并设置次数，满天星不足时自动减少到可购买的数量（按余额下单）。
+              <template v-if="filmShopPlanCost > 0">
+                <br />本次预计消耗 <b>{{ filmShopPlanCost }}</b> 满天星。
+              </template>
+            </n-alert>
+            <div style="display: flex; flex-direction: column; gap: 8px; max-height: 260px; overflow-y: auto;">
+              <div
+                v-for="item in filmShopConfig"
+                :key="item.seq"
+                style="display: flex; align-items: center; gap: 12px; padding: 8px 12px; border: 1px solid var(--border-color); border-radius: 6px;"
+              >
+                <n-checkbox
+                  :checked="item.count > 0"
+                  @update:checked="(checked) => { item.count = checked ? (item.count || 1) : 0; }"
+                />
+                <div style="flex: 1;">
+                  <div style="font-weight: 500;">{{ item.name }}</div>
+                  <div style="font-size: 12px; color: var(--text-tertiary);">限购{{ item.limit }}次 · 单价{{ item.cost }} 满天星</div>
+                </div>
+                <n-input-number
+                  v-model:value="item.count"
+                  :min="0"
+                  :max="item.limit"
+                  size="small"
+                  style="width: 100px;"
+                />
+              </div>
+            </div>
+          </div>
+
+          <n-divider style="margin: 12px 0 8px 0;">
+            <span style="font-size: 12px;">执行设置</span>
+          </n-divider>
+          <div style="display: flex; gap: 12px; flex-wrap: wrap;">
+            <div style="display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 140px;">
+              <label style="font-size: 12px; color: var(--text-secondary);" title="命令间隔(ms)；0=跟随「延迟设置 → 重度操作」分组">命令间隔(ms)</label>
+              <n-input-number v-model:value="filmDelayInput" :min="0" :max="10000" :step="100" size="small" placeholder="0=跟随延迟分组" />
+            </div>
+            <div style="display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 140px;">
+              <label style="font-size: 12px; color: var(--text-secondary);" title="并发账号数；0=跟随全局「最大并发数」">并发数</label>
+              <n-input-number v-model:value="filmConcurrencyInput" :min="0" :max="50" :step="1" size="small" placeholder="0=跟随全局" />
+            </div>
+          </div>
           <template #footer>
             <n-space justify="end">
               <n-button size="small" @click="showFilmModal = false">取消</n-button>
@@ -3953,6 +4013,16 @@
                     </n-tag>
                   </span>
                 </div>
+
+                <!-- 胶卷商店配置 -->
+                <div class="task-info-item" v-if="task.selectedTasks && task.selectedTasks.includes('filmClaim') && task.filmShopItems">
+                  <span class="info-label">胶卷商店</span>
+                  <span class="info-value">
+                    <n-tag size="small" type="blue" :bordered="false">
+                      {{ Object.values(task.filmShopItems).filter(i => i && i.selected).length }} 件商品
+                    </n-tag>
+                  </span>
+                </div>
                 
                 <!-- 黑市多选购买配置 -->
                 <div class="task-info-item" v-if="task.selectedTasks && task.selectedTasks.includes('manual_buy') && task.manualBuyItems">
@@ -4581,6 +4651,20 @@
               <n-alert v-if="!taskForm.anniversaryItems || taskForm.anniversaryItems.length === 0" type="warning" size="small" style="margin-top: 12px;">
                 请至少勾选一个活动项
               </n-alert>
+              <n-divider style="margin: 12px 0 10px 0;" />
+              <div style="display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end;">
+                <div style="display: flex; flex-direction: column; gap: 4px; min-width: 160px;">
+                  <label style="font-size: 12px; color: var(--text-secondary);" title="该任务的命令间隔(ms)；0=跟随「延迟设置 → 重度操作」分组">命令间隔(ms)</label>
+                  <n-input-number v-model:value="taskForm.anniversaryDelay" :min="0" :max="10000" :step="100" size="small" placeholder="0=跟随延迟分组" />
+                </div>
+                <div style="display: flex; flex-direction: column; gap: 4px; min-width: 160px;">
+                  <label style="font-size: 12px; color: var(--text-secondary);" title="该任务的并发账号数；0=跟随全局「最大并发数」">并发数</label>
+                  <n-input-number v-model:value="taskForm.anniversaryConcurrency" :min="0" :max="50" :step="1" size="small" placeholder="0=跟随全局" />
+                </div>
+              </div>
+              <div style="font-size: 11px; color: var(--text-tertiary); margin-top: 6px;">
+                0 = 跟随批量设置：延迟走「重度操作」分组，并发跟随全局「最大并发数」；设置后覆盖本次执行（含换皮闯关/寻宝/礼包/生日祝福等子阶段）
+              </div>
             </div>
           </div>
 
@@ -4600,6 +4684,51 @@
               <n-alert v-if="!taskForm.filmItems || taskForm.filmItems.length === 0" type="warning" size="small" style="margin-top: 12px;">
                 请至少勾选一个子项
               </n-alert>
+
+              <!-- 胶卷商店商品勾选（勾选「胶卷商店」子项后显示） -->
+              <div v-if="taskForm.filmItems && taskForm.filmItems.includes('shop')" style="margin-top: 12px;">
+                <div style="font-size: 12px; color: var(--text-secondary); margin-bottom: 6px;">
+                  🛒 商店商品 - 勾选需要的商品并设置次数（未勾选任何商品时按限购全部购买，最多消耗 {{ filmShopFullLimitCost }} 满天星；满天星不足时自动减少到可购买的数量）
+                  <template v-if="filmTaskPlanCost > 0">
+                    ；当前勾选预计消耗 <b>{{ filmTaskPlanCost }}</b> 满天星
+                  </template>
+                </div>
+                <n-grid :cols="taskGridCols" :x-gap="12" :y-gap="8">
+                  <n-grid-item v-for="goods in FILM_SHOP_GOODS" :key="goods.seq">
+                    <div class="store-item">
+                      <n-checkbox
+                        :checked="!!(taskForm.filmShopItems && taskForm.filmShopItems[goods.seq] && taskForm.filmShopItems[goods.seq].selected)"
+                        @update:checked="(checked) => updateFilmShopItem(goods, checked)"
+                      >
+                        {{ goods.name }}（限购{{ goods.limit }} · 单价{{ goods.cost }}满天星）
+                      </n-checkbox>
+                      <n-input-number
+                        v-if="taskForm.filmShopItems && taskForm.filmShopItems[goods.seq] && taskForm.filmShopItems[goods.seq].selected"
+                        v-model:value="taskForm.filmShopItems[goods.seq].count"
+                        :min="1"
+                        :max="goods.limit"
+                        size="small"
+                        style="width: 80px"
+                      />
+                    </div>
+                  </n-grid-item>
+                </n-grid>
+              </div>
+
+              <n-divider style="margin: 12px 0 10px 0;" />
+              <div style="display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end;">
+                <div style="display: flex; flex-direction: column; gap: 4px; min-width: 160px;">
+                  <label style="font-size: 12px; color: var(--text-secondary);" title="该任务的命令间隔(ms)；0=跟随「延迟设置 → 重度操作」分组">命令间隔(ms)</label>
+                  <n-input-number v-model:value="taskForm.filmDelay" :min="0" :max="10000" :step="100" size="small" placeholder="0=跟随延迟分组" />
+                </div>
+                <div style="display: flex; flex-direction: column; gap: 4px; min-width: 160px;">
+                  <label style="font-size: 12px; color: var(--text-secondary);" title="该任务的并发账号数；0=跟随全局「最大并发数」">并发数</label>
+                  <n-input-number v-model:value="taskForm.filmConcurrency" :min="0" :max="50" :step="1" size="small" placeholder="0=跟随全局" />
+                </div>
+              </div>
+              <div style="font-size: 11px; color: var(--text-tertiary); margin-top: 6px;">
+                0 = 跟随批量设置：延迟走「重度操作」分组，并发跟随全局「最大并发数」
+              </div>
             </div>
           </div>
 
@@ -7619,6 +7748,8 @@ import {
   ANNIVERSARY_ACTIVITY_ITEMS,
   createTasksFilm,
   FILM_CLAIM_ITEMS,
+  DEFAULT_FILM_CLAIM_ITEMS,
+  FILM_SHOP_GOODS,
   createTasksCar,
   createTasksClub,
   createTasksItem,
@@ -11010,7 +11141,12 @@ const taskForm = reactive({
   xuanwuShopItems: {}, // 玄武商店购买配置（key=goodsId，条目由任务配置卡片按需创建，见 taskXuanwuShopItem）
   simplifiedDailyItems: SIMPLIFIED_TASK_ITEMS.map(item => item.key), // 日常精简补齐勾选的任务项（默认全选）
   anniversaryItems: ANNIVERSARY_ACTIVITY_ITEMS.map(item => item.key), // 周年庆换皮活动勾选的子活动（默认全选）
-  filmItems: FILM_CLAIM_ITEMS.map(item => item.key), // 胶卷领取勾选的子项（默认全选）
+  filmItems: [...DEFAULT_FILM_CLAIM_ITEMS], // 胶卷领取勾选的子项（胶卷商店默认不勾选）
+  anniversaryDelay: 0, // 周年庆换皮活动：命令间隔覆盖(ms)，0=跟随「重度操作」延迟分组
+  anniversaryConcurrency: 0, // 周年庆换皮活动：并发数，0=跟随全局「最大并发数」
+  filmDelay: 0, // 胶卷领取：命令间隔覆盖(ms)，0=跟随「重度操作」延迟分组
+  filmConcurrency: 0, // 胶卷领取：并发数，0=跟随全局「最大并发数」
+  filmShopItems: {}, // 胶卷商店勾选商品（key=商品序号 seq，条目按需创建，见 updateFilmShopItem）
   maxActive: 0, // 任务级并发控制：0=使用全局设置，>0=使用此任务的并发数
 });
 
@@ -11095,7 +11231,7 @@ const taskGroupDefinitions = [
   { name: 'monthly', label: '月度', tasks: ['batchTopUpFish', 'batchTopUpArena', 'claim_guess_coin', 'legion_buy_store_items', 'batchSaltRoadCheer', 'batchApexGuess', 'batchApexGuessClaim'] },
   // 注：原列有 batchApexCheer，但代码里并不存在该函数（助威只能通过弹窗交互完成），
   // 且 availableTasks 也没有对应项，属死条目，移除以免误导
-  { name: 'consumeActivity', label: '消耗活动', tasks: ['batchConsumeActivity', 'batchClaimConsumeRewards', 'batchUseActivityItem', 'batchActivityExchange', 'filmClaim', 'batchAutumnUseItem', 'batchXuanwuClaim', 'batchXuanwuShopBuy'] },
+  { name: 'consumeActivity', label: '消耗活动', tasks: ['batchConsumeActivity', 'batchClaimConsumeRewards', 'batchUseActivityItem', 'batchActivityExchange', 'batchAutumnUseItem', 'batchXuanwuClaim', 'batchXuanwuShopBuy'] },
   { name: 'baoku', label: '宝库', tasks: ['batchbaoku13', 'batchbaoku45'] }
 ];
 
@@ -11520,6 +11656,10 @@ const cancelTaskEdit = () => {
     taskForm.xuanwuClaimTypes = [...DEFAULT_XUANWU_CLAIM_TYPES];
     taskForm.xuanwuShopItems = {};
     taskForm.maxActive = 0;
+    taskForm.anniversaryDelay = 0;
+    taskForm.anniversaryConcurrency = 0;
+    taskForm.filmDelay = 0;
+    taskForm.filmConcurrency = 0;
     taskForm.fragmentPackItems = [3007, 3005, 3006, 3008, 3009, 3011, 3012, 35011, 3001, 3002, 3010, 37005];
     taskSaltRoadOpponents.value = [];
     taskScheduleSelectedGroupIds.value = [];
@@ -11655,6 +11795,11 @@ const openTaskModal = () => {
   taskForm.campClaimTypes = [...DEFAULT_CAMP_CLAIM_TYPES];
   taskForm.xuanwuClaimTypes = [...DEFAULT_XUANWU_CLAIM_TYPES];
   taskForm.maxActive = 0;
+  taskForm.anniversaryDelay = 0;
+  taskForm.anniversaryConcurrency = 0;
+  taskForm.filmDelay = 0;
+  taskForm.filmConcurrency = 0;
+  taskForm.filmShopItems = {};
   taskForm.activityItemId = null;
   taskForm.cheerItemId = null;
   // 灯神挑战任务级配置
@@ -11874,7 +12019,14 @@ const editTask = (task) => {
     // 周年庆换皮活动勾选项兜底（老任务无该字段时默认全选，保持原「一键」行为）
     anniversaryItems: task.anniversaryItems && task.anniversaryItems.length > 0 ? [...task.anniversaryItems] : ANNIVERSARY_ACTIVITY_ITEMS.map(item => item.key),
     // 胶卷领取勾选项兜底（老任务无该字段时默认全选，保持原「一键」行为）
-    filmItems: task.filmItems && task.filmItems.length > 0 ? [...task.filmItems] : FILM_CLAIM_ITEMS.map(item => item.key),
+    filmItems: task.filmItems && task.filmItems.length > 0 ? [...task.filmItems] : [...DEFAULT_FILM_CLAIM_ITEMS],
+    // 周年庆换皮活动 / 胶卷领取：延迟与并发（老任务无该字段时为 0，即跟随分组设置与全局并发）
+    anniversaryDelay: Number(task.anniversaryDelay) > 0 ? Number(task.anniversaryDelay) : 0,
+    anniversaryConcurrency: Number(task.anniversaryConcurrency) > 0 ? Number(task.anniversaryConcurrency) : 0,
+    filmDelay: Number(task.filmDelay) > 0 ? Number(task.filmDelay) : 0,
+    filmConcurrency: Number(task.filmConcurrency) > 0 ? Number(task.filmConcurrency) : 0,
+    // 胶卷商店勾选商品（老任务无该字段时为空对象，执行时按限购全部购买）
+    filmShopItems: task.filmShopItems ? JSON.parse(JSON.stringify(task.filmShopItems)) : {},
     arenaFightCount: task.arenaFightCount || 3, // 竞技场战斗次数配置
     // 消耗活动道具ID / 消耗助威道具ID（定时任务级，未配置时为 null，执行时取全局已保存的值）
     activityItemId: Number(task.activityItemId) > 0 ? Number(task.activityItemId) : null,
@@ -12226,7 +12378,14 @@ const saveTask = () => {
     xuanwuShopItems: JSON.parse(JSON.stringify(taskForm.xuanwuShopItems || {})),
     simplifiedDailyItems: [...(taskForm.simplifiedDailyItems || SIMPLIFIED_TASK_ITEMS.map(item => item.key))],
     anniversaryItems: [...(taskForm.anniversaryItems || ANNIVERSARY_ACTIVITY_ITEMS.map(item => item.key))],
-    filmItems: [...(taskForm.filmItems || FILM_CLAIM_ITEMS.map(item => item.key))],
+    filmItems: [...(taskForm.filmItems || DEFAULT_FILM_CLAIM_ITEMS)],
+    // 周年庆换皮活动 / 胶卷领取：延迟与并发（0=跟随「重度操作」延迟分组 / 全局最大并发数）
+    anniversaryDelay: Number(taskForm.anniversaryDelay) > 0 ? Number(taskForm.anniversaryDelay) : 0,
+    anniversaryConcurrency: Number(taskForm.anniversaryConcurrency) > 0 ? Number(taskForm.anniversaryConcurrency) : 0,
+    filmDelay: Number(taskForm.filmDelay) > 0 ? Number(taskForm.filmDelay) : 0,
+    filmConcurrency: Number(taskForm.filmConcurrency) > 0 ? Number(taskForm.filmConcurrency) : 0,
+    // 胶卷商店勾选商品（key=商品序号 seq）
+    filmShopItems: JSON.parse(JSON.stringify(taskForm.filmShopItems || {})),
     arenaFightCount: taskForm.arenaFightCount || 3, // 竞技场战斗次数配置
     activityItemId: Number(taskForm.activityItemId) || 0, // 消耗活动道具ID（定时任务级）
     cheerItemId: Number(taskForm.cheerItemId) || 0, // 消耗助威道具ID（定时任务级）
@@ -17396,19 +17555,33 @@ const executeScheduledTask = async (task, options = {}) => {
                 message: `🎂 周年庆换皮活动：${itemLabels}`,
                 type: "info",
               });
-              await taskFunction({ selectedItems: items });
+              // 延迟 / 并发：任务级配置优先，0=跟随批量设置（「重度操作」延迟分组 / 全局最大并发数）
+              await taskFunction({
+                selectedItems: items,
+                delay: Number(task.anniversaryDelay) > 0 ? Number(task.anniversaryDelay) : 0,
+                concurrency: Number(task.anniversaryConcurrency) > 0 ? Number(task.anniversaryConcurrency) : 0,
+              });
             } else if (taskName === 'filmClaim') {
               // 胶卷领取：按任务配置勾选的子项执行（老任务未配置时默认全部）
               const items = (task.filmItems && task.filmItems.length > 0)
                 ? task.filmItems
-                : FILM_CLAIM_ITEMS.map(item => item.key);
+                : [...DEFAULT_FILM_CLAIM_ITEMS];
               const itemLabels = items.map(k => FILM_CLAIM_ITEMS.find(item => item.key === k)?.label || k).join('、');
               addLog({
                 time: new Date().toLocaleTimeString(),
                 message: `🎞 胶卷领取：${itemLabels}`,
                 type: 'info',
               });
-              await taskFunction({ selectedItems: items });
+              // 延迟 / 并发：任务级配置优先，0=跟随批量设置（「重度操作」延迟分组 / 全局最大并发数）
+              // ★ 胶卷商店勾选（filmShopItems）必须一并传入，否则会退化成「按限购全部购买」而误消耗满天星
+              await taskFunction({
+                selectedItems: items,
+                shopItems: task.filmShopItems && Object.keys(task.filmShopItems).length > 0
+                  ? task.filmShopItems
+                  : null,
+                delay: Number(task.filmDelay) > 0 ? Number(task.filmDelay) : 0,
+                concurrency: Number(task.filmConcurrency) > 0 ? Number(task.filmConcurrency) : 0,
+              });
             } else if (taskName === 'batchLegacyClaimGiftTask') {
               // 领取残卷赠送奖励：传入任务级并发数
               const taskMaxConcurrent = (task.maxActive > 0) ? task.maxActive : (batchSettings.maxActive || 5);
@@ -21537,7 +21710,7 @@ const tasksTower = wrapTaskFunctions(createTasksTower(createTaskDeps()));
 const { climbTower, climbWeirdTower, batchClaimFreeEnergy, skinChallenge, skinTreasure, newSkinChallenge, newSkinTreasure, anniversaryActivity, batchUseItems, batchMergeItems } = tasksTower;
 
 const tasksFilm = wrapTaskFunctions(createTasksFilm(createTaskDeps()));
-const { filmClaim } = tasksFilm;
+const { filmClaim, filmShopConfig } = tasksFilm;
 
 const tasksCar = wrapTaskFunctions(createTasksCar(createTaskDeps()));
 const { batchSmartSendCar, batchClaimCars, batchCarResearchUpgrade } = tasksCar;
@@ -23619,6 +23792,9 @@ const startSimplifiedDaily = async () => {
 // 手动执行弹窗状态与勾选项（默认全选，与老行为一致）
 const showAnniversaryModal = ref(false);
 const anniversarySelectedItems = ref(ANNIVERSARY_ACTIVITY_ITEMS.map((item) => item.key));
+// 手动执行时的延迟(ms)与并发数（0=跟随批量设置：延迟分组 / 全局最大并发数）
+const anniversaryDelayInput = ref(0);
+const anniversaryConcurrencyInput = ref(0);
 
 const openAnniversaryModal = () => {
   showAnniversaryModal.value = true;
@@ -23635,14 +23811,54 @@ const startAnniversaryActivity = async () => {
   await executeManualTaskWithRecord(
     'anniversaryActivity',
     '周年庆换皮活动',
-    () => anniversaryActivity({ selectedItems }),
+    () => anniversaryActivity({
+      selectedItems,
+      delay: Number(anniversaryDelayInput.value) > 0 ? Number(anniversaryDelayInput.value) : 0,
+      concurrency: Number(anniversaryConcurrencyInput.value) > 0 ? Number(anniversaryConcurrencyInput.value) : 0,
+    }),
   );
 };
 
 // ==================== 胶卷领取（子项勾选执行） ====================
 // 手动执行弹窗状态与勾选项（默认全选）
 const showFilmModal = ref(false);
-const filmSelectedItems = ref(FILM_CLAIM_ITEMS.map((item) => item.key));
+// 默认只勾选前三项（胶卷商店会消耗满天星，默认不勾选）
+const filmSelectedItems = ref([...DEFAULT_FILM_CLAIM_ITEMS]);
+
+// 胶卷商店商品勾选（定时任务配置卡片用）：条目按需创建，与盐锭/玄武商店配置卡片同一写法
+const updateFilmShopItem = (goods, checked) => {
+  if (!taskForm.filmShopItems) taskForm.filmShopItems = {};
+  const key = String(goods.seq);
+  if (!taskForm.filmShopItems[key]) {
+    taskForm.filmShopItems[key] = { selected: false, count: 1, label: goods.name, min: 1, max: goods.limit, cost: goods.cost };
+  }
+  taskForm.filmShopItems[key].selected = checked;
+};
+// 胶卷商店按限购全部购买的总花费（未勾选任何商品时的兜底行为）
+const filmShopFullLimitCost = FILM_SHOP_GOODS.reduce(
+  (sum, g) => sum + (Number(g.cost) || 0) * g.limit,
+  0,
+);
+// 手动弹窗：当前勾选预计消耗的满天星（单价与执行逻辑同源，来自 FILM_SHOP_GOODS）
+const filmShopPlanCost = computed(() =>
+  filmShopConfig.value.reduce((sum, it) => {
+    const count = Math.max(Number(it.count) || 0, 0);
+    return sum + (Number(it.cost) || 0) * Math.min(count, it.limit);
+  }, 0),
+);
+// 定时任务配置卡片：当前勾选预计消耗的满天星
+const filmTaskPlanCost = computed(() => {
+  const conf = taskForm.filmShopItems || {};
+  return FILM_SHOP_GOODS.reduce((sum, g) => {
+    const node = conf[String(g.seq)];
+    if (!node || !node.selected) return sum;
+    const count = Math.min(Math.max(Number(node.count) || 1, 1), g.limit);
+    return sum + (Number(g.cost) || 0) * count;
+  }, 0);
+});
+// 手动执行时的延迟(ms)与并发数（0=跟随批量设置：延迟分组 / 全局最大并发数）
+const filmDelayInput = ref(0);
+const filmConcurrencyInput = ref(0);
 
 const openFilmModal = () => {
   showFilmModal.value = true;
@@ -23659,7 +23875,11 @@ const startFilmClaim = async () => {
   await executeManualTaskWithRecord(
     'filmClaim',
     '胶卷领取',
-    () => filmClaim({ selectedItems }),
+    () => filmClaim({
+      selectedItems,
+      delay: Number(filmDelayInput.value) > 0 ? Number(filmDelayInput.value) : 0,
+      concurrency: Number(filmConcurrencyInput.value) > 0 ? Number(filmConcurrencyInput.value) : 0,
+    }),
   );
 };
 

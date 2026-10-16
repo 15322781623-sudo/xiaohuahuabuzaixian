@@ -45,6 +45,11 @@ export function createTasksTower(deps) {
     getModuleDelay,
   } = deps;
 
+  // ★ 任务级延迟/并发覆盖（0=不覆盖）：由 anniversaryActivity 在执行期间设置，
+  //   使「周年庆换皮活动」的延迟/并发设置统一覆盖其内部所有子阶段（闯关/寻宝/礼包/生日祝福）
+  let _delayOverride = 0;
+  let _concurrencyOverride = 0;
+
   // 使用集中式延迟管理器（兼容新旧API，确保至少1000ms避免连续请求被服务端拒绝）
   const _getModuleDelay = (moduleName) => {
     let delay;
@@ -53,8 +58,14 @@ export function createTasksTower(deps) {
     } else {
       delay = getModuleDelayCompat(moduleName, batchSettings);
     }
+    // 任务级覆盖优先（用户显式设置时尊重其值，不再强制 1000ms 下限）
+    if (_delayOverride > 0) return Math.max(_delayOverride, 100);
     return Math.max(delay, 1000);
   };
+
+  // ★ 统一并发入口：任务级并发覆盖 > 全局 batchSettings.maxActive（0 时交给 runStreaming 兜底）
+  const _runStreaming = (tokenIds, processFn) =>
+    runStreaming(tokenIds, processFn, _concurrencyOverride > 0 ? _concurrencyOverride : undefined);
 
   // 默认配置
   const DEFAULT_CONFIG = {
@@ -726,7 +737,7 @@ export function createTasksTower(deps) {
       }
     };
 
-    await runStreaming(selectedTokens.value, processClimbTower);
+    await _runStreaming(selectedTokens.value, processClimbTower);
 
     // 批量重试失败账号
     const retryCount_max = batchSettings.defaultRetryCount || 2;
@@ -739,7 +750,7 @@ export function createTasksTower(deps) {
       await safeDelay(retryWaitMs);
       const currentRetry = [...failedTokenIds];
       failedTokenIds = [];
-      await runStreaming(currentRetry, processClimbTower);
+      await _runStreaming(currentRetry, processClimbTower);
       currentRetry.forEach(id => { if (tokenStatus.value[id] === "failed") failedTokenIds.push(id); });
     }
 
@@ -1454,7 +1465,7 @@ export function createTasksTower(deps) {
       }
     };
 
-    await runStreaming(selectedTokens.value, processClaimFreeEnergy);
+    await _runStreaming(selectedTokens.value, processClaimFreeEnergy);
 
     // 批量重试失败账号
     const retryCount_max = batchSettings.defaultRetryCount || 2;
@@ -1467,7 +1478,7 @@ export function createTasksTower(deps) {
       await safeDelay(retryWaitMs);
       const currentRetry = [...failedTokenIds];
       failedTokenIds = [];
-      await runStreaming(currentRetry, processClaimFreeEnergy);
+      await _runStreaming(currentRetry, processClaimFreeEnergy);
       currentRetry.forEach(id => { if (tokenStatus.value[id] === "failed") failedTokenIds.push(id); });
     }
 
@@ -2200,6 +2211,8 @@ export function createTasksTower(deps) {
    *    发射次数 = 背包「乐普」(itemId 40009) 持有数量；已去掉原 activity_startactegame 发射与「领取闯关免费礼包」步骤
    * ✅ 已取消「领取发射次数」(activity_actegamestageclaim)：普通模式寻宝不再依赖任何 actId
    *    （新区模式仍用 actId 仅判断活动是否开启）。
+   * ✅ 普通模式（周年庆换皮寻宝等）不再请求 activity_get、也不再输出「免费礼包」相关日志：
+   *    只有新区模式（newServer=true）才需要从 commonActivityInfo 的免费礼包 key 推导寻宝 actId。
    * @param {Object} [options] - 可选 {
    *    fixedTreasureActId: 新区兜底寻宝活动ID,
    *    newServer: 新区模式(从 commonActivityInfo 最高 key 推导寻宝 actId),
@@ -2216,7 +2229,7 @@ export function createTasksTower(deps) {
       tokenStatus.value[id] = "waiting";
     });
 
-    await runStreaming(selectedTokens.value, async (tokenId) => {
+    await _runStreaming(selectedTokens.value, async (tokenId) => {
       if (shouldStop.value) return;
 
       tokenStatus.value[tokenId] = "running";
@@ -2237,7 +2250,11 @@ export function createTasksTower(deps) {
         let newServerDeriveFailed = false; // ✅ activity_get 失败标记（新区模式仅此时回退抓包种子）
         let activityRes = null;
         try {
-          activityRes = await callWithRetry(tokenId, "activity_get", {}, { retries: 1 });
+          // ✅ 只有新区模式需要这个请求（靠 commonActivityInfo 的「免费礼包」key 推导寻宝 actId）；
+          //    普通模式（如周年庆换皮寻宝）的寻宝发射不依赖任何 actId，直接跳过该请求
+          if (newServer) {
+            activityRes = await callWithRetry(tokenId, "activity_get", {}, { retries: 1 });
+          }
           // ✅ 移除冗余 debug 日志（2026-07-13 清理）
           
           // 历史结构下 activity_get 会下发 actEGameInfo.actId（寻宝活动ID）；现在不下发，普通模式也不再依赖
@@ -2261,7 +2278,8 @@ export function createTasksTower(deps) {
             if (latestKey) {
               latestGiftKey = latestKey;
             }
-          } else {
+          } else if (newServer) {
+            // 仅新区模式需要判断「免费礼包 key 是否存在」；周年庆等普通模式不再输出该日志
             addLog({
               time: new Date().toLocaleTimeString(),
               message: `${token.name} 未找到免费礼包`,
@@ -2534,16 +2552,42 @@ export function createTasksTower(deps) {
   };
 
   /**
-   * 周年庆：生日祝福（签到 → 读取可领档位 → 领取个人祝福奖励 → 逐条分享 → 分享奖励再领）
-   * 抓包依据（2026-10-16 16:15）：
+   * 全服达标奖励档位：档位 id → { threshold 全服签到数门槛, name 档位名 }
+   *
+   * 真实抓包（2026-10-16 18:08:03，seq 46）：
+   *   请求 celebrate_claimfullserver { idList: [1] }（rawSize 98 —— 与「1 个档位」一致）
+   *   响应 Celebrate_ClaimResp：
+   *     role.linkCard["90111"] = { cardId: 90111, quantity: 1, readNum: 0 }
+   *     reward = [{ type: 21, itemId: 90111, value: 1 }]
+   *     celebrateInfoResp.signCelebrate.fullServerClaimMap = { "1": 1792145284 }（value = 领取时间戳）
+   *     celebrateInfoResp.fullServerSignCnt = 693074
+   *   → fullServerSignCnt = 693074（69.3 万）只满足 60 万档，所以 idList 仅 [1]，
+   *     即「可领档位 = 已达标（signCnt ≥ 门槛）且未出现在 fullServerClaimMap 里」。
+   *
+   * ⚠️ fullServerClaimMap 的 value 是时间戳而非对象，不能按 canClaimCnt/claimCnt 判断。
+   */
+  const CELEBRATE_FULL_SERVER_TIERS = {
+    1: { threshold: 600000, name: "60万达标奖励" },
+    2: { threshold: 1200000, name: "120万达标奖励" },
+    3: { threshold: 1800000, name: "180万达标奖励" },
+  };
+
+  /**
+   * 周年庆：生日祝福（签到 → 读取可领档位 → 领取个人祝福奖励 → 逐条分享 → 分享奖励再领 → 全服达标奖励 → 生日卡标记已读）
+   * 抓包依据（2026-10-16）：
    *   celebrate_sign {}（body 为空）
    *   Celebrate_GetCelebrateInfoResp:
    *     signCelebrate.personalClaimMap = { "1": { claimCnt: 0, canClaimCnt: 1, signClaimTime: 0, shareTime: 0, shareClaimTime: 0, signState: 1 } }
    *     signCelebrate.personalSignMap  = { "261016": <时间戳> }（key 为日期前缀，表示当日已签到）
    *     fullServerSignCnt / signCelebrate.fullServerClaimMap = 全服进度奖励
+   *   celebrate_claimfullserver { idList: [1, 2, 3] }（17:26 抓包）= 领取「60万 / 120万 / 180万」全服达标奖励
    * ✅ 修复：idList 不再硬编码 1~7（2~7 当日并不存在，会让 celebrate_claimpersonal 整体失败），
    *    改为先 celebrate_getcelebrateinfo 读 personalClaimMap，只对 canClaimCnt > claimCnt 的档位 id 领取；
    *    分享用同一批档位 id，分享后再领一次（对应 shareClaimTime 字段）。
+   * ✅ 全服达标奖励（celebrate_claimfullserver）：可领档位 = fullServerSignCnt ≥ 档位门槛 且未领取；
+   *    注意 fullServerClaimMap 的 key 为已领档位 id、value 为领取时间戳（不能按 canClaimCnt/claimCnt 判断）。
+   *    领取成功后按响应 role.linkCard 把未读生日卡标记已读（linkcard_readcard { cardId, readNum }）。
+   *    日志按 CELEBRATE_FULL_SERVER_TIERS 输出档位名称（60万 / 120万 / 180万）。
    */
   const claimCelebrateBlessing = async (tokenId, token) => {
     // ① 点亮/签到生日祝福（celebrate_sign {}）
@@ -2567,11 +2611,16 @@ export function createTasksTower(deps) {
     }
     await safeDelay(300);
 
-    // ② 读取生日祝福信息，取个人祝福档位
+    // ② 读取生日祝福信息，取个人祝福档位（顺带取全服达标奖励档位）
     let claimMap = {};
+    // 全服达标奖励：fullServerClaimMap 的 key = 已领取档位 id、value = 领取时间戳（不是对象）
+    let fullClaimMap = {};
+    let fullServerSignCnt = 0; // 全服累计签到数，用于判断哪些档位已达标
     try {
       const infoRes = await tokenStore.sendMessageWithPromise(tokenId, "celebrate_getcelebrateinfo", {}, 10000);
       claimMap = infoRes?.signCelebrate?.personalClaimMap || {};
+      fullClaimMap = infoRes?.signCelebrate?.fullServerClaimMap || {};
+      fullServerSignCnt = Number(infoRes?.fullServerSignCnt || 0);
     } catch (e) {
       addLog({
         time: new Date().toLocaleTimeString(),
@@ -2623,7 +2672,12 @@ export function createTasksTower(deps) {
         shareCount++;
       } catch (e) {
         const msg = e.message || "";
-        if (!msg.includes("1100010") && !msg.includes("已领取") && !msg.includes("-10006") && !msg.includes("已分享")) {
+        if (msg.includes("200020")) {
+          // 200020：服务端对「当日已分享」返回的通用错误，非真实失败
+          // 计入 shareCount，保证仍会进入「分享奖励再领」阶段（已分享但奖励未领时不会被漏掉）
+          shareCount++;
+          addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 当前已分享 (id=${id})`, type: "info" });
+        } else if (!msg.includes("1100010") && !msg.includes("已领取") && !msg.includes("-10006") && !msg.includes("已分享")) {
           addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 生日祝福分享失败 (id=${id}): ${msg.substring(0, 60)}`, type: "warning" });
         }
       }
@@ -2641,6 +2695,9 @@ export function createTasksTower(deps) {
       try {
         const infoRes2 = await tokenStore.sendMessageWithPromise(tokenId, "celebrate_getcelebrateinfo", {}, 10000);
         const claimMap2 = infoRes2?.signCelebrate?.personalClaimMap || {};
+        // 顺带刷新全服达标奖励档位与全服签到数（⑥ 使用）
+        fullClaimMap = infoRes2?.signCelebrate?.fullServerClaimMap || fullClaimMap;
+        fullServerSignCnt = Number(infoRes2?.fullServerSignCnt || fullServerSignCnt);
         shareClaimIds = pickClaimable(claimMap2, Object.keys(claimMap2).map(Number).filter((n) => Number.isFinite(n) && n > 0).sort((a, b) => a - b));
       } catch {
         shareClaimIds = [];
@@ -2666,6 +2723,82 @@ export function createTasksTower(deps) {
         await safeDelay(300);
       }
     }
+
+    // ⑥ 领取全服达标奖励（celebrate_claimfullserver { idList }）
+    //    抓包（2026-10-16 18:08:03）：请求 { idList: [1] }；fullServerSignCnt = 693074（69.3 万）→ 只有 60 万档达标
+    //    可领档位 = 全服签到数 ≥ 档位门槛 且 未出现在 fullServerClaimMap（其 value 为领取时间戳、key 为已领档位 id）
+    try {
+      const fullIds = Object.keys(CELEBRATE_FULL_SERVER_TIERS)
+        .map(Number)
+        .sort((a, b) => a - b)
+        .filter((id) => {
+          const tier = CELEBRATE_FULL_SERVER_TIERS[id];
+          const claimed = fullClaimMap[id] != null || fullClaimMap[String(id)] != null;
+          return fullServerSignCnt >= tier.threshold && !claimed;
+        });
+
+      if (fullIds.length === 0) {
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `${token.name} 生日祝福达标奖励暂无可领取档位（全服签到 ${fullServerSignCnt}）`,
+          type: "info",
+        });
+      } else {
+        const claimRes = await tokenStore.sendMessageWithPromise(
+          tokenId,
+          "celebrate_claimfullserver",
+          { idList: fullIds },
+          10000,
+        );
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `${token.name} 生日祝福达标奖励领取成功 (${fullIds
+            .map((id) => CELEBRATE_FULL_SERVER_TIERS[id].name)
+            .join("、")})`,
+          type: "success",
+        });
+        await safeDelay(300);
+
+        // ⑦ 把本次获得的生日卡标记为已读（linkcard_readcard { cardId, readNum }）
+        //    抓包（18:08:04）：领取后 role.linkCard["90111"] = { quantity: 1, readNum: 0 }，
+        //    随后 linkcard_readcard { cardId: 90111, readNum: 1 }，SyncResp 中 readNum 变为 1
+        const linkCards = claimRes?.role?.linkCard || {};
+        for (const [cardId, cardInfo] of Object.entries(linkCards)) {
+          if (shouldStop.value) break;
+          const quantity = Number(cardInfo?.quantity || 0);
+          const readNum = Number(cardInfo?.readNum || 0);
+          if (quantity <= readNum) continue; // 该卡已读，无需重复标记
+          try {
+            await tokenStore.sendMessageWithPromise(
+              tokenId,
+              "linkcard_readcard",
+              { cardId: Number(cardId), readNum: quantity },
+              6000,
+            );
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `${token.name} 生日卡${cardId}已标记为已读`,
+              type: "success",
+            });
+          } catch (cardErr) {
+            // 该命令的服务端响应是通用 SyncResp，匹配不到对应响应会超时，按非致命处理
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `${token.name} 生日卡${cardId}标记已读未确认: ${(cardErr.message || "").substring(0, 60)}`,
+              type: "info",
+            });
+          }
+          await safeDelay(300);
+        }
+      }
+    } catch (e) {
+      const msg = e.message || "";
+      if (msg.includes("1100010") || msg.includes("已领取") || msg.includes("4600010") || msg.includes("-10006")) {
+        addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 生日祝福达标奖励已领取过`, type: "info" });
+      } else {
+        addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 生日祝福达标奖励领取失败: ${msg.substring(0, 80)}`, type: "warning" });
+      }
+    }
   };
 
   /**
@@ -2674,11 +2807,25 @@ export function createTasksTower(deps) {
    *   activity_commonbuygoods { goodsId: 26101661 }、common_claimtotalreward { activityId: 2610167, configId: 261016701 }
    *   celebrate_sign {} → celebrate_getcelebrateinfo（读 personalClaimMap 取可领档位）
    *   → celebrate_claimpersonal { idList } → celebrate_share { id } → 分享后再领一次
+   *   → celebrate_claimfullserver { idList }（全服达标档位：fullServerSignCnt ≥ 门槛且未领）
+   *   → linkcard_readcard { cardId, readNum }（把新获得的生日卡标记已读）
    * @param {Object} [options] - 可选 { label: 日志名称,
    *   selectedItems: 勾选执行的子活动 key 数组（见 ANNIVERSARY_ACTIVITY_ITEMS），不传或为空时执行全部 }
    */
+  /**
+   * 周年庆换皮活动（可勾选子活动执行）
+   *
+   * ★ 并发 / 延迟 / 单账号加速三处口径与其他批量任务（如玄武活动）保持一致：
+   *   - 并发：options.concurrency > 0 用任务级并发数，否则跟随全局 batchSettings.maxActive
+   *   - 延迟：options.delay > 0 时覆盖；否则用延迟设置「重度操作」分组里的周年庆模块，
+   *          并在本次执行期间统一覆盖其子阶段（换皮闯关/寻宝/免费礼包/生日祝福）
+   *   - 单账号加速：仅 1 个账号且开启「单账号加速」时按倍率缩短
+   *
+   * @param {Object} options { label, selectedItems, delay, concurrency }
+   */
   const anniversaryActivity = async (options = {}) => {
-    const { label = "周年庆换皮活动", selectedItems = null } = (options && typeof options === "object") ? options : {};
+    const { label = "周年庆换皮活动", selectedItems = null, delay = 0, concurrency = 0 } =
+      (options && typeof options === "object") ? options : {};
 
     // 勾选执行：只跑勾选的子活动；未传（老调用方/老定时任务）时默认全部执行，保持既有行为
     const items = (Array.isArray(selectedItems) && selectedItems.length > 0)
@@ -2698,9 +2845,31 @@ export function createTasksTower(deps) {
 
     if (selectedTokens.value.length === 0) return;
 
+    // ★ 延迟 / 并发 / 单账号加速控制（与其他批量任务同一口径）
+    const prevDelayOverride = _delayOverride;
+    const prevConcurrencyOverride = _concurrencyOverride;
+    const prevSingleMode = batchSettings.singleAccountMode;
+    // 单账号加速：必须先置位再取延迟，否则 getModuleDelay 读到的还是未加速的值
+    if (batchSettings.singleAccountSpeedUp && selectedTokens.value.length === 1) {
+      batchSettings.singleAccountMode = true;
+    }
+    _delayOverride = Number(delay) > 0 ? Number(delay) : _getModuleDelay("anniversary");
+    _concurrencyOverride = Number(concurrency) > 0 ? Number(concurrency) : 0;
+    // 还原：正常结束与中途停止都要调用，避免污染同一批次里后续任务/定时任务的延迟与并发
+    const restoreControl = () => {
+      _delayOverride = prevDelayOverride;
+      _concurrencyOverride = prevConcurrencyOverride;
+      batchSettings.singleAccountMode = prevSingleMode;
+    };
+
     addLog({
       time: new Date().toLocaleTimeString(),
       message: `🎂 === ${label} 开始（勾选：${itemLabels.join("、")}）===`,
+      type: "info",
+    });
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: `📊 ${label}：共 ${selectedTokens.value.length} 个账号，并发数 ${_concurrencyOverride > 0 ? _concurrencyOverride : (batchSettings.maxActive || 5)}，命令间隔 ${_delayOverride}ms`,
       type: "info",
     });
 
@@ -2708,7 +2877,7 @@ export function createTasksTower(deps) {
     if (has("skinChallenge")) {
       addLog({ time: new Date().toLocaleTimeString(), message: `🎂 [${++stageNo}/${stageTotal}] ${label}：换皮闯关`, type: "info" });
       await skinChallenge({ label: `${label}-闯关` });
-      if (shouldStop.value) return;
+      if (shouldStop.value) { restoreControl(); return; }
     }
 
     // 阶段：免费礼包（福袋 + 累计奖励）与生日祝福，同一连接内按账号完成
@@ -2724,7 +2893,7 @@ export function createTasksTower(deps) {
         tokenStatus.value[id] = "waiting";
       });
 
-      await runStreaming(selectedTokens.value, async (tokenId) => {
+      await _runStreaming(selectedTokens.value, async (tokenId) => {
         if (shouldStop.value) return;
 
         tokenStatus.value[tokenId] = "running";
@@ -2782,14 +2951,15 @@ export function createTasksTower(deps) {
     }
 
     // 阶段：换皮寻宝（放在生日祝福之后执行）：循环 activity_maydaylottery { times: 1 }，
-    //        次数 = 背包「乐普」数量，不再领取发射次数、不依赖 actId
+    //        次数 = 背包「乐普」数量，不领取发射次数、不依赖 actId，也不再请求免费礼包相关数据
     if (has("skinTreasure")) {
       addLog({ time: new Date().toLocaleTimeString(), message: `🎂 [${++stageNo}/${stageTotal}] ${label}：换皮寻宝`, type: "info" });
       await skinTreasure({ label: `${label}-寻宝` });
-      if (shouldStop.value) return;
+      if (shouldStop.value) { restoreControl(); return; }
     }
 
     addLog({ time: new Date().toLocaleTimeString(), message: `🎂 ${label} 全部结束`, type: "success" });
+    restoreControl();
     message.success(`批量${label}结束`);
   };
 
@@ -2913,7 +3083,7 @@ export function createTasksTower(deps) {
       }
     };
 
-    await runStreaming(selectedTokens.value, processUseItems);
+    await _runStreaming(selectedTokens.value, processUseItems);
 
     // 批量重试失败账号
     const retryCount_max = batchSettings.defaultRetryCount || 2;
@@ -2926,7 +3096,7 @@ export function createTasksTower(deps) {
       await safeDelay(retryWaitMs);
       const currentRetry = [...failedTokenIds];
       failedTokenIds = [];
-      await runStreaming(currentRetry, processUseItems);
+      await _runStreaming(currentRetry, processUseItems);
       currentRetry.forEach(id => { if (tokenStatus.value[id] === "failed") failedTokenIds.push(id); });
     }
     
@@ -3093,7 +3263,7 @@ export function createTasksTower(deps) {
       }
     };
 
-    await runStreaming(selectedTokens.value, processMergeItems);
+    await _runStreaming(selectedTokens.value, processMergeItems);
 
     // 批量重试失败账号
     const retryCount_max = batchSettings.defaultRetryCount || 2;
@@ -3106,7 +3276,7 @@ export function createTasksTower(deps) {
       await safeDelay(retryWaitMs);
       const currentRetry = [...failedTokenIds];
       failedTokenIds = [];
-      await runStreaming(currentRetry, processMergeItems);
+      await _runStreaming(currentRetry, processMergeItems);
       currentRetry.forEach(id => { if (tokenStatus.value[id] === "failed") failedTokenIds.push(id); });
     }
     

@@ -248,6 +248,9 @@ export function registerDefaultCommands(reg) {
     .register("item_consume", { itemId: 1008, quantity: 10 }) // 火把等消耗道具
     .register("activity_exchange") // 消耗活动兑换商店购买
     .register("activity_claimmilestone") // 消耗活动领取里程碑进度奖励
+    // 胶卷活动（相片）：默认体为抓包值，调用方会按当天推导出的 activityId 覆盖
+    .register("activity_photo", { activityId: 2610168, num: 10, pieceId: 11 }) // 放入胶卷（消耗胶卷 5290）
+    .register("activity_claimphotoreward", { activityId: 2610168, pieceId: 11 }) // 出片领奖（产出满天星 5293）
     .register("autumn_useitem") // 消耗助威道具消耗
     .register("collection_exchange") // 图鉴积分珍宝阁商店购买
 
@@ -407,6 +410,8 @@ export function registerDefaultCommands(reg) {
     .register("celebrate_sign") // 生日祝福签到 {}
     .register("celebrate_getcelebrateinfo") // 生日祝福信息（响应 signCelebrate.personalClaimMap / fullServerClaimMap）
     .register("celebrate_claimpersonal") // 生日祝福个人奖励 { idList }
+    .register("celebrate_claimfullserver") // 生日祝福全服达标奖励 { idList }
+    .register("linkcard_readcard") // 生日卡/联动卡标记已读 { cardId, readNum }
     .register("celebrate_share") // 生日祝福分享 { id }
 
     // 队伍相关
@@ -1678,6 +1683,8 @@ export class XyzwWebSocketClient {
       activity_claimlotterycumulativeresp: "activity_claimlotterycumulative",
       autumn_useitemresp: "autumn_useitem",
       activity_exchangeresp: "activity_exchange",
+      activity_photoresp: "activity_photo",
+      activity_claimphotorewardresp: "activity_claimphotoreward",
       activity_claimmilestoneresp: "activity_claimmilestone",
       collection_exchangeresp: "collection_exchange",
       arena_getarearankresp: "arena_getarearank",
@@ -1701,6 +1708,7 @@ export class XyzwWebSocketClient {
       celebrate_signresp: "celebrate_sign",
       celebrate_getcelebrateinforesp: "celebrate_getcelebrateinfo",
       celebrate_claimpersonalresp: "celebrate_claimpersonal",
+      celebrate_claimfullserverresp: "celebrate_claimfullserver",
       celebrate_shareresp: "celebrate_share",
       // 特殊响应映射 - 有些命令有独立响应，有些用同步响应
       task_claimdailyrewardresp: "task_claimdailyreward",
@@ -1726,6 +1734,7 @@ export class XyzwWebSocketClient {
         "system_mysharecallback",
         "task_claimdailypoint",
         "role_commitpassword",
+        "linkcard_readcard",
       ],
       syncrewardresp: [
         "system_buygold",
