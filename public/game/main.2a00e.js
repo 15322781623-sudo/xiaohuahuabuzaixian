@@ -438,7 +438,9 @@ window.loadRemoteBundleVers = async function () {
   // ★ v10.5: 改用同源 /api/manifest 代理 (dev: vite proxy / prod: worker proxy) 规避 CORS
   //   旧代码直连远端域名 + 空字符串 body → CORS 拦截 + "指令解析错误"
   //   服务器要求空 JSON 对象 body '{}' 才返回 Login_ManifestResp
-  const manifestUrl = `${window.location.origin}/api/manifest?platform=hortor&version=0.32.0-android`
+  // ★ v9.4: 渠道参数与 public/game/boot.js 保持一致（官方 H5 端点 0.1.0-androidh5）。
+  //   旧参数 0.32.0-android 会让服务端按旧渠道回包，codeVersion 停在 2.48.2，游戏显示/上报的版本就偏旧。
+  const manifestUrl = `${window.location.origin}/api/manifest?platform=hortor&version=0.1.0-androidh5`
   console.log('[remoteAssets] POST manifest', manifestUrl)
 
   const settingsRes = await fetch(

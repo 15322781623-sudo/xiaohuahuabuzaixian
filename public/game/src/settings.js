@@ -1518,7 +1518,7 @@ internal: "", // ★ v1.0: internal是本地包，不需要版本号（本地文
     "ui_war_tip": "b02a4",
     "ui_weapon": "43e15",
     "ui_wxAccount": "70470",
-    "codeVersion": "2.44.2",
+    "codeVersion": "2.50.3",
     "ui_cargoRaid": "5385a",
     "ui_cargoRaidGoldCar": "a9adb",
     "ui_cargoRaidRoad": "3a136",

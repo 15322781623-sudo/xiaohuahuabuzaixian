@@ -141,12 +141,13 @@
     try {
       const xhr = new XMLHttpRequest();
       const response = await new Promise((resolve, reject) => {
-        xhr.open('POST', '/api/manifest?platform=wx&version=2.44.2-wx', false);
+        // ★ v9.4: 与 boot.js 同渠道（官方 H5 端点）+ 空 JSON body，否则服务端按旧渠道回包/报解析错误
+        xhr.open('POST', '/api/manifest?platform=hortor&version=0.1.0-androidh5', false);
         xhr.setRequestHeader('Content-Type', 'application/json;charset=UTF-8');
         xhr.onload = () => resolve(xhr.response);
         xhr.onerror = reject;
         xhr.timeout = 5000;
-        xhr.send('');
+        xhr.send('{}');
       });
       
       const data = JSON.parse(response);

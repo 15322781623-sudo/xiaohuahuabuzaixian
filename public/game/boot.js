@@ -1,13 +1,29 @@
-// boot.js - 肝王之王 v9.3 (force-reload-20260830) - 修复 manifest platform=hortor
+// boot.js - 肝王之王 v9.4 (manifest-androidh5-20261016) - 修复游戏版本号获取（账号登录）
 // ★ 替代 main.2a00e.js 中阻塞的 async boot()
 // ★ v9.2: 深度预热调用 cc.game.run() 预加载登录场景，点击进入瞬间显示
+// ★ v9.4: manifest 请求渠道改为官方 H5 端点 platform=hortor&version=0.1.0-androidh5
+//   （与「鸟哥之王Pro」APK 的 main.js 一致）：
+//     旧参数 version=0.32.0-android → 服务端按旧渠道回包，codeVersion 停在 2.48.2（1300 条 bundleVers，无 isLast）
+//     新参数 version=0.1.0-androidh5 → 完整最新清单，isLast:true、codeVersion 为最新（实测 v2.50.3，1312 条）
+//   且新渠道的 codeVersion 带 "v" 前缀，必须归一化成 x.y.z 再拼 -wx，否则会得到 "v2.50.3-wx" 的假版本号
 // ★ 兼容：preload=1 行为不变；preload=2 触发深度预热
 
 (function() {
     'use strict';
 
-    console.log('[boot v9.3-force-reload] 启动逻辑初始化...');
-    window.__bootVersion__ = 'v9.3-force-reload';
+    console.log('[boot v9.4-manifest-androidh5] 启动逻辑初始化...');
+    window.__bootVersion__ = 'v9.4-manifest-androidh5';
+
+    /**
+     * ★ v9.4: 归一化 codeVersion
+     * manifest 不同渠道下发的格式不一致：旧渠道 "2.48.2"、新渠道 "v2.50.3"（还可能带 -wx 之类后缀）。
+     * 统一抽出 x.y.z，避免 GAME_VERSION/CODE_VERSION 出现 "v2.50.3-wx" 这种服务端不认的版本号。
+     */
+    function normalizeCodeVersion(raw) {
+        if (!raw) return '';
+        var m = String(raw).match(/(\d+)\.(\d+)\.(\d+)/);
+        return m ? m[1] + '.' + m[2] + '.' + m[3] : '';
+    }
 
     // ========== 1. 从服务器获取最新 bundleVers（带本地缓存） ==========
     function fetchRemoteBundleVers(settings) {
@@ -67,8 +83,10 @@ var FORCE_REMOTE = window.PATCH_FORCE_MANIFEST_REFRESH === true ||
             // ★ v10.5: 服务器要求空 JSON 对象 body '{}' + 可识别的客户端版本号
             //   1) 旧 body JSON.stringify({platform,version}) / '' → code:-1 "指令解析错误"
             //   2) version=2.41.5-wx / 2.43.3 / 2.43.3-android → 响应无 bundleVers (858B)
-            //   3) version=0.32.0-android + body '{}' → 完整 Login_ManifestResp + 最新 bundleVers (35KB)
-            var currentVersion = '0.32.0-android';
+            //   3) version=0.32.0-android + body '{}' → 有 bundleVers 但走旧渠道，codeVersion 停在 2.48.2
+            //   4) ★ v9.4: version=0.1.0-androidh5（官方 H5 端点，同「鸟哥之王Pro」APK）→ isLast:true +
+            //      最新完整清单（实测 codeVersion v2.50.3 / 1312 条 bundleVers）——这才是「正确的游戏版本」
+            var currentVersion = '0.1.0-androidh5';
             var PROXY_URL = '/api/manifest?platform=hortor&version=' + currentVersion;
             var REMOTE_URL = 'https://xxz-xyzw.hortorgames.com/login/manifest?platform=hortor&version=' + currentVersion;
             var REMOTE_ATTEMPTED = false;  // ★ v10.6: 防止递归重试
@@ -95,12 +113,14 @@ var FORCE_REMOTE = window.PATCH_FORCE_MANIFEST_REFRESH === true ||
                     var newCount = Object.keys(settings.bundleVers || {}).length;
                     console.log('[boot v1.0] ✅ Manifest 获取成功! (缓存:', appliedCache ? '已预加载' : '首次', ')');
                     console.log('[boot v1.0]   条目:', oldCount, '→', newCount);
-                    if (bv.codeVersion) {
-                        settings.codeVersion = bv.codeVersion;  // ★ v1.0: 自动同步服务器版本
-                        console.log('[boot v1.0]   ✅ 远程 codeVersion:', bv.codeVersion);
+                    // ★ v9.4: codeVersion 归一化后再用（新渠道带 "v" 前缀：v2.50.3 → 2.50.3）
+                    var remoteVer = normalizeCodeVersion(bv.codeVersion);
+                    if (remoteVer) {
+                        settings.codeVersion = remoteVer;  // ★ v1.0: 自动同步服务器版本
+                        console.log('[boot v1.0]   ✅ 远程 codeVersion:', bv.codeVersion, '→', remoteVer);
                     } else {
                         console.warn('[boot v1.0] ⚠ Manifest 响应中无 codeVersion 字段');
-                        console.warn('[boot v1.0]   原始响应:', JSON.stringify(bv));
+                        console.warn('[boot v1.0]   原始响应 codeVersion:', bv.codeVersion);
                     }
                     return true;
                 }
@@ -191,20 +211,22 @@ var FORCE_REMOTE = window.PATCH_FORCE_MANIFEST_REFRESH === true ||
 
     function lockCodeVersion(settings) {
         var overrideVer = readVersionOverride();
-        var ver = overrideVer ||
-                  settings.codeVersion ||
-                  (typeof globalThis !== 'undefined' && globalThis.CODE_VERSION) ||
-                  (typeof window !== 'undefined' && window.CODE_VERSION) ||
-                  '2.44.2';
+        // ★ v9.4: 所有来源（覆盖值 / manifest / game-defines 静态值）都先归一化成 x.y.z，
+        //   避免 "v2.50.3" 这类带前缀的值污染 GAME_VERSION
+        var ver = normalizeCodeVersion(overrideVer) ||
+                  normalizeCodeVersion(settings.codeVersion) ||
+                  normalizeCodeVersion(typeof globalThis !== 'undefined' && globalThis.CODE_VERSION) ||
+                  normalizeCodeVersion(typeof window !== 'undefined' && window.CODE_VERSION) ||
+                  '2.50.3';
         if (overrideVer) {
             console.log('[boot v1.0] ⚠ 使用手动指定的客户端版本:', overrideVer,
                         '(忽略远程 codeVersion:', settings.codeVersion, ')');
         }
         // ★ 自动版本覆盖: manifest 返回的 codeVersion 优先拼 -wx 后缀（游戏更新后
         //   无需改代码），manifest 失败时退回 game-defines 静态值，再退兜底
-        var gameVer = (settings.codeVersion ? settings.codeVersion + '-wx' : null) ||
+        var gameVer = (ver ? ver + '-wx' : null) ||
                       (typeof globalThis !== 'undefined' && globalThis.GAME_VERSION) ||
-                      '2.43.3-wx';
+                      '2.50.3-wx';
         var commitId = (typeof globalThis !== 'undefined' && globalThis.COMMIT_ID) || '';
 
         try { delete globalThis.CODE_VERSION; } catch(e) {}

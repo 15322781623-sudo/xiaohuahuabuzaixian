@@ -5,18 +5,20 @@ async function debugManifestAPI() {
     console.log('   🧪 Manifest API 调试工具 v1.0');
     console.log('═══════════════════════════════════════════\n');
     
-    const version = '2.44.2-wx';
+    // ★ v9.4: 与 boot.js 同渠道（官方 H5 端点 0.1.0-androidh5）+ 空 JSON body
+    const platform = 'hortor';
+    const version = '0.1.0-androidh5';
     const url = '/api/manifest';
     
     try {
-        console.log(`📡 请求 URL: ${url}?platform=wx&version=${version}`);
+        console.log(`📡 请求 URL: ${url}?platform=${platform}&version=${version}`);
         
         const response = await fetch(url, {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json;charset=UTF-8'
             },
-            body: JSON.stringify({ platform: 'wx', version })
+            body: '{}'
         });
         
         if (!response.ok) {
