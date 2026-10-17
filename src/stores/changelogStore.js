@@ -14,6 +14,28 @@ export const useChangelogStore = defineStore("changelog", () => {
    */
   const changelogs = ref([
     {
+      version: "v2.57.3",
+      date: new Date().toISOString().split('T')[0],
+      type: "patch",
+      title: "下线「疯狂赛车」整套玩法（俱乐部赛车王 / 智能发车 / 一键收车 / 升级改装 / 赛车状态卡）、一键宝库前3层与4·5层、咸鱼神杯使用卡包、工具页「咸王」，账号设置里的「智能发车预设护卫」一并移除；批量日常页「批量功能」按钮区按页签拆分为 12 个独立组件并异步加载，主文件瘦身 1165 行",
+      features: [
+        "**批量日常页「批量功能」按钮区按页签拆分 + 异步加载**：原先 12 个功能页签（日常 / 福利 / 副本 / 怪异塔 / 资源 / 宠物 / 图鉴 / 俱乐部 / 十殿 / 功法 / 月度 / 消耗活动）共 121 个按钮全部内联在 `BatchDailyTasks.vue` 的模板里（1165 行），单文件膨胀到 28147 行、对应产物 1.4 MB，首屏加载偏慢。现按页签原样搬迁到 `src/components/batch/manualTabs/` 下的 12 个独立组件（`DailyTab` / `WelfareTab` / `DungeonTab` / `WeirdTowerTab` / `ResourceTab` / `PetTab` / `IllustrationTab` / `ClubTab` / `NightmareTab` / `LegacyTab` / `MonthlyTab` / `ConsumeActivityTab`），主页面用 `defineAsyncComponent` 引入，配合 `n-tab-pane` 默认懒渲染 —— **点开某个页签才下载对应 chunk**，主页面按钮区 1165 行压缩到 38 行",
+        "**按钮模板零改动搬迁，功能与交互完全一致**：搬迁不是手工抄写，而是按行号把原模板整段切出，因此 121 个按钮的表达式（含盐场刨地/布阵的内联箭头函数 `() => batchSaltFieldDig({ skipWindowCheck: true })`、竞技场次数动态文案 `一键竞技场战斗{{ currentSettings.arenaFightCount }}次`、推图按钮的 `{{ isAnyPushRunning ? '停止推图' : '批量推图' }}`、玄武奖励领取的下拉结构与灯神/深海挑战两个内嵌弹窗）均保持逐字不变。特别说明：若改用 `taskFunctionMap[key]` 代替原函数引用，会丢失上述内联参数，故一律保留原写法",
+        "**跨组件状态共享走 provide/inject，模板不加任何前缀**：按钮依赖主页面 125 个状态与动作（`isRunning`、`selectedTokens`、`executeManualTaskWithRecord`、各 `openXxxModal` 与 87 个任务函数等），新增 `src/components/batch/manualTaskContext.js` 导出 `MANUAL_TASK_CTX` Symbol（独立成文件以避免主页面与页签组件循环依赖）。主页面在脚本末尾 `provide(MANUAL_TASK_CTX, {...})` 统一注入（放在末尾确保所列成员均已定义，避免 const 暂时性死区报错），各页签组件 `inject` 后**解构为局部变量**，因此模板里的 `isRunning || selectedTokens.length === 0` 等写法无需改成 `ctx.xxx`；注入的是同一批 ref/computed 实例，响应性与跨组件赋值（`showSimplifiedDailyModal = true`、`v-model:show` 双向绑定）均照常工作",
+        "**迁移前的完整性校验**：逐个校验 125 个注入成员在主页面确有定义（63 个来自解构、62 个来自声明）、无一定义晚于 `provide`（TDZ 风险为 0）；再对 12 个组件的模板做反向交叉校验（插值表达式、`:disabled` 等属性绑定、`v-for` 数据源、`v-model:show` 全部纳入扫描），补齐了 `currentSettings` / `isAnyPushRunning` / `genieIdOptions` / `showGenieChallengeModal` / `showDeepSeaChallengeModal` / `deepSeaChallengeForm` 等仅在插值与双向绑定中出现、按钮属性里看不到的成员；最后用 `@vue/compiler-sfc` 逐文件编译 13 个 SFC 全部通过，确保无语法与模板编译错误",
+      ],
+      fixes: [
+        "**移除「疯狂赛车」玩法全套代码**：删除 `tasksCar.js`（智能发车 / 一键收车 / 升级改装的任务工厂）、俱乐部页 `ClubCarKing.vue`（俱乐部赛车王）与批量任务页 `CarTaskCard.vue`；`tasksClub.js` 中 `createTasksClub` 内的 `batchSmartSendCar` / `batchClaimCars`（含内联车辆改装逻辑）同步删除 —— 营地挑战、营地空投、俱乐部签到/捐献等其余俱乐部任务保持原样",
+        "**清理赛车相关界面与配置**：`BatchDailyTasks.vue` 删除「智能发车 / 一键收车 / 升级改装」三个手动执行按钮、任务级「智能发车 - 发车条件」配置卡、全局设置中的「智能发车条件」区块、发车开放时间（周一至周三 6 点后）的跳过判断，以及日常任务分组里的这三项；`TokenCard.vue` 移除账号卡片上的赛车状态区（品质筛选、颜色汇总、点击智能发车）与 `handleCarClick`",
+        "**移除账号设置里的「智能发车预设护卫」**：模板区块（加载俱乐部成员、勾选护卫名单）与脚本侧的 `loadSettingsHelperMembers` / `toggleSettingsHelper`、状态 ref、`helperPresets` 默认值与初始化全部删除",
+        "**移除「一键宝库前3层 / 一键宝库4,5层」**：删除 `tasksDungeon.js` 的 `batchbaoku13` / `batchbaoku45`、手动执行页的两个按钮与残留的空「宝库」标签页、定时任务分组中的空「宝库」分组、`availableTasks` 注册项、`connectionManager.js` 的 `isbaokuActivityOpen` 开关，以及执行前的宝库开放时间跳过判断；玄武活动里的「宝库彩玉」购买不受影响",
+        "**移除「咸鱼神杯使用卡包」**：删除 `tasksStore.js` 的 `saltcup26_openstarpack_use`、手动执行按钮与福利任务分组中的该项，并注销 `saltcup26_openstarpack` 协议注册；**咸鱼神杯竞猜（报名 / 押注 / 竞猜信息）保持不变**",
+        "**移除「咸王」功能**：删除工具页 `BossTower.vue` 与首页状态栏的咸王入口（`GameStatus.vue` 不再查询与展示咸王数据），`TokenCard.vue` 的塔信息刷新同步去掉咸王部分",
+        "**清理残留常量与导出**：`constants.js` 删除车辆研究消耗表 `CarresearchItem`、`smartDeparture*` 全局默认项及赛车/宝库任务注册项；`utils/batch/index.js` 不再导出 `createTasksCar`；`carUtils.js` 保留（账号卡片仍用它归一化车辆数据显示）",
+        "**兼容旧数据**：已保存的定时任务与账号设置里残留的赛车 / 宝库 / 卡包 / 预设护卫字段不再被读取，也不影响再次保存（多余字段直接忽略），无需手动清理历史配置",
+      ],
+    },
+    {
       version: "v2.57.2",
       date: new Date().toISOString().split('T')[0],
       type: "patch",

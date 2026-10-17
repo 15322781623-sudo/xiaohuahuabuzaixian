@@ -413,70 +413,7 @@
             <span class="closed-tip-text">怪异塔仅在黑市周开放（每周五12点至下周四24点）</span>
           </div>
         </div>
-        <!-- 赛车状态 -->
-        <div class="car-status-container">
-          <div class="car-status-header" :title="isCarExpanded ? '点击最小化' : '点击展开'" @click.stop="toggleCar">
-            <img class="tag-icon tag-icon-img" src="/icons/疯狂赛车.png" alt="赛车">
-            <span class="tag-text">赛车</span>
-            <span class="expand-icon">{{ isCarExpanded ? '▼' : '▶' }}</span>
-            <img class="refresh-icon refresh-icon-img" title="点击刷新赛车状态" @click.stop="refreshCarInfo" src="/icons/刷新.png" alt="刷新">
-            <span v-if="carStatus.isLoading && isCarExpanded" class="loading-indicator">
-              <span class="loading-dot"></span>
-              <span class="loading-dot"></span>
-              <span class="loading-dot"></span>
-            </span>
-          </div>
-          <div v-if="isCarExpanded">
-            <div v-if="!carStatus.isLoading" class="car-grid">
-              <!-- 显示前4个赛车的状态 -->
-              <div
-                v-for="(car, index) in carStatus.cars.slice(0, 4)"
-                :key="car.id"
-                class="car-item"
-                style="cursor: pointer;"
-                :class="{
-                  'car-available': car.isAvailable,
-                  'car-on-mission': car.isOnMission,
-                  'car-claimable': car.isClaimable,
-                  'car-completed': car.isCompleted,
-                }"
-                :title="car.isCompleted ? '今日已完成' : car.isAvailable ? '点击智能发车' : car.isClaimable ? '点击领取奖励' : '任务进行中'"
-                @click.stop="handleCarClick(car, index + 1)"
-              >
-                <div class="car-number">{{ index + 1 }}</div>
-                <div class="car-status-text">{{ car.status }}</div>
-                <div v-if="car.isOnMission" class="car-time">{{ car.formattedTime }}</div>
-              </div>
-              <!-- 如果赛车数量少于4，显示占位符 -->
-              <div
-                v-for="index in Math.max(0, 4 - carStatus.cars.length)"
-                :key="`placeholder-${index}`"
-                class="car-item car-placeholder"
-              >
-                <div class="car-number">{{ carStatus.cars.length + index }}</div>
-                <div class="car-status-text">未解锁</div>
-              </div>
-            </div>
-            <div v-else class="loading-container">
-              <div class="loading-spinner"></div>
-              <div class="loading-text">获取赛车状态中...</div>
-            </div>
-            <div v-if="!carStatus.isLoading" class="car-summary">
-              <div class="summary-item">
-                <span class="label">总发车:</span>
-                <span class="value success">{{ carStatus.sendCnt }}/4</span>
-              </div>
-              <div class="summary-item">
-                <span class="label">刷新剩余:</span>
-                <span class="value primary">{{ carStatus.refreshTickets }}</span>
-              </div>
-              <div class="summary-item">
-                <span class="label">可收车辆:</span>
-                <span class="value warning">{{ carStatus.claimableCars }}</span>
-              </div>
-            </div>
-          </div>
-        </div>
+        <!-- 赛车状态（疯狂赛车功能已移除） -->
       </div>
 
     <!-- 每日任务进度 -->
@@ -532,7 +469,7 @@
 </template>
 
 <script setup>
-import { createCarManager, normalizeCars } from "@/utils/batch/carUtils.js";
+import { normalizeCars } from "@/utils/batch/carUtils.js";
 import { pickArenaTargetId, getTodayStartSec } from "@/utils/batch/connectionManager.js";
 import { createPushMapRunner } from "@/utils/batch/pushMapRunner";
 import {
@@ -4841,130 +4778,7 @@ const startOneClickAnswer = async () => {
   }
 };
 
-// 处理车辆点击事件（智能发车/领取奖励）
-const handleCarClick = async (car, carNumber) => {
-  if (!isConnected.value && !isConnecting.value) {
-    message.warning("请先连接Token");
-    return;
-  }
-
-  try {
-    if (car.isClaimable) {
-      // 可收取状态，领取奖励
-      addLog({
-        time: new Date().toLocaleTimeString(),
-        message: `开始领取车辆${carNumber}的奖励...`,
-        type: "info",
-      });
-
-      await tokenStore.sendGameMessage(props.token.id, "car_claim", { carId: String(car.id) }, { usePromise: true, timeout: 10000 });
-
-      addLog({
-        time: new Date().toLocaleTimeString(),
-        message: `车辆${carNumber}奖励领取成功`,
-        type: "success",
-      });
-
-      // 领取赛车奖励后只刷新赛车信息（不需要刷新角色、俱乐部等无关数据）
-      await tokenStore.sendMessageWithPromise(props.token.id, "car_getrolecar", {}, 10000);
-
-      // 5秒后自动关闭日志显示（不清空日志，只隐藏）
-      autoCloseLogs();
-    } else if (car.isAvailable) {
-      // 可用状态，智能发车
-      addLog({
-        time: new Date().toLocaleTimeString(),
-        message: `开始车辆${carNumber}智能发车...`,
-        type: "info",
-      });
-
-      // 使用与批量日常相同的智能发车逻辑
-      // 从localStorage读取用户的自定义设置
-      let batchSettings;
-      try {
-        const settingsRaw = localStorage.getItem(`daily-settings:${props.token.id}`);
-        if (settingsRaw) {
-          const savedSettings = JSON.parse(settingsRaw);
-          // 使用保存的设置,如果不存在则使用默认值
-          batchSettings = {
-            carMinColor: savedSettings.carMinColor ?? 3,
-            useGoldRefreshFallback: savedSettings.useGoldRefreshFallback ?? false,
-            smartDepartureEnabled: savedSettings.smartDepartureEnabled ?? true,
-            smartDepartureGoldThreshold: savedSettings.smartDepartureGoldThreshold ?? 0,
-            smartDepartureRecruitThreshold: savedSettings.smartDepartureRecruitThreshold ?? 0,
-            smartDepartureJadeThreshold: savedSettings.smartDepartureJadeThreshold ?? 0,
-            smartDepartureTicketThreshold: savedSettings.smartDepartureTicketThreshold ?? 0,
-          };
-        } else {
-          // 没有保存的设置,使用默认值
-          batchSettings = {
-            carMinColor: 3,
-            useGoldRefreshFallback: false,
-            smartDepartureEnabled: true,
-            smartDepartureGoldThreshold: 0,
-            smartDepartureRecruitThreshold: 0,
-            smartDepartureJadeThreshold: 0,
-            smartDepartureTicketThreshold: 0,
-          };
-        }
-      } catch (error) {
-        console.error("读取账号设置失败,使用默认值:", error);
-        // 出错时使用默认值
-        batchSettings = {
-          carMinColor: 3,
-          useGoldRefreshFallback: false,
-          smartDepartureEnabled: true,
-          smartDepartureGoldThreshold: 0,
-          smartDepartureRecruitThreshold: 0,
-          smartDepartureJadeThreshold: 0,
-          smartDepartureTicketThreshold: 0,
-        };
-      }
-
-      // 创建车辆管理器
-      const carManager = createCarManager({
-        tokenStore,
-        connectionManager: {
-          ensureConnection: async () => {}, // 账号卡片已连接，不需要重新连接
-          closeConnection: () => {}, // 账号卡片不需要关闭连接
-        },
-        batchSettings,
-        addLog,
-      });
-
-      // 获取车辆列表
-      const carInfoRes = await tokenStore.sendGameMessage(props.token.id, "car_getrolecar", {}, { usePromise: true, timeout: 10000 });
-      const carList = normalizeCars(carInfoRes?.body ?? carInfoRes);
-
-      // 找到当前车辆
-      const currentCar = carList.find((c) => c.id === car.id);
-      if (!currentCar) {
-        throw new Error("车辆信息获取失败");
-      }
-
-      // 调用智能发车
-      await carManager.smartSendCar(
-        props.token.id,
-        props.token,
-        [props.token],
-        { [props.token.id]: "running" },
-        { value: false },
-      );
-
-      // 发车后只刷新赛车信息（不需要刷新角色、俱乐部等无关数据）
-      await tokenStore.sendMessageWithPromise(props.token.id, "car_getrolecar", {}, 10000);
-
-      // 5秒后自动关闭日志显示（不清空日志，只隐藏）
-      autoCloseLogs();
-    }
-  } catch (error) {
-    addLog({
-      time: new Date().toLocaleTimeString(),
-      message: `车辆${carNumber}操作失败: ${error.message}`,
-      type: "error",
-    });
-  }
-};
+// 处理车辆点击事件（智能发车/领取奖励）—— 疯狂赛车功能已移除，逻辑随 ClubCarKing / tasksCar 一并删除
 
 // 处理挂机操作 - 使用与批量领取挂机相同的逻辑
 const handleHangUp = async () => {

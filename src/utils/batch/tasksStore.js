@@ -16,6 +16,10 @@ import {
   resolveStarChallengeCommandDelay,
 } from "@/utils/batch/starChallengeSettings";
 
+// 商店配置对象集中在 shopConfigs.js（主页面与页签组件直接引用，避免静态依赖本模块）
+import { saltCrystalShopConfig, apexShopConfig, saltIngotShopConfig } from "@/utils/batch/shopConfigs.js";
+export { saltCrystalShopConfig, apexShopConfig, saltIngotShopConfig } from "@/utils/batch/shopConfigs.js";
+
 /**
  * 创建商店类任务执行器
  * @param {object} deps - 依赖项
@@ -531,26 +535,6 @@ export function createTasksStore(deps) {
     shouldStop.value = false;
   };
 
-  /**
-   * 盐晶商店多选购买
-   * 根据 saltCrystalShopConfig 配置购买商品
-   * 配置格式: [{ id: 202, name: "红玉", count: 5 }, ...]
-   */
-  const saltCrystalShopConfig = ref([
-    { id: 201, name: "四圣蓝玉", count: 0, limit: 60, cost: 10 },
-    { id: 202, name: "四圣红玉", count: 5, limit: 50, cost: 10 },
-    { id: 203, name: "成长脆饼", count: 0, limit: 60, cost: 10 },
-    { id: 204, name: "幻彩灵果", count: 0, limit: 60, cost: 10 },
-    { id: 205, name: "斑点蛋", count: 5, limit: 5, cost: 1 },
-  ]);
-
-// 逐鹿商店购买配置
-const apexShopConfig = ref([
-    { id: 1, name: "饼干", count: 0, limit: 25, cost: 20, itemType: "currency", itemId: 16002 },
-    { id: 2, name: "幻彩灵果", count: 0, limit: 75, cost: 20, itemType: "currency", itemId: 16002 },
-    { id: 3, name: "四圣转换镜", count: 0, limit: 1, cost: 1500, itemType: "currency", itemId: 16002 },
-  ]);
-
   const salt_crystal_shop_buy = async () => {
     if (selectedTokens.value.length === 0) return;
 
@@ -879,19 +863,6 @@ const apexShopConfig = ref([
     isRunning.value = false;
     shouldStop.value = false;
   };
-
-  /**
-   * 盐锭商店多选购买
-   * 根据 saltIngotShopConfig 配置购买商品
-   */
-  const saltIngotShopConfig = ref([
-    { id: 1, name: "皮肤币", count: 0, limit: 5, cost: 2 },
-    { id: 2, name: "军团币", count: 0, limit: 1, cost: 100 },
-    { id: 3, name: "进阶石", count: 0, limit: 1, cost: 100 },
-    { id: 4, name: "精铁", count: 0, limit: 1, cost: 100 },
-    { id: 5, name: "白玉", count: 0, limit: 1, cost: 100 },
-    { id: 6, name: "四圣宝珠碎片", count: 1, limit: 1, cost: 40 },
-  ]);
 
   const salt_ingot_shop_buy = async () => {
     if (selectedTokens.value.length === 0) return;
@@ -2621,141 +2592,6 @@ const apexShopConfig = ref([
     shouldStop.value = false;
   };
 
-  /**
-   * 咸鱼神杯使用卡包（循环使用直到报错）
-   * 使用咸鱼神杯的 starpack 功能，循环执行直到出现错误
-   */
-  const saltcup26_openstarpack_use = async () => {
-    if (selectedTokens.value.length === 0)
-      return;
-
-    isRunning.value = true;
-    shouldStop.value = false;
-
-    selectedTokens.value.forEach((id) => {
-      tokenStatus.value[id] = "waiting";
-    });
-
-    await runStreaming(selectedTokens.value, async (tokenId) => {
-      if (shouldStop.value)
-        return;
-
-      tokenStatus.value[tokenId] = "running";
-
-      const token = tokens.value.find((t) => t.id === tokenId);
-      const TASK_TIMEOUT = 900000; // 10分钟超时（循环使用需要更长时间）
-
-      const runTask = async () => {
-        try {
-          addLog({
-            time: new Date().toLocaleTimeString(),
-            message: `=== 开始循环使用咸鱼神杯卡包: ${token.name} ===`,
-            type: "info",
-          });
-
-          await ensureConnection(tokenId);
-
-          let successCount = 0;
-          let lastError = null;
-
-          // 循环使用卡包直到报错
-          while (!shouldStop.value) {
-            try {
-              const result = await tokenStore.sendMessageWithPromise(
-                tokenId,
-                "saltcup26_openstarpack",
-                { packId: 5501, starId: 0, cnt: 1 },
-                batchSettings.defaultCommandTimeout || 5000,
-              );
-
-              if (result && result.error) {
-                // 遇到错误，停止循环
-                lastError = result.error;
-                addLog({
-                  time: new Date().toLocaleTimeString(),
-                  message: `${token.name} 第 ${successCount + 1} 次使用卡包失败: ${lastError}，停止循环`,
-                  type: "warning",
-                });
-                break;
-              } else {
-                successCount++;
-                addLog({
-                  time: new Date().toLocaleTimeString(),
-                  message: `${token.name} 第 ${successCount} 次使用卡包成功`,
-                  type: "success",
-                });
-
-                // 间隔延迟，避免请求过快
-                await new Promise((r) => setTimeout(r, 1000));
-              }
-            } catch (error) {
-              // 捕获异常，停止循环
-              lastError = error.message || "";
-              addLog({
-                time: new Date().toLocaleTimeString(),
-                message: `${token.name} 第 ${successCount + 1} 次使用卡包出错: ${lastError}，停止循环`,
-                type: "warning",
-              });
-              break;
-            }
-          }
-
-          // 最终结果
-          if (successCount > 0) {
-            addLog({
-              time: new Date().toLocaleTimeString(),
-              message: `${token.name} 循环使用卡包结束，成功 ${successCount} 次`,
-              type: successCount > 0 ? "success" : "warning",
-            });
-            tokenStatus.value[tokenId] = "completed";
-          } else {
-            addLog({
-              time: new Date().toLocaleTimeString(),
-              message: `${token.name} 当前卡包数量为0无法使用`,
-              type: "error",
-            });
-            tokenStatus.value[tokenId] = "failed";
-          }
-        } catch (error) {
-          const errorMsg = error.message || "";
-          addLog({
-            time: new Date().toLocaleTimeString(),
-            message: `${token.name} 使用卡包过程出错: ${errorMsg}`,
-            type: "error",
-          });
-          tokenStatus.value[tokenId] = "failed";
-        } finally {
-          tokenStore.closeWebSocketConnection(tokenId);
-          releaseConnectionSlot();
-          addLog({
-            time: new Date().toLocaleTimeString(),
-            message: `${token.name} 连接已关闭  (队列: ${connectionQueue.active}/${batchSettings.maxActive})`,
-            type: "info",
-          });
-        }
-      };
-
-      try {
-        await Promise.race([
-          runTask(),
-          new Promise((_, reject) => setTimeout(() => reject(new Error("任务执行超时（10分钟）")), TASK_TIMEOUT)),
-        ]);
-      } catch (timeoutErr) {
-        addLog({
-          time: new Date().toLocaleTimeString(),
-          message: `${token.name} 使用卡包超时: ${timeoutErr.message}`,
-          type: "warning",
-        });
-        tokenStatus.value[tokenId] = "failed";
-        tokenStore.closeWebSocketConnection(tokenId);
-        releaseConnectionSlot();
-      }
-    });
-
-    currentRunningTokenId.value = null;
-    isRunning.value = false;
-    shouldStop.value = false;
-  };
 
   /**
    * 批量逐鹿盐山竞猜
@@ -6953,7 +6789,6 @@ const apexShopConfig = ref([
     legion_buy_store_items,
     weeklyMarketBuy,
     batch_mail_claim_and_cleanup,
-    saltcup26_openstarpack_use,
     batchSaltCupBet,
     getSaltCupBetInfo,
     batchApexGuess,

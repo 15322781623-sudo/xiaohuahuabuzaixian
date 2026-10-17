@@ -80,8 +80,6 @@
     <!-- 洗练助手（提取组件） -->
     <RefineHelperCard v-if="activeSection === 'tools'"></RefineHelperCard>
 
-    <!-- 咸王宝库（提取组件） -->
-    <BossTower v-if="activeSection === 'tools'"></BossTower>
     <!-- 俱乐部排位（暂时隐藏） -->
     <div
       v-if="ENABLE_LEGION_MATCH && activeSection === 'club'"
@@ -157,9 +155,8 @@
       </div>
     </div>
 
-    <!-- 俱乐部信息与疯狂赛车（同级卡片，仅俱乐部分区） -->
+    <!-- 俱乐部信息（仅俱乐部分区） -->
     <ClubInfo v-if="activeSection === 'club'"></ClubInfo>
-    <ClubCarKing v-if="activeSection === 'club'"></ClubCarKing>
 
     <!-- 消耗活动（占2列宽度） -->
     <ConsumeActivityCard v-show="activeSection === 'activity'" :active-section="activeSection" class="wide-card"></ConsumeActivityCard>
@@ -416,7 +413,6 @@ import ConsumeActivityCard from "./cards/ConsumeActivityCard.vue";
 import RefineHelperCard from "./cards/RefineHelperCard.vue";
 import TowerStatus from "./Tower/TowerStatus.vue";
 import WeirdTowerStatus from "./Tower/WeirdTowerStatus.vue";
-import BossTower from "./Tower/BossTower.vue";
 import PeachInfo from "./Club/PeachInfo.vue";
 import CampBattleReport from "./Club/CampBattleReport.vue";
 import BeaconAttackReport from "./Club/BeaconAttackReport.vue";

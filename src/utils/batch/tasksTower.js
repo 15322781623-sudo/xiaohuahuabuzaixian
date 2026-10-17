@@ -15,18 +15,8 @@ import {
   deriveAnnivPrefix,
 } from "@/utils/skinChallengeActId";
 
-/**
- * 周年庆换皮活动可勾选子项（对应 anniversaryActivity 的 selectedItems）
- * 手动执行弹窗与定时任务配置卡片均以此为勾选项来源；
- * ⚠️ 数组顺序 = 实际执行顺序：换皮闯关 → 免费礼包/累计奖励 → 生日祝福 → 换皮寻宝
- *   （换皮寻宝按背包「乐普」数量循环发射，放在生日祝福之后执行）
- */
-export const ANNIVERSARY_ACTIVITY_ITEMS = [
-  { key: "skinChallenge", label: "换皮闯关" },
-  { key: "gifts", label: "免费礼包/累计奖励" },
-  { key: "celebrate", label: "生日祝福" },
-  { key: "skinTreasure", label: "换皮寻宝" },
-];
+// 子活动勾选项常量集中定义在 taskItems.js（主页面与页签组件直接引用）
+export { ANNIVERSARY_ACTIVITY_ITEMS } from "@/utils/batch/taskItems.js";
 
 /**
  * 创建爬塔类任务执行器

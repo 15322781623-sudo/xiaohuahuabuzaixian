@@ -13,22 +13,8 @@ export * from "./cronUtils.js";
 // Log utilities
 export * from "./logUtils.js";
 
-export { createTasksArena } from "./tasksArena.js";
-export { createTasksBottle } from "./tasksBottle.js";
-export { createTasksCar } from "./tasksCar.js";
-export { createTasksClub } from "./tasksClub.js";
-export { createTasksDungeon } from "./tasksDungeon.js";
-export {
-  createTasksFilm,
-  FILM_CLAIM_ITEMS,
-  DEFAULT_FILM_CLAIM_ITEMS,
-  FILM_SHOP_GOODS,
-} from "./tasksFilm.js";
 // Task factories
-export { createTasksHangUp } from "./tasksHangUp.js";
-export { createTasksItem } from "./tasksItem.js";
-export { createTasksLegacy } from "./tasksLegacy.js";
-export { createTasksSaltField } from "./tasksSaltField.js";
-export { createTasksStore } from "./tasksStore.js";
-export { createTasksTower, ANNIVERSARY_ACTIVITY_ITEMS } from "./tasksTower.js";
-export { createTasksXuanwu } from "./tasksXuanwu.js";
+// 注意：各任务模块（tasksXxx.js）不再从本入口 re-export。
+// 批量日常页已改为按需懒加载（import() 直接指向模块文件），若在此转出，
+// 会形成静态依赖链、把全部任务模块拖进首屏。需要用到具体任务模块时，
+// 请直接 `import ... from "@/utils/batch/tasksXxx.js"`。

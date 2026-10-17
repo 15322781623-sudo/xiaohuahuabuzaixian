@@ -35,6 +35,15 @@ import {
 } from "@/utils/batch/delayManager";
 import { extractActivityMap } from "@/utils/consumeActivityManager";
 
+// 可勾选项常量集中定义在 taskItems.js；商店配置对象集中在 shopConfigs.js（主页面与页签组件直接引用）
+export {
+  FILM_SHOP_GOODS,
+  FILM_CLAIM_ITEMS,
+  DEFAULT_FILM_CLAIM_ITEMS,
+} from "@/utils/batch/taskItems.js";
+import { filmShopConfig } from "@/utils/batch/shopConfigs.js";
+export { filmShopConfig } from "@/utils/batch/shopConfigs.js";
+
 /** 道具 ID：胶卷（放入相片消耗） / 满天星（胶卷商店消耗） */
 const FILM_ITEM_ID = 5290;
 const STAR_ITEM_ID = 5293;
@@ -93,38 +102,6 @@ export const FILM_TASK_MISSIONS = [
   { seq: 13, label: "扭蛋抽奖2次" },
   { seq: 14, label: "扭蛋抽奖3次" },
 ];
-
-/**
- * 胶卷商店可购买商品（末位序号 + 限购次数 + 单价，抓包 2026-10-16）
- * cost = 每次购买消耗的满天星(5293)数量；quantity 固定为 1
- *   斑点蛋 5 满天星/个、成长饼干 10、幻彩灵果 10、白玉 10、彩玉 15、灵贝 25、珍珠 25
- */
-export const FILM_SHOP_GOODS = [
-  { seq: 11, limit: 5, cost: 5, name: "斑点蛋" },
-  { seq: 12, limit: 20, cost: 10, name: "成长饼干" },
-  { seq: 13, limit: 10, cost: 10, name: "幻彩灵果" },
-  { seq: 14, limit: 50, cost: 10, name: "白玉" },
-  { seq: 15, limit: 50, cost: 15, name: "彩玉" },
-  { seq: 16, limit: 10, cost: 25, name: "灵贝" },
-  { seq: 17, limit: 5, cost: 25, name: "珍珠" },
-];
-
-/**
- * 「胶卷领取」可勾选子项（手动执行弹窗与定时任务配置卡片共用同一份定义）
- * ⚠️ 数组顺序 = 实际执行顺序：领取任务奖励 → 放入胶卷 → 出片领奖 → 胶卷商店
- * defaultSelected=false 的项（胶卷商店会消耗满天星）默认不勾选，需手动开启
- */
-export const FILM_CLAIM_ITEMS = [
-  { key: "taskReward", label: "领取任务奖励" },
-  { key: "putIn", label: "放入胶卷" },
-  { key: "claimPhoto", label: "出片领奖" },
-  { key: "shop", label: "胶卷商店(消耗满天星)", defaultSelected: false },
-];
-
-/** 默认勾选的子项（胶卷商店默认不勾选，避免误消耗满天星） */
-export const DEFAULT_FILM_CLAIM_ITEMS = FILM_CLAIM_ITEMS
-  .filter((it) => it.defaultSelected !== false)
-  .map((it) => it.key);
 
 /**
  * 商店条目「当日已购次数」：{ [goodsId]: 次数 }
@@ -285,17 +262,6 @@ export function createTasksFilm(deps) {
     const node = items[String(itemId)] ?? items[itemId];
     return Number(node?.quantity ?? node?.num ?? node?.count ?? 0);
   };
-
-  /** 胶卷商店商品勾选配置（手动执行弹窗直接绑定本 ref，带单价供弹窗显示 / 计算预计消耗） */
-  const filmShopConfig = ref(
-    FILM_SHOP_GOODS.map((g) => ({
-      seq: g.seq,
-      name: g.name,
-      limit: g.limit,
-      cost: g.cost,
-      count: 0,
-    })),
-  );
 
   /**
    * 解析本次要购买的商品清单

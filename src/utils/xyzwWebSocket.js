@@ -586,8 +586,7 @@ export function registerDefaultCommands(reg) {
     // 竞技大厅（逐鹿盐山）
     .register("apex_taskclaim", { confId: 1 })
 
-    // 咸鱼神杯
-    .register("saltcup26_openstarpack", { packId: 5501, starId: 0, cnt: 1 })
+    // 咸鱼神杯（卡包使用功能已移除，保留竞猜）
     .register("SaltCup26_GetBetInfo")
     .register("saltcup26_placebet", { matchId: "", pick: 1 })
 

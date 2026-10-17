@@ -248,6 +248,35 @@ export default defineConfig(async () => {
           comments: false,      // 移除注释
         },
       },
+      rollupOptions: {
+        output: {
+          /**
+           * 手动分包：原先批量日常页对应的 chunk 高达 1.4MB（任务模块、协议层、
+           * 账号卡片等全部静态打在一起），首屏必须整包下载完才能渲染。
+           * 这里按「变更频率 + 复用范围」拆成若干 chunk：
+           *   - vue/naive-ui 等三方库几乎不变，拆出后长期命中缓存；
+           *   - 协议层被多个页面共用，单独抽出可跨页面复用；
+           *   - 任务模块按模块名各自成块，配合页面内的懒加载（用到才下载）。
+           */
+          manualChunks(id) {
+            if (!id.includes("node_modules")) {
+              // 业务代码：协议层单独一块（多页面共用）
+              if (/src[\\/]utils[\\/](xyzwWebSocket|bonProtocol|xyzwLegionWarWebSocket|readable-xyzw-ws)\.js/.test(id)) {
+                return "protocol";
+              }
+              return undefined;
+            }
+            // 三方依赖
+            if (/node_modules[\\/](vue|@vue|pinia|vue-router|@vueuse)[\\/]/.test(id)) return "vendor-vue";
+            if (/node_modules[\\/](naive-ui|@css-render|seemly|treemate|css-render|evtd|vooks|vdirs|date-fns|date-fns-tz|async-validator|highlight\.js|vueuc|lodash-es|lodash)[\\/]/.test(id)) return "vendor-ui";
+            if (/node_modules[\\/](echarts|@intlify|unocss)[\\/]/.test(id)) return "vendor-ui";
+            if (/node_modules[\\/](p-queue|eventemitter3|localforage|idb|spark-md5|crypto-js|js-base64|lz)[\\/]/.test(id)) return "vendor-util";
+            return "vendor";
+          },
+        },
+      },
+      // 拆分后单块上限提示（默认 500kB）
+      chunkSizeWarningLimit: 700,
     },
     server: {
       port: 3000,

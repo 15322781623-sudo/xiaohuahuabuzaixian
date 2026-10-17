@@ -321,1223 +321,40 @@
           <div v-if="isBatchFunctionsExpanded">
           <n-tabs type="line" animated>
             <n-tab-pane name="daily" tab="日常">
-              <n-space>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('claimHangUpRewards', '领取挂机', claimHangUpRewards)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  领取挂机
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('batchAddHangUpTime', '一键加钟', batchAddHangUpTime)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  一键加钟
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('batchHangUpUpgrade', '挂机升级', () => batchHangUpUpgrade())"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  挂机升级
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('resetBottles', '重置罐子', resetBottles)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  重置罐子
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('batchlingguanzi', '一键领取罐子', batchlingguanzi)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  一键领取罐子
-                </n-button>
-
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('batchStudy', '一键答题', batchStudy)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  一键答题
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('batchStudyClaimReward', '答题奖励领取', batchStudyClaimReward)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  答题奖励领取
-                </n-button>
-                <n-button-group size="small">
-                  <n-button
-                    @click="executeArenaFight"
-                    :disabled="
-                      isRunning || selectedTokens.length === 0 || !isarenaActivityOpen
-                    "
-                  >
-                    一键竞技场战斗{{ currentSettings.arenaFightCount }}次
-                  </n-button>
-                  <n-dropdown 
-                    :options="arenaFightCountOptions" 
-                    trigger="click"
-                    @select="handleArenaFightCountSelect"
-                  >
-                    <n-button 
-                      :disabled="isRunning || selectedTokens.length === 0 || !isarenaActivityOpen"
-                      style="padding: 0 8px;"
-                    >
-                      <template #icon>
-                        <n-icon><ChevronDown /></n-icon>
-                      </template>
-                    </n-button>
-                  </n-dropdown>
-                </n-button-group>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('batchSmartSendCar', '智能发车', batchSmartSendCar)"
-                  :disabled="
-                    isRunning || selectedTokens.length === 0 || !isCarActivityOpen
-                  "
-                >
-                  智能发车
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('batchClaimCars', '一键收车', batchClaimCars)"
-                  :disabled="
-                    isRunning || selectedTokens.length === 0
-                  "
-                >
-                  一键收车
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('batchCarResearchUpgrade', '升级改装', batchCarResearchUpgrade)"
-                  :disabled="
-                    isRunning || selectedTokens.length === 0 || !isCarActivityOpen
-                  "
-                >
-                  升级改装
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('store_purchase', '一键黑市采购', store_purchase)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  一键黑市采购
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="openBatchPurchaseConfig"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  同步采购清单
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('batch_mail_claim_and_cleanup', '邮箱领取与清理', batch_mail_claim_and_cleanup)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  邮箱领取与清理
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="showSimplifiedDailyModal = true"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  日常精简补齐
-                </n-button>
-                <n-button
-                  size="small"
-                  :type="isAnyPushRunning ? 'error' : 'warning'"
-                  @click="showPushMapModal = true"
-                >
-                  {{ isAnyPushRunning ? '停止推图' : '批量推图' }}
-                </n-button>
-
-              </n-space>
-
-              <!-- 日常精简补齐 - 任务项勾选弹窗 -->
-              <n-modal
-                v-model:show="showSimplifiedDailyModal"
-                preset="card"
-                title="日常精简补齐"
-                style="width: 92%; max-width: 480px"
-              >
-                <n-alert type="info" size="small" style="margin-bottom: 12px;">
-                  不判断活跃度，直接对选中账号执行勾选的精简补齐任务项
-                </n-alert>
-                <n-checkbox-group v-model:value="simplifiedDailySelectedItems">
-                  <n-space vertical>
-                    <n-checkbox
-                      v-for="item in SIMPLIFIED_TASK_ITEMS"
-                      :key="item.key"
-                      :value="item.key"
-                    >
-                      {{ item.label }}
-                    </n-checkbox>
-                  </n-space>
-                </n-checkbox-group>
-                <template #footer>
-                  <n-space justify="end">
-                    <n-button size="small" @click="showSimplifiedDailyModal = false">取消</n-button>
-                    <n-button
-                      size="small"
-                      type="primary"
-                      @click="startSimplifiedDaily"
-                      :disabled="isRunning || simplifiedDailySelectedItems.length === 0"
-                    >
-                      执行
-                    </n-button>
-                  </n-space>
-                </template>
-              </n-modal>
-
+              <DailyTab />
             </n-tab-pane>
             <n-tab-pane name="welfare" tab="福利">
-              <n-space>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('charge_claimaddup_rewards', '积分好礼领取', charge_claimaddup_rewards)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  积分好礼领取
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('collection_claimfreereward', '一键领取珍宝阁', collection_claimfreereward)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  一键领取珍宝阁
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('gacha_drawreward', '免费扭蛋', gacha_drawreward)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  免费扭蛋
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('claim_recruit_welfare', '免费礼包领取', claim_recruit_welfare)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  免费礼包领取
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('pkroom_appoint', '预约直播', pkroom_appoint)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  预约直播
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('saltcup26_openstarpack_use', '咸鱼神杯使用卡包', saltcup26_openstarpack_use)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  咸鱼神杯使用卡包
-                </n-button>
-              </n-space>
+              <WelfareTab />
             </n-tab-pane>
             <n-tab-pane name="dungeon" tab="副本">
-              <n-space>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('climbTower', '一键爬塔', climbTower)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  一键爬塔
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('batchmengjing', '一键梦境', batchmengjing)"
-                  :disabled="
-                    isRunning ||
-                    selectedTokens.length === 0 ||
-                    !ismengjingActivityOpen
-                  "
-                >
-                  一键梦境
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('skinChallenge', '一键换皮闯关', skinChallenge)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  一键换皮闯关
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('skinTreasure', '一键换皮寻宝', skinTreasure)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  一键换皮寻宝
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('newSkinChallenge', '新区一键换皮闯关', newSkinChallenge)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  新区一键换皮闯关
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('newSkinTreasure', '新区一键换皮寻宝', newSkinTreasure)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  新区一键换皮寻宝
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="openAnniversaryModal"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  周年庆换皮活动 ▾
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="openFilmModal"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  🎞 胶卷领取
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('batchClaimPeachTasks', '一键领取蟠桃园任务', batchClaimPeachTasks)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  一键领取蟠桃园任务
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('batchBuyDreamItems', '一键购买梦境商品', batchBuyDreamItems)"
-                  :disabled="
-                    isRunning ||
-                    selectedTokens.length === 0 ||
-                    !ismengjingActivityOpen
-                  "
-                >
-                  一键购买梦境商品
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="openGenieChallengeModal"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  灯神挑战
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="openDeepSeaChallengeModal"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  深海挑战
-                </n-button>
-              </n-space>
-
-              <n-modal
-                v-model:show="showGenieChallengeModal"
-                preset="card"
-                title="🧞 灯神挑战"
-                style="width: 420px;"
-                :mask-closable="false"
-              >
-                <div style="padding: 4px 2px;">
-                  <div style="font-size: 12px; line-height: 1.6; color: #e6a23c; background: rgba(230,162,60,0.12); border: 1px solid rgba(230,162,60,0.35); border-radius: 4px; padding: 8px 10px; margin-bottom: 14px;">
-                    请先在游戏内设置好灯神阵容，并在灯神挑战界面进行预设阵容调整后挑战一次。后续通过账号设置中的"灯神预设阵容"选择阵容，再勾选对应势力进行挑战。
-                  </div>
-                  <div style="margin-bottom: 14px;">
-                    <div style="font-size: 14px; font-weight: 600; margin-bottom: 8px;">选择挑战势力</div>
-                    <n-checkbox-group v-model:value="genieChallengeForm.genieIds">
-                      <n-space>
-                        <n-checkbox v-for="g in genieIdOptions" :key="g.value" :value="g.value" size="large">{{ g.label }}</n-checkbox>
-                      </n-space>
-                    </n-checkbox-group>
-                    <n-alert v-if="genieChallengeForm.genieIds.length === 0" type="warning" size="small" style="margin-top: 8px;">
-                      请至少勾选一个势力
-                    </n-alert>
-                  </div>
-                  <div style="margin-bottom: 8px;">
-                    <div style="font-size: 14px; font-weight: 600; margin-bottom: 8px;">每日挑战总次数上限</div>
-                    <n-input-number v-model:value="genieChallengeForm.dailyLimit" :min="1" :max="99" style="width: 100%;" />
-                  </div>
-                  <div style="font-size: 12px; color: var(--text-secondary); margin-top: 10px;">
-                    灯神玩法要求上阵 5 名该国武将。使用账号设置中的"灯神预设阵容"，所有势力共用该队（若与该国阵营不符服务器会拒绝）。从当前进度层开始逐层挑战，直到失败/通关/今日次数用尽（默认每日 10 次，魏蜀吴群共享）。
-                  </div>
-                  <div style="margin-top: 16px; display: flex; justify-content: flex-end; gap: 8px;">
-                    <n-button size="small" @click="showGenieChallengeModal = false">取消</n-button>
-                    <n-button
-                      size="small"
-                      type="primary"
-                      :disabled="isRunning || selectedTokens.length === 0 || genieChallengeForm.genieIds.length === 0"
-                      @click="startGenieChallengeModal"
-                    >
-                      开始挑战
-                    </n-button>
-                  </div>
-                </div>
-              </n-modal>
-
-              <n-modal
-                v-model:show="showDeepSeaChallengeModal"
-                preset="card"
-                title="🌊 深海挑战"
-                style="width: 420px;"
-                :mask-closable="false"
-              >
-                <div style="padding: 4px 2px;">
-                  <div style="font-size: 12px; line-height: 1.6; color: #409eff; background: rgba(64,158,255,0.1); border: 1px solid rgba(64,158,255,0.35); border-radius: 4px; padding: 8px 10px; margin-bottom: 14px;">
-                    深海灯神不限阵营，任意阵容均可挑战。请先在游戏内设置好深海阵容，后续通过账号设置中的"灯神预设阵容"选择该预设槽，将按此阵容逐层挑战深海（最高 10 层）。
-                  </div>
-                  <div style="margin-bottom: 8px;">
-                    <div style="font-size: 14px; font-weight: 600; margin-bottom: 8px;">每周挑战次数上限（默认 10 次，每周一刷新）</div>
-                    <n-input-number v-model:value="deepSeaChallengeForm.weeklyLimit" :min="1" :max="99" style="width: 100%;" />
-                  </div>
-                  <div style="font-size: 12px; color: var(--text-secondary); margin-top: 10px;">
-                    使用账号设置中单独配置的"深海预设阵容"（阵容 1-6，与灯神预设阵容相互独立）挑战深海灯神（genieId=5）。从当前进度层开始逐层挑战，直到通关第 10 层 / 本周 10 次挑战次数用尽。
-                  </div>
-                  <div style="margin-top: 16px; display: flex; justify-content: flex-end; gap: 8px;">
-                    <n-button size="small" @click="showDeepSeaChallengeModal = false">取消</n-button>
-                    <n-button
-                      size="small"
-                      type="primary"
-                      :disabled="isRunning || selectedTokens.length === 0"
-                      @click="startDeepSeaChallengeModal"
-                    >
-                      开始挑战
-                    </n-button>
-                  </div>
-                </div>
-              </n-modal>
+              <DungeonTab />
             </n-tab-pane>
             <n-tab-pane name="weirdTower" tab="怪异塔">
-              <n-space>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('climbWeirdTower', '一键爬怪异塔', climbWeirdTower)"
-                  :disabled="
-                    isRunning ||
-                    selectedTokens.length === 0 ||
-                    !isWeirdTowerActivityOpen
-                  "
-                >
-                  一键爬怪异塔
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('batchUseItems', '一键使用怪异塔道具', batchUseItems)"
-                  :disabled="
-                    isRunning ||
-                    selectedTokens.length === 0 ||
-                    !isWeirdTowerItemOpsOpen
-                  "
-                >
-                  一键使用怪异塔道具
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('batchMergeItems', '一键怪异塔合成', batchMergeItems)"
-                  :disabled="
-                    isRunning ||
-                    selectedTokens.length === 0 ||
-                    !isWeirdTowerItemOpsOpen
-                  "
-                >
-                  一键怪异塔合成
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('batchClaimFreeEnergy', '一键领取怪异塔免费道具', batchClaimFreeEnergy)"
-                  :disabled="
-                    isRunning ||
-                    selectedTokens.length === 0 ||
-                    !isWeirdTowerItemOpsOpen
-                  "
-                >
-                  一键领取怪异塔免费道具
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('claim_weird_tower_all', '领取怪异塔宝箱目标特权', claim_weird_tower_all)"
-                  :disabled="
-                    isRunning ||
-                    selectedTokens.length === 0 ||
-                    !isWeirdTowerActivityOpen
-                  "
-                >
-                  领取怪异塔宝箱目标特权
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('claim_weird_tower_pass', '领取怪异塔通行证', claim_weird_tower_pass)"
-                  :disabled="
-                    isRunning ||
-                    selectedTokens.length === 0 ||
-                    !isWeirdTowerActivityOpen
-                  "
-                >
-                  领取怪异塔通行证
-                </n-button>
-              </n-space>
+              <WeirdTowerTab />
             </n-tab-pane>
             <n-tab-pane name="resource" tab="资源">
-              <n-space>
-                <n-button
-                  size="small"
-                  @click="openHelperModal('box')"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  批量开箱
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="openHelperModal('pointsBox')"
-                  :disabled="isRunning || selectedTokens.length === 0 || !isBoxWeeklyActivityOpen"
-                  :title="!isBoxWeeklyActivityOpen ? '仅在宝箱周开放期间可用' : ''"
-                >
-                  一键宝箱周开箱
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('batchOpenDiamondBox', '一键开钻石宝箱', batchOpenDiamondBox)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  一键开钻石宝箱
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="openHelperModal('fragmentPack')"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  一键开碎片礼包
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="openBoxWeeklyRewardModal"
-                  :disabled="isRunning || selectedTokens.length === 0 || !isBoxWeeklyActivityOpen"
-                  :title="!isBoxWeeklyActivityOpen ? '仅在宝箱周开放期间可用' : ''"
-                >
-                  宝箱达标奖励自选大奖
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('batchClaimBoxPointReward', '领取宝箱积分', batchClaimBoxPointReward)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  领取宝箱积分
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="openHelperModal('fish')"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  批量钓鱼
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="openHelperModal('recruit')"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  批量招募
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('legion_storebuygoods', '一键购买四圣碎片', legion_storebuygoods)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  一键购买四圣碎片
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="openHelperModal('weeklyMarket')"
-                  :disabled="isRunning || selectedTokens.length === 0 || !isWeirdTowerActivityOpen"
-                  :title="!isWeirdTowerActivityOpen ? '仅在黑市周开放期间可用' : ''"
-                >
-                  黑市周购买
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('weekly_market_free_gift', '黑市周免费礼包', weekly_market_free_gift)"
-                  :disabled="isRunning || selectedTokens.length === 0 || !isWeirdTowerActivityOpen"
-                  :title="!isWeirdTowerActivityOpen ? '仅在黑市周开放期间可用' : ''"
-                >
-                  黑市周免费礼包
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="openManualBuyModal"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  黑市多选购买
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="openCollectionExchangeModal"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  珍宝阁商店购买
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('legionStoreBuySkinCoins', '一键购买俱乐部5皮肤币', legionStoreBuySkinCoins)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  一键购买俱乐部5皮肤币
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('legion_buy_red_jade', '一键购买5次红玉', legion_buy_red_jade)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  一键购买5次红玉
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('batchGenieSweep', '一键灯神扫荡', batchGenieSweep)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  一键灯神扫荡
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="openSaltCrystalShopModal"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  盐晶商店购买
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="openSaltIngotShopModal"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  盐锭商店购买
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="openApexShopModal"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  逐鹿商店购买
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="openHelperModal('cdk')"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  兑换码领取
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('batchClaimApexRewards', '领取竞技大厅道具', batchClaimApexRewards)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  领取竞技大厅道具
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="openSaltCupBetModal"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  比赛竞猜
-                </n-button>
-              </n-space>
+              <ResourceTab />
             </n-tab-pane>
             <n-tab-pane name="pet" tab="宠物">
-              <n-space>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('legion_buy_spotted_egg', '一键购买斑点蛋', legion_buy_spotted_egg)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  一键购买斑点蛋
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('use_spotted_egg', '使用斑点蛋', use_spotted_egg)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  使用斑点蛋
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('batch_pet_merge', '宠物合成', batch_pet_merge)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  宠物合成
-                </n-button>
-                <n-button
-                  size="small"
-                  type="warning"
-                  secondary
-                  @click="executeManualTaskWithRecord('egg_merge_cycle', '点蛋+合成', egg_merge_cycle)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  🥚 点蛋+合成
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('batch_pet_upgrade', '宠物一键升级', batch_pet_upgrade)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  宠物一键升级
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('claim_pet_book', '宠物领取图鉴奖励', claim_pet_book)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  宠物领取图鉴奖励
-                </n-button>
-              </n-space>
+              <PetTab />
             </n-tab-pane>
             <n-tab-pane name="illustration" tab="图鉴">
-              <n-space>
-                <n-button
-                  size="small"
-                  @click="openHeroFourSaintsModal()"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  英雄四圣升级
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('batchHeroUpgrade', '一键英雄升星', batchHeroUpgrade)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  一键英雄升星
-                </n-button>
-                <n-popover trigger="click" placement="bottom">
-                  <template #trigger>
-                    <n-button
-                      size="small"
-                      :disabled="isRunning || selectedTokens.length === 0"
-                    >
-                      一键图鉴升星 ▾
-                    </n-button>
-                  </template>
-                  <div style="padding: 4px; min-width: 140px;">
-                    <div style="margin-bottom: 8px; font-weight: 500;">选择升星类型：</div>
-                    <n-checkbox-group v-model:value="bookUpgradeTypes">
-                      <n-space vertical :size="4">
-                        <n-checkbox value="hero">英雄升星</n-checkbox>
-                        <n-checkbox value="fish">鱼灵升星</n-checkbox>
-                        <n-checkbox value="skin">皮肤升星</n-checkbox>
-                      </n-space>
-                    </n-checkbox-group>
-                    <n-button
-                      type="primary"
-                      size="small"
-                      block
-                      style="margin-top: 8px;"
-                      :disabled="bookUpgradeTypes.length === 0"
-                      @click="executeBookUpgrade"
-                    >
-                      执行
-                    </n-button>
-                  </div>
-                </n-popover>
-                <n-popover trigger="click" placement="bottom">
-                  <template #trigger>
-                    <n-button
-                      size="small"
-                      :disabled="isRunning || selectedTokens.length === 0"
-                    >
-                      批量图鉴升星 ▾
-                    </n-button>
-                  </template>
-                  <div style="padding: 4px; min-width: 160px;">
-                    <div style="margin-bottom: 8px; font-weight: 500;">选择升星类型：</div>
-                    <n-checkbox-group v-model:value="bookBatchTypes">
-                      <n-space vertical :size="4">
-                        <n-checkbox
-                          v-for="opt in bookBatchTypeOptions"
-                          :key="opt.value"
-                          :value="opt.value"
-                        >
-                          {{ opt.label }}
-                        </n-checkbox>
-                      </n-space>
-                    </n-checkbox-group>
-                    <template v-if="bookBatchTypes.includes('hero')">
-                      <div style="margin-top: 8px; font-weight: 500;">选择阵营（仅英雄图鉴）：</div>
-                      <n-checkbox-group v-model:value="bookBatchClubs">
-                        <n-space vertical :size="4">
-                          <n-checkbox
-                            v-for="opt in bookClubOptions"
-                            :key="opt.value"
-                            :value="opt.value"
-                          >
-                            {{ opt.label }}
-                          </n-checkbox>
-                        </n-space>
-                      </n-checkbox-group>
-                    </template>
-                    <div style="margin-top: 4px; font-size: 12px; color: var(--text-tertiary);">
-                      鱼灵 / 皮肤图鉴按抓包协议使用 club=0 整批升星，不需要选择阵营
-                    </div>
-                    <div style="margin-top: 8px;">
-                      <n-checkbox v-model:checked="bookBatchClaimReward">
-                        升星后领取图鉴奖励
-                      </n-checkbox>
-                    </div>
-                    <div style="margin-top: 8px; display: flex; align-items: center; gap: 6px;">
-                      <span style="font-size: 12px; color: var(--text-secondary); white-space: nowrap;">请求间隔：</span>
-                      <n-input-number
-                        v-model:value="bookBatchDelay"
-                        :min="0"
-                        :max="10000"
-                        :step="100"
-                        size="small"
-                        style="width: 110px;"
-                        placeholder="0"
-                      />
-                      <span style="font-size: 12px; color: var(--text-tertiary);">毫秒</span>
-                    </div>
-                    <div style="margin-top: 4px; font-size: 12px; color: var(--text-tertiary);">
-                      0 = 跟随全局延迟设置；并发数使用批量设置的「最大并发数」
-                    </div>
-                    <n-button
-                      type="primary"
-                      size="small"
-                      block
-                      style="margin-top: 8px;"
-                      :disabled="bookBatchTypes.length === 0 || (bookBatchTypes.includes('hero') && bookBatchClubs.length === 0)"
-                      @click="executeBatchBookUpgrade"
-                    >
-                      执行
-                    </n-button>
-                  </div>
-                </n-popover>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('batchFishUpgrade', '一键鱼灵升星', batchFishUpgrade)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  一键鱼灵升星
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('batchClaimStarRewards', '一键领取图鉴奖励', batchClaimStarRewards)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  一键领取图鉴奖励
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('batchCollectionActivate', '橱窗咸将激活', batchCollectionActivate)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  橱窗咸将激活
-                </n-button>
-              </n-space>
+              <IllustrationTab />
             </n-tab-pane>
             <n-tab-pane name="club" tab="俱乐部">
-              <n-space>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('batchclubsign', '一键俱乐部签到', batchclubsign)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  一键俱乐部签到
-                </n-button>
-                <n-popover trigger="click" placement="bottom">
-                  <template #trigger>
-                    <n-button
-                      size="small"
-                      :disabled="isRunning || selectedTokens.length === 0"
-                    >
-                      报名 ▾
-                    </n-button>
-                  </template>
-                  <div style="padding: 4px; min-width: 160px;">
-                    <div style="margin-bottom: 8px; font-weight: 500;">选择报名类型：</div>
-                    <n-checkbox-group v-model:value="signupTypes">
-                      <n-space vertical :size="4">
-                        <n-checkbox
-                          v-for="opt in signupTypeOptions"
-                          :key="opt.value"
-                          :value="opt.value"
-                        >
-                          {{ opt.label }}
-                        </n-checkbox>
-                      </n-space>
-                    </n-checkbox-group>
-                    <div style="margin-top: 6px; font-size: 12px; color: var(--text-tertiary);">
-                      三项均为独立报名动作，互不影响
-                    </div>
-                    <n-button
-                      type="primary"
-                      size="small"
-                      block
-                      style="margin-top: 8px;"
-                      :disabled="signupTypes.length === 0"
-                      @click="executeSignup"
-                    >
-                      执行
-                    </n-button>
-                  </div>
-                </n-popover>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('batchAirdropChallenge', '营地空投挑战', batchAirdropChallenge)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  营地空投挑战
-                </n-button>
-                <n-popover trigger="click" placement="bottom">
-                  <template #trigger>
-                    <n-button
-                      size="small"
-                      :disabled="isRunning || selectedTokens.length === 0"
-                    >
-                      营地奖励领取 ▾
-                    </n-button>
-                  </template>
-                  <div style="padding: 4px; min-width: 160px;">
-                    <div style="margin-bottom: 8px; font-weight: 500;">选择领取类型：</div>
-                    <n-checkbox-group v-model:value="campClaimTypes">
-                      <n-space vertical :size="4">
-                        <n-checkbox
-                          v-for="opt in campClaimOptions"
-                          :key="opt.value"
-                          :value="opt.value"
-                        >
-                          {{ opt.label }}
-                        </n-checkbox>
-                      </n-space>
-                    </n-checkbox-group>
-                    <div style="margin-top: 6px; font-size: 12px; color: var(--text-tertiary);">
-                      篝火抽奖会消耗抽奖次数，默认不勾选
-                    </div>
-                    <n-button
-                      type="primary"
-                      size="small"
-                      block
-                      style="margin-top: 8px;"
-                      :disabled="campClaimTypes.length === 0"
-                      @click="executeCampClaim"
-                    >
-                      执行
-                    </n-button>
-                  </div>
-                </n-popover>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('batchSaltFieldDig', '盐场刨地', () => batchSaltFieldDig({ skipWindowCheck: true }))"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                  title="手动执行跳过活动时间窗校验（轮转/并发/延迟设置照常生效）；正式活动周六 20:00-21:00 内执行效果一致"
-                >
-                  盐场刨地
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('batchSaltFieldLineup', '盐场布阵', () => batchSaltFieldLineup({ skipWindowCheck: true }))"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                  title="提前进场布阵：每批N个账号并发布阵，一批完成关闭连接后切下一批（手动执行不受20:00-21:00时间窗限制）"
-                >
-                  盐场布阵
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('switchSaltFieldPeachFormation', '盐场蟠桃阵容', handleSwitchSaltFieldPeachFormation)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  盐场蟠桃阵容
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('batchCampChallenge', '营地挑战', batchCampChallenge)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  营地挑战
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="openCampChallengePresetModal"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  营地挑战预设
-                </n-button>
-              </n-space>
+              <ClubTab />
             </n-tab-pane>
             <n-tab-pane name="nightmare" tab="十殿">
-              <n-space>
-                <n-button
-                  size="small"
-                  type="warning"
-                  @click="executeManualTaskWithRecord('batchNightmareChallenge', '十殿阎罗挑战', batchNightmareChallenge)"
-                  :disabled="isRunning"
-                >
-                  十殿阎罗挑战
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('nightmare_draw_lottery', '十殿抽奖', nightmare_draw_lottery)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  十殿抽奖
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('nightmare_claim_book_reward', '十殿抽奖达标奖励', nightmare_claim_book_reward)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  十殿抽奖达标奖励
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('star_drawturntable', '星级抽奖', star_drawturntable)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  星级抽奖
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('batch_star_challenge', '十殿星级挑战', batch_star_challenge)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  十殿星级挑战
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="openStarChallengePresetModal"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                  title="批量设置选中账号的「星级挑战每关强制挑战次数」（0=不启用强制，默认 3）"
-                >
-                  星级挑战预设
-                </n-button>
-                <n-button
-                  size="small"
-                  type="info"
-                  @click="showStarTeamModal = true"
-                >
-                  星级队伍
-                </n-button>
-              </n-space>
+              <NightmareTab />
             </n-tab-pane>
             <n-tab-pane name="legacy" tab="功法">
-              <n-space>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('batchLegacyHangup', '开启残卷挂机', batchLegacyHangup)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  开启残卷挂机
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('batchLegacyClaim', '批量功法残卷领取', batchLegacyClaim)"
-                  :disabled="isRunning || selectedTokens.length === 0 || isLegacyRestricted"
-                  :title="isLegacyRestricted ? '赛季日00:00-12:00为残卷更新时间，禁止操作' : ''"
-                >
-                  批量功法残卷领取
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="showLegacyGiftModal = true"
-                  :disabled="isRunning || selectedTokens.length === 0 || isLegacyRestricted"
-                  :title="isLegacyRestricted ? '赛季日00:00-12:00为残卷更新时间，禁止操作' : ''"
-                >
-                  批量功法残卷赠送
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('batchLegacyClaimGiftTask', '领取残卷赠送奖励', batchLegacyClaimGiftTask)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  领取残卷赠送奖励
-                </n-button>
-              </n-space>
+              <LegacyTab />
             </n-tab-pane>
             <n-tab-pane name="monthly" tab="月度">
-              <n-space>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('batchTopUpFish', '一键钓鱼补齐', batchTopUpFish)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  一键钓鱼补齐
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('batchTopUpArena', '一键竞技场补齐', batchTopUpArena)"
-                  :disabled="
-                    isRunning || selectedTokens.length === 0 || !isarenaActivityOpen
-                  "
-                >
-                  一键竞技场补齐
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="openWarGuessModal"
-                  :disabled="isRunning || selectedTokens.length === 0 || !isWarGuessActivityOpen"
-                  :title="isWarGuessActivityOpen ? '' : warGuessActivityTip"
-                >
-                  月赛助威
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="openApexCheerModal"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  竞技大厅助威
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('claim_guess_coin', '领取助威币', claim_guess_coin)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  领取助威币
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="openLegionStoreModal"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  助威商店多选购买
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="openSaltRoadCheerModal"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  天宫助威
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="openApexGuessModal"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  逐鹿盐山竞猜
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('batchApexGuessClaim', '逐鹿盐山竞猜领奖', batchApexGuessClaim)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  逐鹿盐山竞猜领奖
-                </n-button>
-              </n-space>
+              <MonthlyTab />
             </n-tab-pane>
             <n-tab-pane name="consumeActivity" tab="消耗活动">
-              <n-space>
-                <n-button
-                  size="small"
-                  @click="showConsumeModal = true"
-                  :disabled="isRunning"
-                  type="warning"
-                >
-                  消耗活动
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="showGoldFishStatsModal = true"
-                  :disabled="isRunning"
-                  type="success"
-                  ghost
-                >
-                  🐟 金鱼达标账号统计
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('batchClaimConsumeRewards', '领取消耗活动道具', batchClaimConsumeRewards)"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  领取消耗活动道具
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="openHelperModal('cheer')"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  消耗助威道具
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="requestUseActivityItem"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  使用消耗活动道具
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="openActivityExchangeModal"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  消耗活动兑换购买
-                </n-button>
-                <n-popover trigger="click" placement="bottom">
-                  <template #trigger>
-                    <n-button
-                      size="small"
-                      :disabled="isRunning || selectedTokens.length === 0"
-                    >
-                      玄武活动奖励领取 ▾
-                    </n-button>
-                  </template>
-                  <div style="padding: 4px; min-width: 160px;">
-                    <div style="margin-bottom: 8px; font-weight: 500;">选择领取项：</div>
-                    <n-checkbox-group v-model:value="xuanwuClaimTypes">
-                      <n-space vertical :size="4">
-                        <n-checkbox
-                          v-for="opt in xuanwuClaimOptions"
-                          :key="opt.value"
-                          :value="opt.value"
-                        >
-                          {{ opt.label }}
-                        </n-checkbox>
-                      </n-space>
-                    </n-checkbox-group>
-                    <div style="margin-top: 6px; font-size: 12px; color: var(--text-tertiary);">
-                      累抽奖励在通行证后领取；多次赐福抽奖默认不勾选
-                    </div>
-                    <n-button
-                      type="primary"
-                      size="small"
-                      block
-                      style="margin-top: 8px;"
-                      :disabled="xuanwuClaimTypes.length === 0"
-                      @click="executeXuanwuClaim"
-                    >
-                      执行
-                    </n-button>
-                  </div>
-                </n-popover>
-                <n-button
-                  size="small"
-                  @click="openXuanwuShopModal"
-                  :disabled="isRunning || selectedTokens.length === 0"
-                >
-                  玄武商店多选购买
-                </n-button>
-              </n-space>
-            </n-tab-pane>
-            <n-tab-pane name="baoku" tab="宝库">
-              <n-space>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('batchbaoku13', '一键宝库前3层', batchbaoku13)"
-                  :disabled="
-                    isRunning || selectedTokens.length === 0 || !isbaokuActivityOpen
-                  "
-                >
-                  一键宝库前3层
-                </n-button>
-                <n-button
-                  size="small"
-                  @click="executeManualTaskWithRecord('batchbaoku45', '一键宝库4,5层', batchbaoku45)"
-                  :disabled="
-                    isRunning || selectedTokens.length === 0 || !isbaokuActivityOpen
-                  "
-                >
-                  一键宝库4,5层
-                </n-button>
-              </n-space>
+              <ConsumeActivityTab />
             </n-tab-pane>
           </n-tabs>
           </div>
@@ -2562,49 +1379,6 @@
           </div>
         </div>
 
-        <!-- 智能发车预设护卫成员 -->
-        <div class="st-section">
-          <div
-            class="st-section-title st-section-title-collapsible"
-            :class="{ 'is-collapsed': settingsSections.helperPreset }"
-            @click="toggleSettingsSection('helperPreset')"
-          >
-            <div class="st-section-title-left">
-              <span class="st-section-icon">🚢</span>
-              <span>智能发车预设护卫</span>
-              <span v-if="settingsHelperMembers.length > 0" class="st-section-badge">
-                已选 {{ (currentSettings.helperPresets || []).length }} 人
-              </span>
-            </div>
-            <span class="st-section-toggle" :class="{ 'is-collapsed': settingsSections.helperPreset }"></span>
-          </div>
-          <div v-show="!settingsSections.helperPreset">
-            <div class="st-helper-bar">
-              <n-button size="tiny" :loading="settingsHelperLoading" @click="loadSettingsHelperMembers">
-                {{ settingsHelperMembers.length > 0 ? '刷新成员' : '加载成员' }}
-              </n-button>
-              <span v-if="settingsHelperMembers.length > 0" class="st-helper-count">
-                已选 {{ (currentSettings.helperPresets || []).length }} / {{ settingsHelperMembers.length }} 人
-              </span>
-            </div>
-            <div v-if="settingsHelperMembers.length > 0" class="st-helper-tags">
-              <n-tag
-                v-for="member in settingsHelperMembers"
-                :key="member.id"
-                :type="(currentSettings.helperPresets || []).includes(member.id) ? 'success' : 'default'"
-                :bordered="false"
-                size="small"
-                style="cursor: pointer;"
-                @click="toggleSettingsHelper(member.id)"
-              >
-                {{ member.name }}
-              </n-tag>
-            </div>
-            <div v-else class="st-helper-hint">
-              加载俱乐部成员后勾选预设护卫，智能发车时优先使用
-            </div>
-          </div>
-        </div>
       </div>
 
       <template #footer>
@@ -5142,81 +3916,6 @@
               </n-checkbox-group>
             </div>
           </div>
-          
-          <!-- 智能发车条件配置（赛车玩法关闭时隐藏） -->
-          <div v-if="CAR_FEATURE_ENABLED && taskForm.selectedTasks.includes('batchSmartSendCar')" class="task-config-card">
-            <div class="config-card-header">
-              <span class="config-card-title">🚗 智能发车 - 发车条件</span>
-              <n-switch v-model:value="taskForm.smartDeparture.enabled" size="small">
-                <template #checked>启用自定义</template>
-                <template #unchecked>使用全局设置</template>
-              </n-switch>
-            </div>
-            <div class="config-card-content" v-if="taskForm.smartDeparture && taskForm.smartDeparture.enabled">
-              <n-alert type="info" size="small" style="margin-bottom: 12px;">
-                启用后将覆盖全局设置中的智能发车条件，仅对此定时任务生效
-              </n-alert>
-              <div class="settings-grid-responsive">
-                <div class="setting-item-responsive">
-                  <label class="setting-label-responsive" title="车辆品质达到此等级即可发车，0为不限制品质">最低品质</label>
-                  <n-select
-                    v-model:value="taskForm.smartDeparture.carMinColor"
-                    :options="[
-                      { label: '绿·普通', value: 1 },
-                      { label: '蓝·稀有', value: 2 },
-                      { label: '紫·史诗', value: 3 },
-                      { label: '橙·传说', value: 4 },
-                      { label: '红·神话', value: 5 },
-                      { label: '金·传奇', value: 6 },
-                    ]"
-                    size="small"
-                    class="input-responsive"
-                  />
-                </div>
-                <div class="setting-item-responsive">
-                  <label class="setting-label-responsive" title="车辆奖励中含金砖数量达到此值才满足条件，0为不限制">金砖 >=</label>
-                  <n-input-number v-model:value="taskForm.smartDeparture.goldThreshold" :min="0" :step="100" size="small" class="input-responsive" />
-                </div>
-                <div class="setting-item-responsive">
-                  <label class="setting-label-responsive" title="车辆奖励中招募令数量达到此值才满足条件，0为不限制">招募令 >=</label>
-                  <n-input-number v-model:value="taskForm.smartDeparture.recruitThreshold" :min="0" :step="10" size="small" class="input-responsive" />
-                </div>
-                <div class="setting-item-responsive">
-                  <label class="setting-label-responsive" title="车辆奖励中白玉数量达到此值才满足条件，0为不限制">白玉 >=</label>
-                  <n-input-number v-model:value="taskForm.smartDeparture.jadeThreshold" :min="0" :step="100" size="small" class="input-responsive" />
-                </div>
-                <div class="setting-item-responsive">
-                  <label class="setting-label-responsive" title="车辆奖励中刷新券数量达到此值才满足条件，0为不限制">刷新券 >=</label>
-                  <n-input-number v-model:value="taskForm.smartDeparture.ticketThreshold" :min="0" :step="1" size="small" class="input-responsive" />
-                </div>
-                <div class="setting-item-responsive">
-                  <label class="setting-label-responsive" title="刷新车辆后等待服务端数据同步的延迟时间（秒）">刷新延迟(秒)</label>
-                  <n-input-number v-model:value="taskForm.smartDeparture.refreshDelay" :min="0" :max="30" :step="1" size="small" class="input-responsive" />
-                </div>
-                <div class="setting-item-responsive">
-                  <label class="setting-label-responsive" title="开启后，满足自定义条件(金砖/招募令/白玉/刷新券)时，车辆还必须达到最低品质才会发车">品质必须同时满足</label>
-                  <n-switch v-model:value="taskForm.smartDeparture.requireMinColorWithConditions" size="small">
-                    <template #checked>开</template>
-                    <template #unchecked>关</template>
-                  </n-switch>
-                </div>
-                <div class="setting-item-responsive">
-                  <label class="setting-label-responsive" title="开启后，必须满足自定义条件才发车；关闭后，自定义条件或品质任一满足即发车">自定义优先</label>
-                  <n-switch v-model:value="taskForm.smartDeparture.customPriority" size="small">
-                    <template #checked>开</template>
-                    <template #unchecked>关</template>
-                  </n-switch>
-                </div>
-                <div class="setting-item-responsive">
-                  <label class="setting-label-responsive" title="开启后，自动发车没票时使用金砖刷新；关闭时使用原有逻辑">强制用金砖刷新</label>
-                  <n-switch v-model:value="taskForm.smartDeparture.useGoldRefreshFallback" size="small">
-                    <template #checked>开</template>
-                    <template #unchecked>关</template>
-                  </n-switch>
-                </div>
-              </div>
-            </div>
-          </div>
 
           <!-- 十殿阎罗挑战预设选择 -->
           <div v-if="taskForm.selectedTasks.includes('batchNightmareChallengePresets')" class="task-config-card">
@@ -5719,72 +4418,6 @@
               <div class="setting-item-responsive">
                 <label class="setting-label-responsive">梦境商品购买配置</label>
                 <n-button size="small" @click="openDreamBuyModal" style="width: 100%;">点击配置</n-button>
-              </div>
-            </div>
-            
-            <n-divider v-if="CAR_FEATURE_ENABLED" title-placement="left" style="margin: 16px 0 12px 0">
-              <span style="font-size: 14px; font-weight: 600;">🚗 智能发车条件(0为不限制)</span>
-            </n-divider>
-            <div v-if="CAR_FEATURE_ENABLED" class="settings-grid-responsive">
-              <div class="setting-item-responsive">
-                <label class="setting-label-responsive" title="总开关，开启后才会检查下方的自定义条件(金砖/招募令/白玉/刷新券)，关闭则只按保底品质判断">启用条件检查</label>
-                <n-switch v-model:value="batchSettings.smartDepartureEnabled" size="small" @update:value="autoSaveBatchSettings">
-                  <template #checked>开</template>
-                  <template #unchecked>关</template>
-                </n-switch>
-              </div>
-              <div class="setting-item-responsive">
-                <label class="setting-label-responsive" title="车辆品质达到此等级即可发车，0为不限制品质">保底车辆颜色</label>
-                <n-select
-                  v-model:value="batchSettings.carMinColor"
-                  :options="[
-                    { label: '绿·普通', value: 1 },
-                    { label: '蓝·稀有', value: 2 },
-                    { label: '紫·史诗', value: 3 },
-                    { label: '橙·传说', value: 4 },
-                    { label: '红·神话', value: 5 },
-                    { label: '金·传奇', value: 6 },
-                  ]"
-                  size="small"
-                  class="input-responsive"
-                />
-              </div>
-              <div class="setting-item-responsive">
-                <label class="setting-label-responsive" title="车辆奖励中含金砖数量达到此值才满足条件，0为不限制">金砖 >=</label>
-                <n-input-number v-model:value="batchSettings.smartDepartureGoldThreshold" :min="0" :step="100" size="small" class="input-responsive" />
-              </div>
-              <div class="setting-item-responsive">
-                <label class="setting-label-responsive" title="车辆奖励中招募令数量达到此值才满足条件，0为不限制">招募令 >=</label>
-                <n-input-number v-model:value="batchSettings.smartDepartureRecruitThreshold" :min="0" :step="10" size="small" class="input-responsive" />
-              </div>
-              <div class="setting-item-responsive">
-                <label class="setting-label-responsive" title="车辆奖励中白玉数量达到此值才满足条件，0为不限制">白玉 >=</label>
-                <n-input-number v-model:value="batchSettings.smartDepartureJadeThreshold" :min="0" :step="100" size="small" class="input-responsive" />
-              </div>
-              <div class="setting-item-responsive">
-                <label class="setting-label-responsive" title="车辆奖励中刷新券数量达到此值才满足条件，0为不限制">刷新券 >=</label>
-                <n-input-number v-model:value="batchSettings.smartDepartureTicketThreshold" :min="0" :step="1" size="small" class="input-responsive" />
-              </div>
-              <div class="setting-item-responsive">
-                <label class="setting-label-responsive" title="开启后，满足自定义条件(金砖/招募令/白玉/刷新券)时，车辆还必须达到最低品质才会发车">品质必须同时满足</label>
-                <n-switch v-model:value="batchSettings.requireMinColorWithConditions" size="small" @update:value="autoSaveBatchSettings">
-                  <template #checked>开</template>
-                  <template #unchecked>关</template>
-                </n-switch>
-              </div>
-              <div class="setting-item-responsive">
-                <label class="setting-label-responsive" title="开启后，必须满足自定义条件才发车；关闭后，自定义条件或品质任一满足即发车">自定义优先</label>
-                <n-switch v-model:value="batchSettings.customPriority" size="small" @update:value="autoSaveBatchSettings">
-                  <template #checked>开</template>
-                  <template #unchecked>关</template>
-                </n-switch>
-              </div>
-              <div class="setting-item-responsive">
-                <label class="setting-label-responsive" title="开启后，自动发车没票时使用金砖刷新；关闭时使用原有逻辑">强制用金砖刷新</label>
-                <n-switch v-model:value="batchSettings.useGoldRefreshFallback" size="small" @update:value="autoSaveBatchSettings">
-                  <template #checked>开</template>
-                  <template #unchecked>关</template>
-                </n-switch>
               </div>
             </div>
 
@@ -7659,6 +6292,23 @@
 </template>
 
 <script setup>
+
+// ====== 批量功能按钮区（按页签异步加载）======
+// 上百个按钮已从本文件模板拆出，逐页签存放在 components/batch/manualTabs/ 下；
+// 各页签组件通过 inject(MANUAL_TASK_CTX) 取用本页面的状态与动作，详见文件末尾 provide。
+import { MANUAL_TASK_CTX } from "@/components/batch/manualTaskContext.js";
+const DailyTab = defineAsyncComponent(() => import("@/components/batch/manualTabs/DailyTab.vue"));
+const WelfareTab = defineAsyncComponent(() => import("@/components/batch/manualTabs/WelfareTab.vue"));
+const DungeonTab = defineAsyncComponent(() => import("@/components/batch/manualTabs/DungeonTab.vue"));
+const WeirdTowerTab = defineAsyncComponent(() => import("@/components/batch/manualTabs/WeirdTowerTab.vue"));
+const ResourceTab = defineAsyncComponent(() => import("@/components/batch/manualTabs/ResourceTab.vue"));
+const PetTab = defineAsyncComponent(() => import("@/components/batch/manualTabs/PetTab.vue"));
+const IllustrationTab = defineAsyncComponent(() => import("@/components/batch/manualTabs/IllustrationTab.vue"));
+const ClubTab = defineAsyncComponent(() => import("@/components/batch/manualTabs/ClubTab.vue"));
+const NightmareTab = defineAsyncComponent(() => import("@/components/batch/manualTabs/NightmareTab.vue"));
+const LegacyTab = defineAsyncComponent(() => import("@/components/batch/manualTabs/LegacyTab.vue"));
+const MonthlyTab = defineAsyncComponent(() => import("@/components/batch/manualTabs/MonthlyTab.vue"));
+const ConsumeActivityTab = defineAsyncComponent(() => import("@/components/batch/manualTabs/ConsumeActivityTab.vue"));
 // Import required dependencies
 import {
   ref,
@@ -7709,7 +6359,6 @@ import {
   availableTasks,
   bookClubOptions,
   bookBatchTypeOptions,
-  CarresearchItem,
   FISH_TARGET,
   ARENA_TARGET,
   taskColumns,
@@ -7741,30 +6390,13 @@ import {
   countRacingRefreshTickets,
   shouldSendCar,
   canClaim,
-  // Task factories
-  createTasksHangUp,
-  createTasksBottle,
-  createTasksTower,
-  ANNIVERSARY_ACTIVITY_ITEMS,
-  createTasksFilm,
-  FILM_CLAIM_ITEMS,
-  DEFAULT_FILM_CLAIM_ITEMS,
-  FILM_SHOP_GOODS,
-  createTasksCar,
-  createTasksClub,
-  createTasksItem,
-  createTasksDungeon,
-  createTasksSaltField,
-  createTasksArena,
-  createTasksStore,
-  createTasksLegacy,
-  createTasksXuanwu,
+  // Task factories（已全部改为按需懒加载，见下方 createLazyTaskRegistry）
 } from "@/utils/batch";
 import {
   DEFAULT_CAMP_CHALLENGE_SETTINGS,
   loadCampChallengeSettings,
   saveCampChallengeSettings,
-} from "@/utils/batch/tasksClub.js";
+} from "@/utils/batch/campChallengeSettings.js";
 import {
   STAR_CHALLENGE_ATTEMPTS_DEFAULT,
   describeStarChallengeAttempts,
@@ -7776,7 +6408,18 @@ import {
   DEFAULT_CAMP_CLAIM_TYPES,
   SIGNUP_TYPE_OPTIONS,
   DEFAULT_SIGNUP_TYPES,
-} from "@/utils/batch/tasksHangUp.js";
+  ANNIVERSARY_ACTIVITY_ITEMS,
+  FILM_CLAIM_ITEMS,
+  DEFAULT_FILM_CLAIM_ITEMS,
+  FILM_SHOP_GOODS,
+} from "@/utils/batch/taskItems.js";
+import {
+  saltCrystalShopConfig,
+  apexShopConfig,
+  saltIngotShopConfig,
+  filmShopConfig,
+} from "@/utils/batch/shopConfigs.js";
+import { createLazyTaskRegistry } from "@/views/batch/lazyTaskRegistry.js";
 import {
   DEFAULT_XUANWU_CLAIM_TYPES,
   XUANWU_CLAIM_TYPE_OPTIONS,
@@ -8053,29 +6696,13 @@ const tokens = computed(() => tokenStore.gameTokens);
 const currentTime = ref(new Date());
 let currentTimeTimer = null;
 
-// 时间检查函数直接使用 new Date()，确保每次调用都获取实时时间
-const checkCarActivityOpen = () => {
-  const now = new Date();
-  const day = now.getDay();
-  const hour = now.getHours();
-  // 1=Mon, 2=Tue, 3=Wed; 6点之后
-  return day >= 1 && day <= 3 && hour >= 6;
-};
-
 const checkMengjingActivityOpen = () => {
   const day = new Date().getDay();
   return day === 0 || day === 1 || day === 3 || day === 4;
 };
 
-const checkBaokuActivityOpen = () => {
-  const day = new Date().getDay();
-  return day != 1 && day != 2;
-};
-
 // 保留computed用于UI显示，但任务执行时使用函数
-const isCarActivityOpen = computed(() => checkCarActivityOpen());
 const ismengjingActivityOpen = computed(() => checkMengjingActivityOpen());
-const isbaokuActivityOpen = computed(() => checkBaokuActivityOpen());
 // 直接使用 new Date()，不依赖响应式 ref，避免 computed 缓存导致时间判断失效
 const checkArenaActivityOpen = () => {
   const hour = new Date().getHours();
@@ -9730,8 +8357,7 @@ const handleApexGuess = async () => {
 };
 
 // 预设护卫成员状态（账号单独设置弹窗）
-const settingsHelperLoading = ref(false);
-const settingsHelperMembers = ref([]);
+// 智能发车预设护卫功能已移除
 
 // 账号「任务设置」弹窗各模块折叠状态（默认常用模块展开、低频模块收起）
 const settingsSections = reactive({
@@ -9778,7 +8404,6 @@ const currentSettings = reactive({
   purchaseDiscounts: {},
   purchaseCnt: 15,
   legacyGiftPassword: '', // 功法赠送验证密码
-  helperPresets: [], // 智能发车预设护卫成员
 });
 
 // Task Template State
@@ -11218,8 +9843,8 @@ const fetchTaskSaltRoadOpponents = async () => {
 
 // 任务分组定义
 const taskGroupDefinitions = [
-  { name: 'daily', label: '日常', tasks: ['startBatch', 'batchSimplifiedDaily', 'claimHangUpRewards', 'batchAddHangUpTime', 'batchHangUpUpgrade', 'resetBottles', 'batchlingguanzi', 'batchStudy', 'batcharenafight', 'batchSmartSendCar', 'batchClaimCars', 'batchCarResearchUpgrade', 'store_purchase', 'batch_mail_claim_and_cleanup'] },
-  { name: 'welfare', label: '福利', tasks: ['charge_claimaddup_rewards', 'collection_claimfreereward', 'gacha_drawreward', 'claim_recruit_welfare', 'pkroom_appoint', 'saltcup26_openstarpack_use'] },
+  { name: 'daily', label: '日常', tasks: ['startBatch', 'batchSimplifiedDaily', 'claimHangUpRewards', 'batchAddHangUpTime', 'batchHangUpUpgrade', 'resetBottles', 'batchlingguanzi', 'batchStudy', 'batcharenafight', 'store_purchase', 'batch_mail_claim_and_cleanup'] },
+  { name: 'welfare', label: '福利', tasks: ['charge_claimaddup_rewards', 'collection_claimfreereward', 'gacha_drawreward', 'claim_recruit_welfare', 'pkroom_appoint'] },
   { name: 'dungeon', label: '副本', tasks: ['climbTower', 'batchmengjing', 'skinChallenge', 'skinTreasure', 'newSkinChallenge', 'newSkinTreasure', 'anniversaryActivity', 'filmClaim', 'batchClaimPeachTasks', 'batchBuyDreamItems', 'batchGenieChallenge', 'batchDeepSeaChallenge'] },
   { name: 'weirdTower', label: '怪异塔', tasks: ['climbWeirdTower', 'batchUseItems', 'batchMergeItems', 'batchClaimFreeEnergy', 'claim_weird_tower_all', 'claim_weird_tower_pass'] },
   { name: 'illustration', label: '图鉴', tasks: ['openHeroFourSaintsModal', 'batchHeroUpgrade', 'batchBookUpgrade', 'batchBookBatchUpgrade', 'batchFishUpgrade', 'batchClaimStarRewards', 'batchCollectionActivate'] },
@@ -11232,7 +9857,6 @@ const taskGroupDefinitions = [
   // 注：原列有 batchApexCheer，但代码里并不存在该函数（助威只能通过弹窗交互完成），
   // 且 availableTasks 也没有对应项，属死条目，移除以免误导
   { name: 'consumeActivity', label: '消耗活动', tasks: ['batchConsumeActivity', 'batchClaimConsumeRewards', 'batchUseActivityItem', 'batchActivityExchange', 'batchAutumnUseItem', 'batchXuanwuClaim', 'batchXuanwuShopBuy'] },
-  { name: 'baoku', label: '宝库', tasks: ['batchbaoku13', 'batchbaoku45'] }
 ];
 
 // 计算属性，根据 taskGroupDefinitions 将 availableTasks 分组
@@ -11274,7 +9898,7 @@ const cronNextRuns = ref([]);
 const cronRefreshValidation = ref({ valid: true, message: "" });
 const cronRefreshNextRuns = ref([]);
 
-// 注: availableTasks, CarresearchItem, taskColumns 已从 @/utils/batch 导入
+// 注: availableTasks, taskColumns 已从 @/utils/batch 导入
 
 // ======================
 // Scheduled Tasks Storage
@@ -16689,17 +15313,6 @@ const executeScheduledTask = async (task, options = {}) => {
       // 原逻辑：免费扭蛋已内置在日常任务的 buildActivityTasks 中（周二/四/六自动执行+累抽），无需独立执行
       // 现逻辑：允许用户手动点击免费扭蛋按钮独立执行，不受日常任务是否包含的影响
 
-      if (
-        ["batchbaoku45", "batchbaoku13"].includes(taskName) &&
-        !checkBaokuActivityOpen()  // 使用函数而不是computed
-      ) {
-        addLog({
-          time: new Date().toLocaleTimeString(),
-          message: `跳过任务: ${availableTasks.find((t) => t.value === taskName)?.label || taskName} (不在宝库开放时间)`,
-          type: "warning",
-        });
-        continue;
-      }
 
       if (
         ["batchmengjing", "batchBuyDreamItems"].includes(taskName) &&
@@ -16713,17 +15326,6 @@ const executeScheduledTask = async (task, options = {}) => {
         continue;
       }
 
-      if (
-        ["batchSmartSendCar", "batchClaimCars"].includes(taskName) &&
-        !checkCarActivityOpen()  // 使用函数而不是computed
-      ) {
-        addLog({
-          time: new Date().toLocaleTimeString(),
-          message: `跳过任务: ${availableTasks.find((t) => t.value === taskName)?.label || taskName} (不在发车开放时间)`,
-          type: "warning",
-        });
-        continue;
-      }
 
       if (
         ["batchTopUpArena", "batcharenafight"].includes(taskName) &&
@@ -17246,19 +15848,6 @@ const executeScheduledTask = async (task, options = {}) => {
               const fragmentConfig = task.fragmentPackItems || [];
               console.log('[定时任务-碎片礼包] task.fragmentPackItems:', fragmentConfig);
               await taskFunction({ isScheduledTask: true, selectedItems: fragmentConfig.length > 0 ? fragmentConfig : null });
-            } else if (taskName === 'batchSmartSendCar') {
-              // 智能发车，传递任务级发车条件配置
-              const smartDeparture = task.smartDeparture;
-              if (smartDeparture && smartDeparture.enabled) {
-                addLog({
-                  time: new Date().toLocaleTimeString(),
-                  message: `🚗 使用任务级发车条件: 金砖≥${smartDeparture.goldThreshold} 招募≥${smartDeparture.recruitThreshold} 白玉≥${smartDeparture.jadeThreshold} 券≥${smartDeparture.ticketThreshold}`,
-                  type: "info",
-                });
-                await taskFunction(smartDeparture);
-              } else {
-                await taskFunction();
-              }
             } else if (taskName === 'batchNightmareChallengePresets') {
               // 十殿阎罗挑战，根据勾选的预设执行
               const presetIds = task.nightmarePresetIds || [];
@@ -18492,8 +17081,7 @@ const loadSettings = (tokenId) => {
   purchaseCnt: 15,
       blackMarketStandalonePurchase: false,
       legacyGiftPassword: '', // 新增
-      helperPresets: [], // 智能发车预设护卫成员
-    };
+        };
     return raw ? { ...defaultSettings, ...JSON.parse(raw) } : defaultSettings;
   } catch (error) {
     console.error("Failed to load settings:", error);
@@ -18519,13 +17107,9 @@ const openSettings = (token) => {
   if (currentSettings.starChallengeAttempts == null) {
     currentSettings.starChallengeAttempts = 3; // ✅ 星级挑战每关强制挑战次数（0=不启用强制），默认 3 次
   }
-  if (!currentSettings.helperPresets) {
-    currentSettings.helperPresets = [];
-  }
   // 加载该账号的营地挑战预设（未单独保存时按应用默认，出战阵容=盐场蟠桃预设）
   currentCampChallengePreset.value = { ...loadCampChallengeSettings(token.id) };
   currentSettings.purchaseDiscounts = initPurchaseDiscounts(currentSettings.purchaseDiscounts);
-  settingsHelperMembers.value = []; // 重置护卫成员列表
   showSettingsModal.value = true;
 
   // 自动获取黑市采购清单（需WebSocket已连接）
@@ -18823,56 +17407,6 @@ const resetTemplateForm = () => {
   });
 };
 
-// ========== 预设护卫成员功能 ==========
-
-/** 加载俱乐部成员列表（账号单独设置弹窗用） */
-const loadSettingsHelperMembers = async () => {
-  settingsHelperLoading.value = true;
-  try {
-    const tokenId = currentSettingsTokenId.value;
-    if (!tokenId) {
-      message.warning("请先选择账号");
-      return;
-    }
-
-    // 未连接时自动连接该账号
-    const wsStatus = tokenStore.getWebSocketStatus(tokenId);
-    if (wsStatus !== "connected") {
-      message.info("正在连接账号，请稍候...");
-      const connected = await ensureConnection(tokenId, 2);
-      if (!connected) {
-        message.error("账号连接失败，请检查网络或 token 有效性");
-        return;
-      }
-    }
-
-    const legionRes = await tokenStore.sendMessageWithPromise(tokenId, "legion_getinfo", {}, 10000);
-    const membersMap = legionRes?.body?.info?.members || legionRes?.info?.members || {};
-    const members = Object.values(membersMap).map((m) => ({
-      id: String(m.roleId),
-      name: m.name || m.nickname || String(m.roleId),
-    }));
-    settingsHelperMembers.value = members;
-    message.success(`已加载 ${members.length} 名俱乐部成员`);
-  } catch (e) {
-    message.error(`获取俱乐部成员失败: ${e.message || "未知错误"}`);
-  } finally {
-    settingsHelperLoading.value = false;
-  }
-};
-
-/** 切换账号设置预设护卫成员 */
-const toggleSettingsHelper = (memberId) => {
-  if (!currentSettings.helperPresets) {
-    currentSettings.helperPresets = [];
-  }
-  const idx = currentSettings.helperPresets.indexOf(memberId);
-  if (idx >= 0) {
-    currentSettings.helperPresets.splice(idx, 1);
-  } else {
-    currentSettings.helperPresets.push(memberId);
-  }
-};
 
 const openAccountTemplateModal = () => {
   // 加载账号模板引用关系
@@ -21699,32 +20233,37 @@ const wrapTaskFunctions = (obj) => {
   return wrapped;
 };
 
+
+// ====== 任务模块按需加载 ======
+// 12 个任务模块原先在页面初始化时全部创建（约 1.3MB 源码随首屏下载）；
+// 现改为惰性注册：某个任务函数第一次被调用时才动态 import 对应模块。
+// modules.xxx 是 Proxy：解构、`...tasksXxx` 展开都能枚举到全部任务函数，
+// 调用时才真正加载，行为与原先完全一致（含用时日志包装）。
+const lazyTasks = createLazyTaskRegistry({ createTaskDeps, wrapTaskFunctions });
+
 // 初始化任务模块
-const tasksHangUp = wrapTaskFunctions(createTasksHangUp(createTaskDeps()));
+const tasksHangUp = lazyTasks.modules.hangUp;
 const { claimHangUpRewards, batchAddHangUpTime, batchStudy, batchStudyClaimReward, batchclubsign, batchLegionSignup, batchClubSignup, batchAirdropChallenge, batchAirdropClaim, batchPayloadSignup, batchSignup, batchWarGuessCheer, batchHangUpUpgrade } = tasksHangUp;
 
-const tasksBottle = wrapTaskFunctions(createTasksBottle(createTaskDeps()));
+const tasksBottle = lazyTasks.modules.bottle;
 const { resetBottles, batchlingguanzi } = tasksBottle;
 
-const tasksTower = wrapTaskFunctions(createTasksTower(createTaskDeps()));
+const tasksTower = lazyTasks.modules.tower;
 const { climbTower, climbWeirdTower, batchClaimFreeEnergy, skinChallenge, skinTreasure, newSkinChallenge, newSkinTreasure, anniversaryActivity, batchUseItems, batchMergeItems } = tasksTower;
 
-const tasksFilm = wrapTaskFunctions(createTasksFilm(createTaskDeps()));
-const { filmClaim, filmShopConfig } = tasksFilm;
+const tasksFilm = lazyTasks.modules.film;
+const { filmClaim } = tasksFilm;
 
-const tasksCar = wrapTaskFunctions(createTasksCar(createTaskDeps()));
-const { batchSmartSendCar, batchClaimCars, batchCarResearchUpgrade } = tasksCar;
-
-const tasksSaltField = wrapTaskFunctions(createTasksSaltField(createTaskDeps()));
+const tasksSaltField = lazyTasks.modules.saltField;
 const { batchSaltFieldDig, batchSaltFieldLineup } = tasksSaltField;
 
-const tasksClub = wrapTaskFunctions(createTasksClub(createTaskDeps()));
+const tasksClub = lazyTasks.modules.club;
 const { batchCampChallenge } = tasksClub;
 
-const tasksXuanwu = wrapTaskFunctions(createTasksXuanwu(createTaskDeps()));
+const tasksXuanwu = lazyTasks.modules.xuanwu;
 const { batchXuanwuClaim, batchXuanwuShopBuy } = tasksXuanwu;
 
-const tasksItem = wrapTaskFunctions(createTasksItem(createTaskDeps()));
+const tasksItem = lazyTasks.modules.item;
 const {
   batchOpenBox,
   batchOpenBoxByPoints,
@@ -22307,14 +20846,14 @@ const pushToggleOne = (id) => {
   }
 };
 
-const tasksDungeon = wrapTaskFunctions(createTasksDungeon(createTaskDeps()));
-const { batchbaoku13, batchbaoku45, batchmengjing, batchBuyDreamItems, batchGenieChallenge, batchDeepSeaChallenge } = tasksDungeon;
+const tasksDungeon = lazyTasks.modules.dungeon;
+const { batchmengjing, batchBuyDreamItems, batchGenieChallenge, batchDeepSeaChallenge } = tasksDungeon;
 
-const tasksArena = wrapTaskFunctions(createTasksArena(createTaskDeps()));
+const tasksArena = lazyTasks.modules.arena;
 const { batcharenafight, batchTopUpFish, batchTopUpArena } = tasksArena;
 
-const tasksStore = wrapTaskFunctions(createTasksStore(createTaskDeps()));
-const { legion_storebuygoods, legionStoreBuySkinCoins, store_purchase, manual_buy, collection_exchange, charge_claimaddup_rewards, collection_claimfreereward, claim_recruit_welfare, claim_weird_tower_all, claim_weird_tower_pass, use_spotted_egg, claim_pet_book, batch_pet_merge, egg_merge_cycle, batch_pet_upgrade, gacha_drawreward, store_buy_selectable, batchCollectionExchange, legion_buy_red_jade, legion_buy_spotted_egg, salt_crystal_shop_buy, saltCrystalShopConfig, apex_buy, apexShopConfig, salt_ingot_shop_buy, saltIngotShopConfig, star_drawturntable, batch_star_challenge, nightmare_draw_lottery, nightmare_claim_book_reward, pkroom_appoint, claim_guess_coin, legion_buy_store_items, weeklyMarketBuy, weekly_market_free_gift, batch_mail_claim_and_cleanup, saltcup26_openstarpack_use, batchSaltCupBet, getSaltCupBetInfo, batchApexGuess, batchApexGuessClaim, batchSaltRoadCheer } = tasksStore;
+const tasksStore = lazyTasks.modules.store;
+const { legion_storebuygoods, legionStoreBuySkinCoins, store_purchase, manual_buy, collection_exchange, charge_claimaddup_rewards, collection_claimfreereward, claim_recruit_welfare, claim_weird_tower_all, claim_weird_tower_pass, use_spotted_egg, claim_pet_book, batch_pet_merge, egg_merge_cycle, batch_pet_upgrade, gacha_drawreward, store_buy_selectable, batchCollectionExchange, legion_buy_red_jade, legion_buy_spotted_egg, salt_crystal_shop_buy, apex_buy, salt_ingot_shop_buy, star_drawturntable, batch_star_challenge, nightmare_draw_lottery, nightmare_claim_book_reward, pkroom_appoint, claim_guess_coin, legion_buy_store_items, weeklyMarketBuy, weekly_market_free_gift, batch_mail_claim_and_cleanup, batchSaltCupBet, getSaltCupBetInfo, batchApexGuess, batchApexGuessClaim, batchSaltRoadCheer } = tasksStore;
 
 // ✅ 定时任务函数名映射表（替代 eval()，解决生产构建中 eval 无法访问组件局部变量的问题）
 // 任务函数映射表
@@ -22327,7 +20866,6 @@ const taskFunctionMap = {
   ...tasksHangUp,
   ...tasksBottle,
   ...tasksTower,
-  ...tasksCar,
   ...tasksSaltField,
   ...tasksItem,
   ...tasksDungeon,
@@ -22368,7 +20906,6 @@ const taskFunctionMap = {
   weeklyMarketBuy,
   weekly_market_free_gift,
   batch_mail_claim_and_cleanup,
-  saltcup26_openstarpack_use,
   batchSaltCupBet,
   getSaltCupBetInfo,
   batchApexGuess,
@@ -22378,8 +20915,6 @@ const taskFunctionMap = {
   batchLegionSignup,
   batchClubSignup,
   // tasksDungeon 函数
-  batchbaoku13,
-  batchbaoku45,
   batchmengjing,
   batchBuyDreamItems,
   // tasksArena 函数
@@ -22759,7 +21294,7 @@ const applyBatchPurchaseConfig = async () => {
   batchPurchaseSyncing.value = false;
 };
 
-const tasksLegacy = wrapTaskFunctions(createTasksLegacy(createTaskDeps()));
+const tasksLegacy = lazyTasks.modules.legacy;
 const { batchLegacyClaim, batchLegacyHangup, batchLegacyGiftSendEnhanced, batchLegacyClaimGiftTask } = tasksLegacy;
 
 // tasksLegacy 定义在 taskFunctionMap 之后（存在暂时性死区，不能在表内直接展开），
@@ -24805,6 +23340,137 @@ try {
 } catch (e) {
   /* 自检失败不影响主流程 */
 }
+
+// ====== 批量功能按钮区上下文 ======
+// 供 components/batch/manualTabs/ 下各页签组件 inject。
+// 放在脚本末尾，确保所列状态与动作均已定义完毕。
+provide(MANUAL_TASK_CTX, {
+  batchAddHangUpTime,
+  batchAirdropChallenge,
+  batchApexGuessClaim,
+  batchBuyDreamItems,
+  batchCampChallenge,
+  batchClaimApexRewards,
+  batchClaimBoxPointReward,
+  batchClaimConsumeRewards,
+  batchClaimFreeEnergy,
+  batchClaimPeachTasks,
+  batchClaimStarRewards,
+  batchCollectionActivate,
+  batchFishUpgrade,
+  batchGenieSweep,
+  batchHangUpUpgrade,
+  batchHeroUpgrade,
+  batchLegacyClaim,
+  batchLegacyClaimGiftTask,
+  batchLegacyHangup,
+  batchMergeItems,
+  batchNightmareChallenge,
+  batchOpenDiamondBox,
+  batchSaltFieldDig,
+  batchSaltFieldLineup,
+  batchStudy,
+  batchStudyClaimReward,
+  batchTopUpArena,
+  batchTopUpFish,
+  batchUseItems,
+  batch_mail_claim_and_cleanup,
+  batch_pet_merge,
+  batch_pet_upgrade,
+  batch_star_challenge,
+  batchclubsign,
+  batchlingguanzi,
+  batchmengjing,
+  bookBatchClubs,
+  bookBatchTypes,
+  bookUpgradeTypes,
+  campClaimTypes,
+  charge_claimaddup_rewards,
+  claimHangUpRewards,
+  claim_guess_coin,
+  claim_pet_book,
+  claim_recruit_welfare,
+  claim_weird_tower_all,
+  claim_weird_tower_pass,
+  climbTower,
+  climbWeirdTower,
+  collection_claimfreereward,
+  currentSettings,
+  deepSeaChallengeForm,
+  egg_merge_cycle,
+  executeArenaFight,
+  executeBatchBookUpgrade,
+  executeBookUpgrade,
+  executeCampClaim,
+  executeManualTaskWithRecord,
+  executeSignup,
+  executeXuanwuClaim,
+  gacha_drawreward,
+  genieChallengeForm,
+  genieIdOptions,
+  handleSwitchSaltFieldPeachFormation,
+  isBoxWeeklyActivityOpen,
+  isLegacyRestricted,
+  isRunning,
+  isWarGuessActivityOpen,
+  isWeirdTowerActivityOpen,
+  isarenaActivityOpen,
+  legionStoreBuySkinCoins,
+  legion_buy_red_jade,
+  legion_buy_spotted_egg,
+  legion_storebuygoods,
+  newSkinChallenge,
+  newSkinTreasure,
+  nightmare_claim_book_reward,
+  nightmare_draw_lottery,
+  openActivityExchangeModal,
+  openAnniversaryModal,
+  openApexCheerModal,
+  openApexGuessModal,
+  openApexShopModal,
+  openBatchPurchaseConfig,
+  openBoxWeeklyRewardModal,
+  openCampChallengePresetModal,
+  openCollectionExchangeModal,
+  openDeepSeaChallengeModal,
+  openFilmModal,
+  openGenieChallengeModal,
+  openHelperModal,
+  openHeroFourSaintsModal,
+  openLegionStoreModal,
+  openManualBuyModal,
+  openSaltCrystalShopModal,
+  openSaltCupBetModal,
+  openSaltIngotShopModal,
+  openSaltRoadCheerModal,
+  openStarChallengePresetModal,
+  openWarGuessModal,
+  openXuanwuShopModal,
+  pkroom_appoint,
+  requestUseActivityItem,
+  resetBottles,
+  selectedTokens,
+  showConsumeModal,
+  showDeepSeaChallengeModal,
+  showGenieChallengeModal,
+  showGoldFishStatsModal,
+  showLegacyGiftModal,
+  showPushMapModal,
+  showSimplifiedDailyModal,
+  showStarTeamModal,
+  signupTypes,
+  simplifiedDailySelectedItems,
+  skinChallenge,
+  skinTreasure,
+  star_drawturntable,
+  startDeepSeaChallengeModal,
+  startGenieChallengeModal,
+  startSimplifiedDaily,
+  store_purchase,
+  use_spotted_egg,
+  weekly_market_free_gift,
+  xuanwuClaimTypes,
+});
 </script>
 
 <style scoped>

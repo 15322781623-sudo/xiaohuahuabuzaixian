@@ -9,35 +9,17 @@ import {
   markCampChallengeNotMet,
 } from "@/utils/batch/campClaimState";
 
-/**
- * 「营地奖励领取」可选领取类型（UI 勾选项与执行口径共用同一份定义，避免两处漂移）
- * 默认勾选「任务奖励领取 + 声望领取」；篝火抽奖会消耗抽奖次数，需手动勾选
- */
-export const CAMP_CLAIM_TYPE_OPTIONS = [
-  { label: "任务奖励领取", value: "task" },
-  { label: "声望领取", value: "prestige" },
-  { label: "篝火抽奖", value: "bonfire" },
-];
-export const CAMP_CLAIM_TYPE_LABELS = CAMP_CLAIM_TYPE_OPTIONS.reduce(
-  (acc, o) => ((acc[o.value] = o.label), acc),
-  {},
-);
-export const DEFAULT_CAMP_CLAIM_TYPES = ["task", "prestige"];
+// 可勾选项常量集中定义在 taskItems.js（主页面与页签组件直接引用，避免静态依赖本模块）
+import { CAMP_CLAIM_TYPE_LABELS, SIGNUP_TYPE_LABELS } from "@/utils/batch/taskItems.js";
+export {
+  CAMP_CLAIM_TYPE_OPTIONS,
+  CAMP_CLAIM_TYPE_LABELS,
+  DEFAULT_CAMP_CLAIM_TYPES,
+  SIGNUP_TYPE_OPTIONS,
+  SIGNUP_TYPE_LABELS,
+  DEFAULT_SIGNUP_TYPES,
+} from "@/utils/batch/taskItems.js";
 
-/**
- * 「报名」可选报名类型（盐场报名 / 蟠桃报名 / 营地报名），UI 勾选项与执行口径共用同一份定义
- * 默认全部勾选（均为独立报名动作，互不影响）
- */
-export const SIGNUP_TYPE_OPTIONS = [
-  { label: "盐场报名", value: "legion" },
-  { label: "蟠桃报名", value: "payload" },
-  { label: "营地报名", value: "club" },
-];
-export const SIGNUP_TYPE_LABELS = SIGNUP_TYPE_OPTIONS.reduce(
-  (acc, o) => ((acc[o.value] = o.label), acc),
-  {},
-);
-export const DEFAULT_SIGNUP_TYPES = ["legion", "payload", "club"];
 
 /**
  * 创建挂机、答题、签到类任务执行器
