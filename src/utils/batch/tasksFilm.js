@@ -4,13 +4,13 @@
  *
  * 抓包来源（2026-10-16）：
  *   1. activity_warordertaskclaim { actId: 2610169, missionId: 261016901 ~ 261016910 }  领取任务奖励
- *   2. activity_photo             { activityId: 2610168, num: 10, pieceId: 11 }          放入胶卷（消耗胶卷 5290）：
- *                                 { activityId: 2610168, num: 5,  pieceId: 12 }          按库存放完、每批最多 10 个；
- *                                                                                        pieceId = 相片槽位：每次都从 11
- *                                                                                        开始，已被占用（200020）则
- *                                                                                        +1 顺延到下一个槽位
+ *   2. activity_photo             { activityId: 2610168, num: 10, pieceId: 11 }          pieceId = 当前相片碎片 id，
+ *                                 { activityId: 2610168, num: 5,  pieceId: 11 }          文档 §5.2 PhotoPieceConf：首块 id=11，
+ *                                                                                        逐块 +1（28 块 = 7 张 × 4 块），拍满一块(10)
+ *                                                                                        后服务端推进 pieceId 到下一块；故 pieceId
+ *                                                                                        必须按回包动态跟踪，写死 11 会在满后 200020
  *   3. activity_claimphotoreward  { activityId: 2610168, pieceId: 11 }                  出片领奖（产出满天星 5293，
- *                                                                                        对放入用过的每个 pieceId 各领一次）
+ *                                                                                        按已放入的各 pieceId 各领一次）
  *   4. activity_exchange          { activityId: 26101611, goodsId: 261016211, quantity: 1 } 胶卷商店（消耗满天星 5293）
  *                                 → 响应 Common_RewardResp：
  *                                   activity.commonActivityInfo["26101611"].record["261016211"] = 2（当日已买次数）
@@ -39,14 +39,60 @@ import { extractActivityMap } from "@/utils/consumeActivityManager";
 const FILM_ITEM_ID = 5290;
 const STAR_ITEM_ID = 5293;
 
-/** 相片槽位 id 起始值（抓包：第一批 pieceId 11、第二批 12，逐批 +1） */
+/** 相片碎片 id 起始值（文档 §5.2 PhotoPieceConf：首块 id=11，逐块 +1 到 38；客户端用 photoPiece.id，随进度推进） */
 const PHOTO_PIECE_ID = 11;
 
 /** 放入胶卷单批数量（抓包 num = 10） */
 const PHOTO_BATCH = 10;
 
-/** 任务奖励 missionId 的当日序号（抓包 1~10） */
-const TASK_MISSION_SEQ = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+/** 相片单块累计上限（文档 §5.2：每块 progressNeed=10；抓包 photoActivityInfo.num 最大 10） */
+const PHOTO_SLOT_CAP = 10;
+
+/**
+ * 读取服务端已提交到当前相片碎片的累计数量
+ * 抓包：Activity_PhotoResp.body.activity.photoActivityInfo["2610168"].num = 当前碎片已放入个数（0~10）
+ * @param {Object|null} res 活动响应（activity_get 或 activity_photo 的回包）
+ * @param {number} photoActId 相片活动 ID
+ * @returns {number} 已提交数量（无则 0）
+ */
+function readPhotoSubmittedNum(res, photoActId) {
+  const info = res?.activity?.photoActivityInfo?.[String(photoActId)];
+  return Number(info?.num) || 0;
+}
+
+/**
+ * 读取服务端当前相片碎片 id（文档 §5.2 PhotoPieceConf：碎片 id 从 11 起逐块 +1；
+ * 客户端 sendPhoto 用 pieceId = photoPiece.id，服务端在回包 photoActivityInfo.pieceId 返回当前碎片）
+ * @param {Object|null} res 活动响应（activity_get 或 activity_photo 的回包）
+ * @param {number} photoActId 相片活动 ID
+ * @returns {number|null} 当前碎片 id（无则 null）
+ */
+function readPhotoPieceId(res, photoActId) {
+  const info = res?.activity?.photoActivityInfo?.[String(photoActId)];
+  const pid = Number(info?.pieceId);
+  return pid > 0 ? pid : null;
+}
+
+/**
+ * 胶卷「任务奖励」逐条定义（missionId = 任务 actId * 100 + seq）
+ * 抓包（2026-10-17）：共 14 条，含登录/咸王/竞技场/钓鱼/宝箱/盐场/蟠桃/答题/营地/扭蛋
+ */
+export const FILM_TASK_MISSIONS = [
+  { seq: 1, label: "登录1次游戏" },
+  { seq: 2, label: "挑战1次咸王考验" },
+  { seq: 3, label: "进行3次竞技场战斗" },
+  { seq: 4, label: "进行3次钓鱼" },
+  { seq: 5, label: "开启3次宝箱" },
+  { seq: 6, label: "完成1次盐场" },
+  { seq: 7, label: "完成1次蟠桃园" },
+  { seq: 8, label: "完成1次答题" },
+  { seq: 9, label: "进行1场营地挑战" },
+  { seq: 10, label: "进行2场营地挑战" },
+  { seq: 11, label: "进行3场营地挑战" },
+  { seq: 12, label: "扭蛋抽奖1次" },
+  { seq: 13, label: "扭蛋抽奖2次" },
+  { seq: 14, label: "扭蛋抽奖3次" },
+];
 
 /**
  * 胶卷商店可购买商品（末位序号 + 限购次数 + 单价，抓包 2026-10-16）
@@ -377,6 +423,7 @@ export function createTasksFilm(deps) {
       const token = tokens.value.find((t) => t.id === tokenId);
       const name = token?.name || tokenId;
       const usedPieceIds = []; // 本次放入实际使用的碎片位（pieceId 从 11 起逐批 +1），出片时逐个领取
+      let activityRes = null; // activity_get 响应（含 photoActivityInfo，供放入前读取已提交数量）
 
       try {
         log(`=== ${label}: ${name} ===`);
@@ -385,7 +432,7 @@ export function createTasksFilm(deps) {
         // ① 推导当天活动 ID
         let actIds = { shopId: null, taskActId: null, photoActId: null, maxKey: null, shopRecord: {} };
         try {
-          const activityRes = await call(tokenId, "activity_get", {}, 10000);
+          activityRes = await call(tokenId, "activity_get", {}, 10000);
           actIds = deriveFilmActIds(activityRes);
         } catch (e) {
           log(`⚠️ ${name} 获取活动数据失败: ${(e.message || "").substring(0, 80)}`, "warning");
@@ -401,16 +448,17 @@ export function createTasksFilm(deps) {
           `🎞 ${name} 活动 ID：任务=${actIds.taskActId}，相片=${actIds.photoActId}，商店=${actIds.shopId}（maxKey=${actIds.maxKey}）`,
         );
 
-        // ② 领取任务奖励（missionId = actId*10 + 序号）
+        // ② 领取任务奖励（missionId = actId*100 + seq，逐条带中文名与领取状态）
         if (has("taskReward")) {
           let ok = 0;
           let already = 0; // 已领取（服务端返回 3200020 等，属正常状态）
           let skip = 0;    // 未达成 / 其它原因
           let firstErr = "";
-          for (const seq of TASK_MISSION_SEQ) {
+          for (const m of FILM_TASK_MISSIONS) {
             if (shouldStop.value) break;
             // 与玄武战令一致：missionId = actId * 100 + 当日任务序号（2610169 → 261016901）
-            const missionId = actIds.taskActId * 100 + seq;
+            const missionId = actIds.taskActId * 100 + m.seq;
+            const tag = `任务奖励[${missionId} ${m.label}]`;
             try {
               await call(
                 tokenId,
@@ -419,6 +467,7 @@ export function createTasksFilm(deps) {
                 8000,
               );
               ok++;
+              log(`📋 ${name} ${tag}：领取成功`, "success");
               await safeDelay(cmdDelay);
             } catch (e) {
               const msg = e?.message || "";
@@ -432,13 +481,12 @@ export function createTasksFilm(deps) {
                 msg.includes("未达标")
               ) {
                 already++;
+                log(`📋 ${name} ${tag}：已领取/无需重复领取`, "info");
               } else {
                 // 未达成 / 活动未开启 / 参数有误等
                 skip++;
-                if (!firstErr) {
-                  firstErr = msg;
-                  log(`📋 ${name} 任务奖励[${seq}]跳过原因: ${msg.substring(0, 60)}`, "info");
-                }
+                if (!firstErr) firstErr = msg;
+                log(`📋 ${name} ${tag}：跳过（${msg.substring(0, 50)}）`, "info");
               }
               await safeDelay(cmdDelay);
             }
@@ -449,99 +497,228 @@ export function createTasksFilm(deps) {
           );
           if (ok === 0 && skip > 0) {
             // 全部失败且不是「已领取」时，通常意味着任务 actId / missionId 推导有误
+            const firstSeq = FILM_TASK_MISSIONS[0].seq;
+            const lastSeq = FILM_TASK_MISSIONS[FILM_TASK_MISSIONS.length - 1].seq;
             log(
-              `⚠️ ${name} 任务奖励未领取成功：使用的是任务 actId=${actIds.taskActId}（来自活动 key ${actIds.maxKey} 的槽位 ${String(actIds.shopId).slice(6)}，任务 = 槽位 - 2）、missionId=${actIds.taskActId * 100 + TASK_MISSION_SEQ[0]}~${actIds.taskActId * 100 + TASK_MISSION_SEQ[TASK_MISSION_SEQ.length - 1]}，首个错误：${firstErr.substring(0, 60)}`,
+              `⚠️ ${name} 任务奖励未领取成功：使用的是任务 actId=${actIds.taskActId}（来自活动 key ${actIds.maxKey} 的槽位 ${String(actIds.shopId).slice(6)}，任务 = 槽位 - 2）、missionId=${actIds.taskActId * 100 + firstSeq}~${actIds.taskActId * 100 + lastSeq}，首个错误：${firstErr.substring(0, 60)}`,
               "warning",
             );
           }
         }
 
         // ③ 放入胶卷
-        //    抓包（2026-10-16）：
-        //      第一批 { activityId: 2610168, num: 10, pieceId: 11 }
-        //      第二批 { activityId: 2610168, num: 5,  pieceId: 12 }
-        //    ⚠️ pieceId 是「相片槽位」，属一次性：同一个槽位重复使用会返回 200020
-        //       （18:22 用 11 成功后，18:29 再用 11 即报错，第二次必须用 12）
-        //    每次都从槽位 11 开始尝试，若该槽位已被占用（报 200020 等）则自动 +1 换下一个（最多 5 次）
+        //    文档 §5.2 PhotoPieceConf：相片碎片 id 从 11 起逐块 +1（28 块 = 7 张 × 4 块），
+        //    客户端 sendPhoto 用 pieceId = photoPiece.id（当前碎片），服务端在回包
+        //    photoActivityInfo.pieceId 返回「当前碎片 id」，一块拍满(10)后自动推进到下一块。
+        //    ⚠️ 故 pieceId 不能写死 11：碎片满后继续用 11 会被服务端判为已完成碎片 → 200020。
+        //       正确做法：始终以服务端回包的当前 pieceId 为准（初始取 activity_get 的 pieceId，缺省 11）。
+        // ★ 勾选「放入胶卷 + 出片领奖」时改为交替执行：每放满一块立即对该碎片出片，再放下一块。
+        const interleavedClaim = has("putIn") && has("claimPhoto");
+        let interleavedClaimed = 0; // 交替模式下已成功出片次数
         if (has("putIn")) {
           const role = await getRole(tokenId);
           const filmCount = getItemCount(role, FILM_ITEM_ID);
           if (filmCount <= 0) {
             log(`⏭ ${name} 背包无胶卷(${FILM_ITEM_ID})，跳过放入`, "warning");
           } else {
-            let pieceId = PHOTO_PIECE_ID; // 固定从 11 开始
+            // ★ 当前相片碎片 id：以服务端回包为准（文档 §5.2：首块 11，逐块 +1）；缺省 11
+            let pieceId = readPhotoPieceId(activityRes, actIds.photoActId) || PHOTO_PIECE_ID;
+            // ★ 服务端已提交到当前碎片的累计数量（抓包 Activity_PhotoResp.photoActivityInfo.num，0~10）
+            let slotNum = readPhotoSubmittedNum(activityRes, actIds.photoActId);
+            // 该账号相片活动记录是否存在（photoActivityInfo 是否下发）；部分小号 activity_get 不会初始化该记录
+            let photoRecordExists =
+              !!activityRes?.activity?.photoActivityInfo?.[String(actIds.photoActId)];
             let remain = filmCount;
             let put = 0;
-            let retry = 0;
+            // 重新拉取一次活动数据，确保拿到本账号的相片记录与当前碎片 id（个别账号首次 activity_get 未初始化 photoActivityInfo）
+            if (!photoRecordExists) {
+              try {
+                const fresh = await call(tokenId, "activity_get", {}, 10000);
+                const freshNum = readPhotoSubmittedNum(fresh, actIds.photoActId);
+                const freshPid = readPhotoPieceId(fresh, actIds.photoActId);
+                photoRecordExists =
+                  !!fresh?.activity?.photoActivityInfo?.[String(actIds.photoActId)];
+                if (freshPid) pieceId = freshPid;
+                if (freshNum > 0) slotNum = freshNum;
+                activityRes = fresh;
+              } catch (e) { /* 忽略，沿用已有 */ }
+            }
             log(
-              `🎞 ${name} 胶卷库存：${filmCount}，按每批最多 ${PHOTO_BATCH} 个放完（从槽位 pieceId=${pieceId} 起）`,
+              `🎞 ${name} 胶卷库存：${filmCount}（当前碎片 pieceId=${pieceId}，服务端已提交 ${slotNum}/${PHOTO_SLOT_CAP}）${photoRecordExists ? "" : "；⚠️ 本账号相片活动记录未下发（可能未在游戏内开启五周年相片）"}`,
             );
             while (remain > 0 && !shouldStop.value) {
-              const num = Math.min(remain, PHOTO_BATCH);
-              try {
-                await call(
-                  tokenId,
-                  "activity_photo",
-                  { activityId: actIds.photoActId, num, pieceId },
-                  10000,
-                );
-                usedPieceIds.push(pieceId);
-                put += num;
-                remain -= num;
-                retry = 0;
-                log(
-                  `🎞 ${name} 放入胶卷 ${put}/${filmCount}（本次 ${num} 个，pieceId=${pieceId}）`,
-                  "success",
-                );
-                pieceId += 1; // 下一批换下一个槽位
-                await safeDelay(cmdDelay);
-              } catch (e) {
-                const msg = e.message || "";
-                // 该槽位已被占用（一次性槽位）→ 换下一个槽位重试
-                if (retry < 5 && (msg.includes("200020") || msg.includes("200330") || msg.includes("槽位"))) {
-                  retry++;
+              // 当前碎片已放满（满 10）→ 需推进到下一块：重新拉取活动数据取服务端返回的新 pieceId/num
+              if (PHOTO_SLOT_CAP - slotNum <= 0) {
+                let advanced = false;
+                try {
+                  const fresh = await call(tokenId, "activity_get", {}, 10000);
+                  const freshPid = readPhotoPieceId(fresh, actIds.photoActId);
+                  const freshNum = readPhotoSubmittedNum(fresh, actIds.photoActId);
+                  if (freshPid && freshPid !== pieceId) {
+                    pieceId = freshPid;
+                    slotNum = freshNum;
+                    advanced = true;
+                    log(
+                      `🎞 ${name} 碎片 pieceId=${pieceId - 1} 已放满，推进到下一块 pieceId=${pieceId}（累计 ${slotNum}/${PHOTO_SLOT_CAP}）`,
+                      "info",
+                    );
+                  }
+                } catch (e) { /* 忽略 */ }
+                if (!advanced) {
+                  // 服务端未推进（photoRemainNum=0 / 活动结束）→ 没有更多可拍碎片，停止
                   log(
-                    `⚠️ ${name} 槽位 pieceId=${pieceId} 不可用，改用 ${pieceId + 1} 重试（${retry}/5）`,
+                    `⏭ ${name} 碎片 pieceId=${pieceId} 已放满（${slotNum}/${PHOTO_SLOT_CAP}），且无下一块可拍，停止放入`,
+                    "info",
+                  );
+                  break;
+                }
+              }
+              // ★ need 必须在推进后重新计算：上面若推进了 pieceId，slotNum 已变，必须用新值算缺口
+              const need = PHOTO_SLOT_CAP - slotNum;
+              // 候选提交数量（客户端 sendPhoto 约束：num 不得超过 photoRemainNum = 10 - 已提交，否则被拒/200020）
+              //  - 先按真实缺口 exact = min(need, remain) 提交（空槽=10、半槽=5，一次到位）
+              //  - 若该数量被拒（多为 slotNum 读取偏差导致 need 偏大、超出 photoRemainNum），退回更小数量
+              const candidates = [];
+              const exact = Math.min(need, remain);
+              if (exact > 0) candidates.push(exact);
+              // 退回更小数量时以单批上限 PHOTO_BATCH 的一半（5）为下限，覆盖「槽位已有 5、photoRemainNum=5」等场景
+              if (exact > PHOTO_BATCH / 2 && remain >= PHOTO_BATCH / 2) candidates.push(PHOTO_BATCH / 2);
+              let done = false;
+              let lastErrMsg = "";
+              for (const num of candidates) {
+                if (shouldStop.value) break;
+                try {
+                  const res = await call(
+                    tokenId,
+                    "activity_photo",
+                    { activityId: actIds.photoActId, num, pieceId },
+                    10000,
+                  );
+                  // ★ 碎片满后服务端会在回包里推进 pieceId；先判断本包是否已切换到下一块
+                  const oldSlot = slotNum;
+                  const respPid = readPhotoPieceId(res, actIds.photoActId);
+                  const respNum = readPhotoSubmittedNum(res, actIds.photoActId);
+                  let consumed = 0;
+                  if (respPid && respPid !== pieceId) {
+                    // 本包完成时直接切换到了下一块（respNum 是「新块」的已提交数，通常为 0）
+                    const prevPiece = pieceId;
+                    consumed = PHOTO_SLOT_CAP - oldSlot; // 本块补满实际消耗（= 本块剩余缺口）
+                    pieceId = respPid;
+                    slotNum = respNum; // 新块当前累计（多为 0）
+                    usedPieceIds.push(prevPiece);
+                    put += consumed;
+                    remain -= consumed;
+                    log(
+                      `🎞 ${name} 碎片 pieceId=${prevPiece} 完成，回包推进到下一块 pieceId=${pieceId}（累计 ${slotNum}/${PHOTO_SLOT_CAP}）`,
+                      "info",
+                    );
+                  } else {
+                    // 同一块内累计：以服务端真实累计数计算实际放入量（整批 10 在半槽上只补足差额）
+                    const newSlot = respNum > 0 ? respNum : oldSlot + num;
+                    consumed = Math.max(0, newSlot - oldSlot);
+                    usedPieceIds.push(pieceId);
+                    put += consumed;
+                    remain -= consumed;
+                    slotNum = newSlot;
+                  }
+                  log(
+                    `🎞 ${name} 放入胶卷 ${put}/${filmCount}（提交 ${num} 个、实际放入 ${consumed} 个，pieceId=${pieceId}，槽位累计 ${slotNum}/${PHOTO_SLOT_CAP}）`,
+                    "success",
+                  );
+                  // ★ 放满一批立即出片（放入 → 出片 → 下一批）
+                  if (interleavedClaim) {
+                    try {
+                      await call(
+                        tokenId,
+                        "activity_claimphotoreward",
+                        { activityId: actIds.photoActId, pieceId },
+                        8000,
+                      );
+                      interleavedClaimed++;
+                      log(`📸 ${name} 出片领奖成功（pieceId=${pieceId}）`, "success");
+                    } catch (e) {
+                      // 该槽位暂无可领取，继续下一批
+                      log(
+                        `📸 ${name} 出片领奖跳过（pieceId=${pieceId}）: ${(e.message || "").substring(0, 60)}`,
+                        "info",
+                      );
+                    }
+                    await safeDelay(cmdDelay);
+                  }
+                  await safeDelay(cmdDelay);
+                  done = true;
+                  break;
+                } catch (e) {
+                  const msg = e.message || "";
+                  lastErrMsg = msg;
+                  // 该候选被拒（如槽位已满/部分占用）→ 尝试下一个候选（更小数量）
+                  log(
+                    `⚠️ ${name} 放入 ${num} 个失败（pieceId=${pieceId}，槽位已提交 ${slotNum}/${PHOTO_SLOT_CAP}）: ${msg.substring(0, 40)}，尝试下一个`,
+                    "info",
+                  );
+                  await safeDelay(cmdDelay);
+                }
+              }
+              if (!done) {
+                // 整批 + 精确差值 全部被拒
+                if (!photoRecordExists && slotNum <= 0 && lastErrMsg.includes("200020")) {
+                  // 相片活动记录压根没下发（小号/未在游戏内开启五周年相片）→ 协议无注册接口，脚本无法代为注册
+                  log(
+                    `⚠️ ${name} 放入胶卷中断（已放入 ${put}/${filmCount}）：本账号相片活动记录未下发（activity_get 未返回 photoActivityInfo），提交被服务端拒绝（200020）。请先在游戏内进入「五周年特别活动 → 相片」页打卡/拍照一次以激活记录，脚本无法代为注册`,
                     "warning",
                   );
-                  pieceId += 1;
-                  continue;
+                } else {
+                  log(
+                    `⚠️ ${name} 放入胶卷中断（已放入 ${put}/${filmCount}），槽位 pieceId=${pieceId} 已提交 ${slotNum}/${PHOTO_SLOT_CAP} 暂无法继续`,
+                    "warning",
+                  );
                 }
-                log(
-                  `⚠️ ${name} 放入胶卷中断（已放入 ${put}/${filmCount}）: ${msg.substring(0, 60)}`,
-                  "warning",
-                );
                 break;
               }
+            }
+            if (remain > 0) {
+              log(
+                `⏭ ${name} 剩余 ${remain} 个胶卷未能放入（槽位 pieceId=${pieceId} 已提交 ${slotNum}/${PHOTO_SLOT_CAP}），停止`,
+                "info",
+              );
             }
           }
         }
 
         // ④ 出片领奖（对本次放入的每个碎片位各出一次片）
         if (has("claimPhoto")) {
-          const targets = usedPieceIds.length > 0 ? usedPieceIds : [PHOTO_PIECE_ID];
-          let claimed = 0;
-          for (const pid of targets) {
-            if (shouldStop.value) break;
-            try {
-              await call(
-                tokenId,
-                "activity_claimphotoreward",
-                { activityId: actIds.photoActId, pieceId: pid },
-                8000,
-              );
-              claimed++;
-              log(`📸 ${name} 出片领奖成功（pieceId=${pid}）`, "success");
-              await safeDelay(cmdDelay);
-            } catch (e) {
-              // 该碎片位暂无可领取，继续下一个
-              log(
-                `📸 ${name} 出片领奖跳过（pieceId=${pid}）: ${(e.message || "").substring(0, 60)}`,
-                "info",
-              );
+          // 交替模式下已在放入阶段逐批出片，这里只汇总结果，避免重复请求
+          if (interleavedClaim) {
+            log(
+              `📸 ${name} 出片领奖：${interleavedClaimed}/${usedPieceIds.length} 次`,
+              interleavedClaimed > 0 ? "success" : "info",
+            );
+          } else {
+            // pieceId 按要求动态推进（已放入的各碎片去重，每块领一次）
+            const targets = usedPieceIds.length > 0 ? [...new Set(usedPieceIds)] : [PHOTO_PIECE_ID];
+            let claimed = 0;
+            for (const pid of targets) {
+              if (shouldStop.value) break;
+              try {
+                await call(
+                  tokenId,
+                  "activity_claimphotoreward",
+                  { activityId: actIds.photoActId, pieceId: pid },
+                  8000,
+                );
+                claimed++;
+                log(`📸 ${name} 出片领奖成功（pieceId=${pid}）`, "success");
+                await safeDelay(cmdDelay);
+              } catch (e) {
+                // 该碎片位暂无可领取，继续下一个
+                log(
+                  `📸 ${name} 出片领奖跳过（pieceId=${pid}）: ${(e.message || "").substring(0, 60)}`,
+                  "info",
+                );
+              }
             }
+            log(`📸 ${name} 出片领奖：${claimed}/${targets.length} 次`, claimed > 0 ? "success" : "info");
           }
-          log(`📸 ${name} 出片领奖：${claimed}/${targets.length} 次`, claimed > 0 ? "success" : "info");
         }
 
         // ⑤ 胶卷商店（消耗满天星 5293 按限购购买）

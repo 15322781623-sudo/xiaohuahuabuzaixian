@@ -179,4 +179,10 @@ Promise.race([
       setTimeout(() => splash.remove(), 350);
     }
   });
+
+  // 后台预载游戏引擎（cocos2d/game-defines/index，约 3MB）：不阻塞首屏，
+  // 后续进入登录/游戏时 window.__require 已就绪。详见 src/utils/xyzwEngineLoader.js
+  import("@/utils/xyzwEngineLoader")
+    .then((m) => m.ensureXyzwEngine())
+    .catch((e) => console.warn("[main] 游戏引擎后台预载失败：", e));
 });

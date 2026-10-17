@@ -144,8 +144,8 @@
     </div>
     <div id="app"></div>
     <script type="module" src="/src/main.js"></script>
-    <script type="module" src="/src/xyzw/cocos2d-js-min.js"></script>
-    <script type="module" src="/src/xyzw/game-defines.js"></script>
-    <script type="module" src="/src/xyzw/index.js"></script>
+    <!-- 游戏引擎（cocos2d / game-defines / index）不再在此同步加载，
+         改为按需加载：首屏渲染后由 main.js 后台预载，登录加密时按需 await，
+         详见 src/utils/xyzwEngineLoader.js，避免每次启动都阻塞加载界面。 -->
   </body>
 </html>

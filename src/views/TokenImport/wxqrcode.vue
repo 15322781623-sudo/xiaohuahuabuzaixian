@@ -725,6 +725,9 @@ const getEncryptedData = async (code: string) => {
 
   // 这里简化处理，实际应该调用游戏加密模块生成bin
   // 由于是前端环境，我们模拟生成一个token
+  // 确保游戏加密模块（window.__require，来自 xyzw/index.js）已加载：引擎已改按需加载
+  const { ensureXyzwEngine } = await import("@/utils/xyzwEngineLoader");
+  await ensureXyzwEngine();
   const dm = (window as any).__require?.("13");
   if (!dm?.encMsg || !dm?.lz4XorEncode)
     throw new Error("游戏加密模块未加载，不能生成bin");

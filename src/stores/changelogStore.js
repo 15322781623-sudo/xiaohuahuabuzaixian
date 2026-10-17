@@ -14,6 +14,39 @@ export const useChangelogStore = defineStore("changelog", () => {
    */
   const changelogs = ref([
     {
+      version: "v2.57.2",
+      date: new Date().toISOString().split('T')[0],
+      type: "patch",
+      title: "胶卷领取修正 pieceId 动态跟踪（碎片满后推进下一块，不再 200020）；修复推进后提交 num=0、回包计数错算等放入逻辑问题；任务奖励明细扩展到 14 条并逐条显示领取状态；弹窗勾选记忆",
+      features: [
+        "**胶卷「任务奖励」明细扩展到 14 条并逐条打印状态**：`FILM_TASK_MISSIONS` 按抓包补全全部 missionId（261016901 登录1次游戏 / 261016902 挑战1次咸王考验 / 261016903 进行3次竞技场战斗 / 261016904 进行3次钓鱼 / 261016905 开启3次宝箱 / 261016906 完成1次盐场 / 261016907 完成1次蟠桃园 / 261016908 完成1次答题 / 261016909~261016911 进行1/2/3场营地挑战 / 261016912~261016914 扭蛋抽奖1/2/3次），领取时对每条带中文名分别输出「领取成功 / 已领取·无需重复 / 跳过(原因)」，末尾汇总「领取成功 N 项、已领取 M 项、未达成 K 项」",
+        "**胶卷领取弹窗勾选记忆**：手动执行弹窗的「领取任务奖励 / 放入胶卷 / 出片领奖 / 胶卷商店」勾选项持久化到 `localStorage`（key `batchFilmSelectedItems`），退出窗口 / 重启浏览器后保留上次勾选，不再恢复默认；读取时过滤无效 key（增删子项不残留脏数据）",
+      ],
+      fixes: [
+        "**pieceId 改为按服务端动态跟踪（核心修复）**：依据《5周年活动》§5.2 `PhotoPieceConf`，相片碎片 id 从 11 起逐块 +1（28 块 = 7 张 × 4 块），客户端 `sendPhoto` 用 `pieceId = photoPiece.id`（当前碎片），服务端在回包 `photoActivityInfo.pieceId` 返回当前碎片。原先写死 `pieceId=11`，碎片 11 一旦拍满，后续提交仍用 11 → 服务端判该碎片已完成 → 200020。现新增 `readPhotoPieceId()`，放入前从 `activity_get` 取当前碎片 id（缺省 11），每次提交成功后按回包同步推进到下一个碎片，碎片满后重新拉取 `activity_get` 取服务端推进后的新 pieceId/num 再继续，彻底解决「pieceId 对不上」",
+        "**放入优先整批 10、失败回退精确差值**：每次放入按候选数量探测——先发 `num=10`（与所有已知成功请求一致，服务端按槽位上限 10 自动补足剩余部分、半槽上也只吃掉差额），若整批被拒则退回「精确差值 = 10 − 已提交」与背包库存的较小值；实际放入量按 `Activity_PhotoResp.photoActivityInfo.num` 真实累计计算，背包库存只扣实际放入的部分",
+        "**修复「推进 pieceId 后提交 num=0 → 200020」**：`need = 10 − slotNum` 原先在循环顶部一次性计算，而碎片满后推进 pieceId（slotNum 由 10 变 0）发生在后面的分支里，`need` 未重算仍停在 0，导致 `min(0, remain)=0` 发出 `num=0` 被服务端拒绝。现把 `need` 的计算移到推进之后，并对 `num<=0` 的候选直接丢弃，绝不发空请求",
+        "**修复回包推进 pieceId 时累计错算（slotNum 误算成 20）**：`activity_photo` 回包本身切到下一块时，旧逻辑按 `slotNum + num` 会把新块累计错算为 20。现改为：先记 `oldSlot`，推进分支按 `PHOTO_SLOT_CAP − oldSlot` 正确计入刚完成碎片的消耗并重置 `slotNum` 为新块的真实累计（多为 0），回包未推进时仍按 `min(响应num, oldSlot+num)` 取真实累计",
+        "**放入前检测相片记录、区分两种 200020**：放入前重新拉取 `activity_get` 刷新并检测 `photoActivityInfo` 是否下发；提交全部失败时区分根因——「记录未下发（小号/未在游戏内开启五周年相片）+ 空槽 + 200020」明确提示「请先在游戏内进入『五周年特别活动 → 相片』页拍照一次以激活记录，脚本无法代为注册」（协议无注册接口），其余（槽位已满/部分占用）维持「槽位暂无法继续」提示",
+      ],
+    },
+    {
+      version: "v2.57.1",
+      date: new Date().toISOString().split('T')[0],
+      type: "patch",
+      title: "修复周年庆换皮闯关活动 ID 获取（按《5 周年活动》ActFestivalConf 槽位表推导；actId 不匹配的 200020 不再中断）；修复定时任务副本分组缺少胶卷领取、胶卷改为放满一批立即出片",
+      features: [],
+      fixes: [
+        "**修复定时任务「副本」分组缺少胶卷领取**：`filmClaim` 已在 `availableTasks` 注册且执行链路 / 配置卡片完整，但 `taskGroupDefinitions` 的副本分组 tasks 数组漏列，导致定时任务弹窗的「副本」页签里选不到胶卷领取；现已加入（位于周年庆活动之后），可正常勾选执行",
+        "**换皮闯关 actId 改用《5 周年活动》逆向文档 §2 ActFestivalConf 槽位表权威推导**：活动 ID = `yymmdd`(6 位日期前缀) + 当天槽位（字符串拼接），多重塔/换皮闯关 = 前缀 + 3（`2610163`）、商品(免费福袋) = 前缀 + 6（`2610166`）、累计充值 = 前缀 + 7（`2610167`）、拍照 8 / 任务 9 / 皮肤商店 10 / 道具商店 11。`src/utils/skinChallengeActId.js` 新增 `ANNIV_ACT_SLOTS`（槽位表）、`buildAnnivActIds(prefix)`（一次得到 tower/giftKey/chargeKey/photo/mission/shopSkin/shopItem）、`deriveAnnivPrefix(activityRes)`（从 `commonActivityInfo` 任意 key 前 6 位反推日期前缀）。`deriveAnnivPrefix` 带布局特征判定：仅当存在「高槽位 key」（槽位 ≥ 6）才认五周年槽位表，老赛季的「礼包 key 尾号 3」单键布局会返回 null、继续走老 `maxKey-2` / `actEGameInfo-1` 口径，不误伤",
+        "**修复「actId 不匹配时 200020 中断整任务」**：候选探测原先只把 `7900021/7900022`（活动不存在/未开启）当作「候选不成立」，而 actId 与活动族不匹配时服务端回的是通用错误 `200020`（「出了点小问题，请尝试重启游戏解决～」）会被直接抛出，导致首个候选一失败就整任务失败、永远试不到正确的 2610163。现新增 `isTowerActIdMissError()`（`7900021/7900022/200020` 均视为候选不成立）并让候选循环继续试下一个（候选间留 ≤1s 间隔避免 400340 限流）；`resolveTowerActId` 额外返回 `lastError` 便于定位。全部候选都失败时按错误码区分结果：全是 `7900021/7900022` → 「活动未开启」completed；全是 `200020` → 「未能确认活动ID」failed 交由批量重试，并提示「若所有候选同一错误码，更可能是本赛季指令已变更（5 周年多重塔 §7：cmd 前缀为 `tower_*`）而非 actId 错误」",
+        "**换皮闯关检测改为槽位表优先，不再出现「活动检测返回空 → 回退缓存」误报**：`skinChallenge` 的 `activity_get` 处理链路现按「槽位表（commonActivityInfo 任意 key → 前缀 → 前缀+3）→ actEGameInfo.actId-1（老区）→ 礼包 key 尾号 3 - 2（新区）→ 当日缓存」顺序推导，命中即写当日缓存（同日后续账号/卡片刷新零探测命中）；原先因服务端不再下发 `actEGameInfo` 而走「回退 N 小时前缓存推演活动已开启」的兜底分支被替换为明确的「activity_get 未识别到活动组，暂用当日缓存 actId=…，交由 towers_getinfo 候选探测验证」。候选列表首位即槽位表推导值（`2610163`），正常情况下一次探测即命中",
+        "**命中结果统一写缓存 + finally 刷新不再发空参请求**：探测命中与 `towers_getinfo` 返回的服务器 actId 均调用 `saveTodayCachedActId`（新区/老区都写，原先仅 `!newServer` 才写）；任务结束的「刷新闯关状态」在无 actId 时不再直接发空参 `towers_getinfo`（必回 200020），改为「actId → 当日缓存 → 槽位表前缀+3」取一个可用 actId 再刷新；顺带修掉 `activityRes` 声明在 try 块内导致 finally 取不到的块级作用域问题",
+        "**周年礼包定位改用槽位表零请求确定**：`claimAnniversaryGifts` 改为 `buildAnnivActIds(deriveAnnivPrefix(activityInfo))` 直接得到免费礼包 key（前缀+6）与充值礼包 key（前缀+7），与文档 §5.3 的 `goodsId 26101661`、`configId 261016701` 一致，不再先探测闯关 actId；失败才退回「闯关 actId +3/+4」与遍历兜底。`TokenCard.vue` 卡片刷新同步记录并打印 `lastError`",
+        "**胶卷改为「放满一批立即出片、不足一批不放入」**：实测库存 15 放满 10 个（pieceId=11）后，用剩余 5 个请求 pieceId=12~17 全部报 200020 —— 槽位必须一次放满 10 个，不足 10 的部分批会被服务端拒绝。现 `tasksFilm.js` 的放入循环改为 `remain >= 10` 才发 `activity_photo`（固定 `num: 10`），循环结束若剩余 1~9 个则提示「剩余 X 个胶卷不足一批(10)，本次不放入，停止」，不再触发 5 次槽位顺延重试；同时「放入胶卷 + 出片领奖」都勾选时改为交替执行：每放满一批立即对该槽位 `activity_claimphotoreward` 出片，然后再放下一批（放入 → 出片 → 下一批），出片结果在该阶段汇总输出、末尾不再重复请求",
+      ],
+    },
+    {
       version: "v2.57.0",
       date: new Date().toISOString().split('T')[0],
       type: "minor",

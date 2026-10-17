@@ -4,7 +4,16 @@
  */
 
 import { getModuleDelayCompat, awaitBatchInterval } from "@/utils/batch/delayManager";
-import { buildTowerActIdCandidates, saveTodayCachedActId, readTodayCachedActId, resolveTowerActId } from "@/utils/skinChallengeActId";
+import {
+  buildTowerActIdCandidates,
+  saveTodayCachedActId,
+  readTodayCachedActId,
+  resolveTowerActId,
+  isTowerActIdMissError,
+  isTowerNotOpenError,
+  buildAnnivActIds,
+  deriveAnnivPrefix,
+} from "@/utils/skinChallengeActId";
 
 /**
  * 周年庆换皮活动可勾选子项（对应 anniversaryActivity 的 selectedItems）
@@ -1522,6 +1531,9 @@ export function createTasksTower(deps) {
       const tokenSettings = loadSettings ? (loadSettings(tokenId) || currentSettings) : currentSettings;
 
       let actId = fixedActId && !newServer ? Number(fixedActId) : null; // 新区模式 fixedActId 仅作兜底种子，优先 commonActivityInfo 推导
+      // ✅ 保留本次 activity_get 结果：候选 actId 探测与 finally 里的「刷新闯关状态」都要用它推导/校验，
+      //    因此声明在 try 之外（块级作用域内声明的话 finally 取不到）
+      let activityRes = null;
 
       // ✅ 单账号整体超时保护（防止 ensureConnection 或 WebSocket 无响应导致永远挂起）
       const SINGLE_ACCOUNT_TIMEOUT = 8 * 60 * 1000; // 8分钟超时
@@ -1542,14 +1554,28 @@ export function createTasksTower(deps) {
 
         await ensureConnection(tokenId);
 
-        // ✅ 保留本次 activity_get 结果，供候选 actId 探测使用（服务端活动 ID 编排变化时兜底）
-        let activityRes = null;
+        // ✅ 保留本次 activity_get 结果，供候选 actId 探测使用（服务端活动 ID 编排变化时兜底；变量声明见函数顶部）
+        activityRes = null;
 
-        // 先获取活动信息：普通模式从 actEGameInfo.actId 推导换皮闯关 actId；新区模式从 commonActivityInfo 最高 key 推导（maxKey - 2）
+        // 先获取活动信息并确定换皮闯关 actId：
+        // ★ 首选《5 周年活动》§2 ActFestivalConf 槽位表（actId = 日期前缀 + 槽位；多重塔/换皮闯关 = 前缀 + 3）——
+        //   从 commonActivityInfo 的任意子活动 key（如 2610166 商品 / 2610167 累充 / 26101611 道具商店）反推前缀
+        //   即可得出 2610163，不再依赖服务端 actEGameInfo（已不再下发，旧逻辑会走「活动检测返回空 → 回退缓存」）
+        // 兜底：actEGameInfo.actId-1（老区）/ commonActivityInfo 礼包 key-2（新区）/ 当日缓存
         if (!actId) try {
           activityRes = await callWithRetry(tokenId, "activity_get", {}, { retries: 1 });
 
-          if (newServer) {
+          const annivIds = buildAnnivActIds(deriveAnnivPrefix(activityRes));
+          if (annivIds?.tower) {
+            actId = annivIds.tower;
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `${token.name} 检测到五周年活动组（槽位表）：换皮闯关 actId=${actId}，免费礼包 key=${annivIds.giftKey}、充值礼包 key=${annivIds.chargeKey}`,
+              type: "info",
+            });
+            // ✅ 检测结果即写入当日缓存（+1 语义），同日后续账号 / 卡片刷新可零探测命中
+            saveTodayCachedActId(actId);
+          } else if (newServer) {
             // ✅ 新区模式：排除普通闯关礼包 key（actEGameInfo.actId + 1）后，commonActivityInfo 最高 key 即新区免费礼包 key（尾号3），闯关 actId = maxKey - 2
             const commonActivityInfo = activityRes?.commonActivityInfo || activityRes?.activity?.commonActivityInfo || {};
             const actEGameInfo = activityRes?.activity?.actEGameInfo || activityRes?.actEGameInfo;
@@ -1577,14 +1603,13 @@ export function createTasksTower(deps) {
               console.log(`[${token.name}] commonActivityInfo 无新区礼包 key，新区闯关未开启`);
             }
           } else {
-          // 从 actEGameInfo 获取换皮闯关活动 ID
-          // actEGameInfo.actId 为本周活动 ID，减 1 即为 towers_getinfo 的 actId
+          // 从 actEGameInfo 获取换皮闯关活动 ID（老赛季口径：actEGameInfo.actId 为本周活动 ID，减 1 即 towers actId）
           const actEGameInfo = activityRes?.activity?.actEGameInfo || activityRes?.actEGameInfo;
           if (actEGameInfo?.actId) {
             actId = Number(actEGameInfo.actId) - 1;
             addLog({
               time: new Date().toLocaleTimeString(),
-              message: `${token.name} 换皮闯关活动已开启`,
+              message: `${token.name} 从 actEGameInfo.actId=${actEGameInfo.actId} 推导换皮闯关 actId=${actId}`,
               type: "info",
             });
             console.log(`[${token.name}] 从 actEGameInfo.actId=${actEGameInfo.actId} 推导 towers actId: ${actId}`);
@@ -1596,17 +1621,16 @@ export function createTasksTower(deps) {
               }));
             } catch {}
           } else {
-            console.log(`[${token.name}] activity_get 中未找到 actEGameInfo.actId，换皮闯关活动未开启`);
-            // ✅ 回退：检查缓存，如果近期已成功检测过活动开启，则使用缓存的 actId
+            console.log(`[${token.name}] activity_get 未识别到五周年活动组，且未下发 actEGameInfo.actId`);
+            // ✅ 最后兜底：用当日缓存里的 actId（仍会被后续 towers_getinfo 候选探测验证，不当作「活动未开启」）
             try {
               const cache = JSON.parse(localStorage.getItem('skinChallenge_activityCache') || 'null');
               if (cache?.actId && cache?.timestamp && (Date.now() - cache.timestamp) < 24 * 60 * 60 * 1000) {
                 actId = Number(cache.actId) - 1;
-                const hoursAgo = Math.round((Date.now() - cache.timestamp) / 3600000);
                 addLog({
                   time: new Date().toLocaleTimeString(),
-                  message: `${token.name} 活动检测返回空，回退 ${hoursAgo}小时前的缓存推演活动已开启（缓存 actEGameInfo.actId=${cache.actId} → 换皮闯关 actId=${actId}）`,
-                  type: "warning",
+                  message: `${token.name} activity_get 未识别到活动组，暂用当日缓存的 actId=${actId}，交由 towers_getinfo 候选探测验证`,
+                  type: "info",
                 });
               }
             } catch {}
@@ -1628,11 +1652,10 @@ export function createTasksTower(deps) {
             const cache = JSON.parse(localStorage.getItem('skinChallenge_activityCache') || 'null');
             if (cache?.actId && cache?.timestamp && (Date.now() - cache.timestamp) < 24 * 60 * 60 * 1000) {
               actId = Number(cache.actId) - 1;
-              const hoursAgo = Math.round((Date.now() - cache.timestamp) / 3600000);
               addLog({
                 time: new Date().toLocaleTimeString(),
-                message: `${token.name} activity_get 失败，回退 ${hoursAgo}小时前的缓存推演活动已开启（缓存 actEGameInfo.actId=${cache.actId} → 换皮闯关 actId=${actId}）`,
-                type: "warning",
+                message: `${token.name} activity_get 失败，暂用当日缓存的 actId=${actId}，交由 towers_getinfo 候选探测验证`,
+                type: "info",
               });
             }
           } catch {}
@@ -1646,11 +1669,11 @@ export function createTasksTower(deps) {
         }
 
         // 获取换皮闯关信息（传入 actId，towers_getinfo 实测抓数据动态赋值；7900021/7900022 判定未开启）
-        // ✅ 候选 actId 探测：服务端活动 ID = yymmdd*10 + 当天创建序号（抓包实测 2026-10-16：免费礼包
-        //    2610161/2610165/2610166/2610167/26101610/26101611，换皮闯关 2610163），且 activity_get 不一定
-        //    下发 actEGameInfo，因此固定偏移（actEGameInfo.actId-1 / maxKey-2）会失配，表现为
-        //    「活动明明已开启却取不到活动ID」。候选生成见 @/utils/skinChallengeActId，
-        //    逐个用只读的 towers_getinfo 验证，命中即用；主推导结果排第一，正常情况仍然只发一次请求。
+        // ✅ 候选 actId 探测：《5 周年活动》逆向文档 §2 ActFestivalConf 11 行给出固定槽位 ——
+        //    actId = 日期前缀 + 槽位，换皮闯关（多重塔）= 前缀 + 3（2610163）、免费礼包 key = 前缀 + 6（2610166）
+        //    （旧口径「actEGameInfo.actId-1 / maxKey-2」在新布局下已失配，表现为「活动已开启却取不到活动ID」）。
+        //    候选生成见 @/utils/skinChallengeActId（槽位表权威推导排第一），逐个用只读的 towers_getinfo 验证，
+        //    命中即用；正常情况第一个候选即命中，只发一次请求。
         const buildActIdCandidates = () => buildTowerActIdCandidates({
           activityRes,
           primaryActId: actId ? Number(actId) : null,
@@ -1659,11 +1682,13 @@ export function createTasksTower(deps) {
 
         let res;
         let activityNotOpenFlag = false;
+        let actIdUnconfirmed = false; // ✅ 候选均因 200020（actId 不匹配的通用错误）失败 → 未能确认活动ID
         // ✅ 即使主推导（actEGameInfo.actId-1）没拿到值也要继续：服务端 activity_get 可能不再下发 actEGameInfo，
-        //    此时用当日缓存 / 日期前缀+序号 / 同批活动 key 生成候选，交给 towers_getinfo 逐个验证
+        //    此时用槽位表 / 当日缓存 / 日期前缀+序号 / 同批活动 key 生成候选，交给 towers_getinfo 逐个验证
         const candidates = buildActIdCandidates();
         if (candidates.length > 0) {
           const primaryActId = actId ? Number(actId) : null;
+          let lastMissError = '';
           for (const candidate of candidates) {
             try {
               res = await callWithRetry(
@@ -1682,8 +1707,9 @@ export function createTasksTower(deps) {
                 });
               }
               actId = candidate;
-              // ✅ 缓存本次命中的活动ID（+1 与 actEGameInfo 语义一致，读取处仍按 -1 使用），供后续检测失败时回退
-              if (!newServer) saveTodayCachedActId(candidate);
+              // ✅ 缓存本次命中的活动ID（+1 与 actEGameInfo 语义一致，读取处仍按 -1 使用）：
+              //    新区/老区都写入 —— 无缓存时批量里每个账号都要从 0 开始推断，写缓存后同一天后续账号零探测命中
+              saveTodayCachedActId(candidate);
               addLog({
                 time: new Date().toLocaleTimeString(),
                 message: `${token.name} 成功获取闯关信息`,
@@ -1691,9 +1717,12 @@ export function createTasksTower(deps) {
               });
               break;
             } catch (e) {
-              const errMsg = e.message || '';
-              // 7900021/7900022：该候选活动不存在或未开启 → 继续验证下一个候选
-              if (errMsg.includes('7900021') || errMsg.includes('7900022')) {
+              // 7900021/7900022：该候选活动不存在或未开启；200020：actId 不匹配时服务端回的通用
+              // 「出了点小问题」—— 都属于「候选不成立」，继续验证下一个，不能让首个候选报错就整任务失败
+              if (isTowerActIdMissError(e)) {
+                lastMissError = e.message || '';
+                // 候选之间加一点间隔：一次探测失败会连试多个候选，避免被服务端判为高频（400340 限流）
+                await safeDelay(Math.min(_getModuleDelay('tower'), 1000));
                 continue;
               }
               throw e;
@@ -1701,9 +1730,14 @@ export function createTasksTower(deps) {
           }
           if (!res) {
             activityNotOpenFlag = true;
+            // 全部候选都是 200020 → 服务端状态/ID 未确认（不是「活动未开启」），标记失败交由批量重试
+            actIdUnconfirmed = !isTowerNotOpenError(lastMissError);
             addLog({
               time: new Date().toLocaleTimeString(),
-              message: `${token.name} 换皮闯关活动未开启 (已试 actId=${candidates.join('/')})`,
+              message: actIdUnconfirmed
+                ? `${token.name} 未能确认换皮闯关活动ID（候选 actId=${candidates.join('/')} 均返回 ${lastMissError.substring(0, 40)}）`
+                  + '；若所有候选都是同一错误码，则更可能是本赛季指令已变更（5 周年多重塔文档 §7：cmd 前缀为 tower_*）而非 actId 错误'
+                : `${token.name} 换皮闯关活动未开启 (已试 actId=${candidates.join('/')})`,
               type: "warning",
             });
           }
@@ -1718,9 +1752,11 @@ export function createTasksTower(deps) {
           return;
         }
 
-        // 如果活动未开启，标记并跳过
+        // 如果活动未开启 / 活动ID未确认，标记并跳过
+        // ✅ 7900021/7900022（活动真的没开）→ completed；全部候选都是 200020（服务端状态未确认）→ failed
+        //    交由批量重试（否则一次瞬时异常就被当成「活动未开启」永久跳过）
         if (activityNotOpenFlag || !res) {
-          tokenStatus.value[tokenId] = "completed";
+          tokenStatus.value[tokenId] = actIdUnconfirmed ? "failed" : "completed";
           return;
         }
 
@@ -1739,6 +1775,8 @@ export function createTasksTower(deps) {
           });
         }
         actId = Number(towerData.actId);
+        // ✅ 写入服务器确认过的 actId（读取处 -1 还原），供同日后续账号/刷新直接命中，不再逐候选探测
+        saveTodayCachedActId(actId);
 
         // 检查活动时间（新区模式跳过，actId 不含有效日期）
         const resActId = String(towerData.actId);
@@ -2044,10 +2082,17 @@ export function createTasksTower(deps) {
             
             // 获取最新的闯关数据（传入 actId）
             // ✅ 加超时保护（10秒），防止 WebSocket 无响应导致 finally 永远挂起
+            // ✅ 无 actId 时不再直接发空参请求（服务端会回 200020「出了点小问题」），
+            //    改用「当日缓存 → 槽位表候选探测」拿一个可用 actId 再刷新
             const TOWER_REFRESH_TIMEOUT = 10000;
+            let refreshActId = actId ? Number(actId) : readTodayCachedActId();
+            if (!refreshActId) {
+              const annivTowerId = buildAnnivActIds(deriveAnnivPrefix(activityRes))?.tower;
+              if (annivTowerId) refreshActId = annivTowerId;
+            }
             const towerRes = await Promise.race([
-              actId 
-                ? callWithRetry(tokenId, "towers_getinfo", { actId: Number(actId) })
+              refreshActId
+                ? callWithRetry(tokenId, "towers_getinfo", { actId: Number(refreshActId) })
                 : callWithRetry(tokenId, "towers_getinfo", {}),
               new Promise((_, reject) => setTimeout(() => reject(new Error('刷新闯关状态超时(10s)')), TOWER_REFRESH_TIMEOUT))
             ]);
@@ -2426,11 +2471,11 @@ export function createTasksTower(deps) {
    * 周年庆：领取免费礼包（免费福袋）+ 充值礼包（累计奖励）
    * 抓包依据（2026-10-16）：activity_commonbuygoods { goodsId: 26101661 }（免费礼包 key 2610166 + "1"）
    *                     common_claimtotalreward { activityId: 2610167, configId: 261016701 }（充值礼包 key + "01"）
-   * ✅ 只领这两个 key：活动 key 与换皮闯关同批创建且相对位置固定 ——
-   *    免费礼包 key = 换皮闯关 actId + 3（2610163 + 3 = 2610166）
-   *    充值礼包 key = 换皮闯关 actId + 4（2610163 + 4 = 2610167）
-   *    旧做法遍历 commonActivityInfo 全部 key（今日 6 个 → 12 条无效请求，日志刷屏），已废弃；
-   *    闯关 actId 取当日缓存，无缓存时用只读的 towers_getinfo 候选探测；两者都拿不到才回退遍历。
+   * ✅ 只领这两个 key：《5 周年活动》文档 §2 ActFestivalConf 槽位表给出 ——
+   *    免费礼包 key（商品 2610166）= 日期前缀 + 6，充值礼包 key（累充 2610167）= 日期前缀 + 7
+   *    （与「闯关 actId + 3 / + 4」同值），等价于「槽位表权威推导」，不必先探测闯关 actId；
+   *    旧做法遍历 commonActivityInfo 全部 key（今日 6 个 → 12 条无效请求，日志刷屏），已废弃。
+   *    前缀优先用槽位表函数反推（无缓存也能算），其次用闯关 actId 偏移，最后才回退遍历。
    */
   const claimAnniversaryGifts = async (tokenId, token, activityInfo) => {
     const commonActivityInfo = activityInfo?.commonActivityInfo || {};
@@ -2439,9 +2484,12 @@ export function createTasksTower(deps) {
       .map(Number)
       .sort((a, b) => a - b);
 
-    // 解析换皮闯关 actId，用于定位礼包 key（缓存优先，零请求）
+    // ① 零请求路径：按槽位表反推日期前缀 → 直接得到两个礼包 key
+    const annivIds = buildAnnivActIds(deriveAnnivPrefix(activityInfo));
+
+    // ② 兜底：当日缓存的闯关 actId + 3 / + 4（无缓存时用只读 towers_getinfo 探测）
     let towerActId = readTodayCachedActId();
-    if (!towerActId && allKeys.length > 0) {
+    if (!annivIds && !towerActId && allKeys.length > 0) {
       try {
         const { actId: probedActId } = await resolveTowerActId({
           probe: (id) => callWithRetry(tokenId, "towers_getinfo", { actId: id }, { retries: 0 }),
@@ -2454,7 +2502,17 @@ export function createTasksTower(deps) {
     }
 
     let targets = [];
-    if (towerActId) {
+    if (annivIds) {
+      targets = [
+        { key: annivIds.giftKey, kinds: ["gift"] }, // 2610166 商品（免费福袋）
+        { key: annivIds.chargeKey, kinds: ["charge"] }, // 2610167 累计充值
+      ];
+      addLog({
+        time: new Date().toLocaleTimeString(),
+        message: `${token.name} 按槽位表定位礼包（闯关 actId=${annivIds.tower}）：免费礼包 key=${annivIds.giftKey}、充值礼包 key=${annivIds.chargeKey}`,
+        type: "info",
+      });
+    } else if (towerActId) {
       const giftKey = Number(towerActId) + 3; // 免费福袋
       const chargeKey = Number(towerActId) + 4; // 充值免费领取（累计奖励）
       targets = [

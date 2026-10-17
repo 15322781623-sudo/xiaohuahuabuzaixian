@@ -246,7 +246,7 @@ export const hortorLoginWithCode = async (
   // 优先取三件套（timestamp/sign 缺失时 serverlist 只能返回降级数据），
   // 找不到时回退旧行为（info 直接放 combUser 字符串）
   const cred = findCredentialHolder(json);
-  return generateBinFromCombUser(cred ?? combUser);
+  return await generateBinFromCombUser(cred ?? combUser);
 };
 
 /**
@@ -312,7 +312,11 @@ const findCredentialHolder = (root: any, depth = 0): CombCredential | null => {
  * （对应 Kotlin BinBuilder.credentialFromCombUser）；传旧式字符串时
  * 保持原行为兼容（此时凭据不完整，serverlist 可能拿不到角色详情）。
  */
-const generateBinFromCombUser = (cred: CombCredential | string): Uint8Array => {
+const generateBinFromCombUser = async (cred: CombCredential | string): Promise<Uint8Array> => {
+  // 确保游戏加密模块（window.__require，来自 xyzw/index.js）已加载：
+  // 引擎已改按需加载（首屏后后台预载），此处 await 以保证极端情况下登录也不缺模块。
+  const { ensureXyzwEngine } = await import("@/utils/xyzwEngineLoader");
+  await ensureXyzwEngine();
   const dm = (window as any).__require?.("13");
   if (!dm?.encMsg || !dm?.lz4XorEncode) {
     throw new Error("游戏加密模块未加载，不能生成bin");
@@ -587,5 +591,5 @@ export const hortorLoginWithPhone = async (
   // 手机号登录响应里三件套散在 data 同层，必须整体带入 bin，
   // 否则 serverlist 无法解析账号（对应 Kotlin credentialFromCombUser）
   const cred = findCredentialHolder(json);
-  return generateBinFromCombUser(cred ?? combUser);
+  return await generateBinFromCombUser(cred ?? combUser);
 };

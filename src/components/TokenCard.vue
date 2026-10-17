@@ -5076,8 +5076,9 @@ const refreshTowerInfo = async () => {
       console.log(`[换皮闯关] actEGameInfo.actId=${actEGameInfo.actId}, 推导 towers actId: ${primaryActId}`);
     }
 
-    // 卡片刷新走 UI：候选按「免费礼包 key - 3」优先，收窄到 8 个避免长时间等待
-    const { actId: resolvedActId, res } = await resolveTowerActId({
+    // 卡片刷新走 UI：候选首位是《5 周年活动》槽位表权威推导（日期前缀 + 3 = 2610163），
+    // 收窄到 8 个避免长时间等待；actId 不匹配时服务端回 200020，视为候选不成立继续下一个
+    const { actId: resolvedActId, res, lastError } = await resolveTowerActId({
       probe: (id) => tokenStore.sendMessageWithPromise(props.token.id, "towers_getinfo", { actId: id }, 5000),
       candidateOptions: { activityRes, primaryActId, maxCandidates: 8 },
       onHit: (hitActId, _res, candidates) => {
@@ -5089,7 +5090,8 @@ const refreshTowerInfo = async () => {
     });
 
     if (!resolvedActId || !res) {
-      // 所有候选都不可用 → 活动未开启
+      // 所有候选都不可用 → 活动未开启（7900021/7900022）或服务端状态未确认（200020）
+      console.warn(`[换皮闯关] 未解析出可用 actId，最近一次错误: ${lastError || '无'}`);
       towerInfo.value.actId = null;
       towerInfo.value.levelRewardMap = {};
       towerInfo.value.dailyFightNum = 0;

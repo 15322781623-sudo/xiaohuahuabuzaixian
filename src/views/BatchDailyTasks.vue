@@ -11220,7 +11220,7 @@ const fetchTaskSaltRoadOpponents = async () => {
 const taskGroupDefinitions = [
   { name: 'daily', label: '日常', tasks: ['startBatch', 'batchSimplifiedDaily', 'claimHangUpRewards', 'batchAddHangUpTime', 'batchHangUpUpgrade', 'resetBottles', 'batchlingguanzi', 'batchStudy', 'batcharenafight', 'batchSmartSendCar', 'batchClaimCars', 'batchCarResearchUpgrade', 'store_purchase', 'batch_mail_claim_and_cleanup'] },
   { name: 'welfare', label: '福利', tasks: ['charge_claimaddup_rewards', 'collection_claimfreereward', 'gacha_drawreward', 'claim_recruit_welfare', 'pkroom_appoint', 'saltcup26_openstarpack_use'] },
-  { name: 'dungeon', label: '副本', tasks: ['climbTower', 'batchmengjing', 'skinChallenge', 'skinTreasure', 'newSkinChallenge', 'newSkinTreasure', 'anniversaryActivity', 'batchClaimPeachTasks', 'batchBuyDreamItems', 'batchGenieChallenge', 'batchDeepSeaChallenge'] },
+  { name: 'dungeon', label: '副本', tasks: ['climbTower', 'batchmengjing', 'skinChallenge', 'skinTreasure', 'newSkinChallenge', 'newSkinTreasure', 'anniversaryActivity', 'filmClaim', 'batchClaimPeachTasks', 'batchBuyDreamItems', 'batchGenieChallenge', 'batchDeepSeaChallenge'] },
   { name: 'weirdTower', label: '怪异塔', tasks: ['climbWeirdTower', 'batchUseItems', 'batchMergeItems', 'batchClaimFreeEnergy', 'claim_weird_tower_all', 'claim_weird_tower_pass'] },
   { name: 'illustration', label: '图鉴', tasks: ['openHeroFourSaintsModal', 'batchHeroUpgrade', 'batchBookUpgrade', 'batchBookBatchUpgrade', 'batchFishUpgrade', 'batchClaimStarRewards', 'batchCollectionActivate'] },
   { name: 'club', label: '俱乐部', tasks: ['batchclubsign', 'batchSignup', 'batchAirdropChallenge', 'batchAirdropClaim', 'batchSaltFieldDig', 'batchSaltFieldLineup', 'switchSaltFieldPeachFormation', 'batchCampChallenge'] },
@@ -23791,10 +23791,44 @@ const startSimplifiedDaily = async () => {
 // ==================== 周年庆换皮活动（子活动勾选执行） ====================
 // 手动执行弹窗状态与勾选项（默认全选，与老行为一致）
 const showAnniversaryModal = ref(false);
-const anniversarySelectedItems = ref(ANNIVERSARY_ACTIVITY_ITEMS.map((item) => item.key));
+// ★ 勾选状态 + 延迟/并发 持久化到 localStorage：重启/退出窗口后仍保留上次配置，不再恢复默认
+const ANNIV_SELECTED_STORAGE_KEY = 'batchAnniversarySelectedItems';
+const ANNIV_DELAY_STORAGE_KEY = 'batchAnniversaryDelay';
+const ANNIV_CONCURRENCY_STORAGE_KEY = 'batchAnniversaryConcurrency';
+const loadAnniversarySelectedItems = () => {
+  try {
+    const raw = localStorage.getItem(ANNIV_SELECTED_STORAGE_KEY);
+    if (raw) {
+      const arr = JSON.parse(raw);
+      if (Array.isArray(arr)) {
+        // 只保留当前有效的子项 key，避免增删子项后残留脏数据；空数组视为未配置走默认全选
+        const validKeys = ANNIVERSARY_ACTIVITY_ITEMS.map((i) => i.key);
+        const valid = arr.filter((k) => validKeys.includes(k));
+        if (valid.length > 0) return valid;
+      }
+    }
+  } catch (e) { /* 解析失败走默认全选 */ }
+  return ANNIVERSARY_ACTIVITY_ITEMS.map((item) => item.key);
+};
+const anniversarySelectedItems = ref(loadAnniversarySelectedItems());
+watch(anniversarySelectedItems, (v) => {
+  try {
+    localStorage.setItem(ANNIV_SELECTED_STORAGE_KEY, JSON.stringify(v));
+  } catch (e) { /* 存储失败不影响使用 */ }
+});
 // 手动执行时的延迟(ms)与并发数（0=跟随批量设置：延迟分组 / 全局最大并发数）
-const anniversaryDelayInput = ref(0);
-const anniversaryConcurrencyInput = ref(0);
+const anniversaryDelayInput = ref(Number(localStorage.getItem(ANNIV_DELAY_STORAGE_KEY)) || 0);
+watch(anniversaryDelayInput, (v) => {
+  try {
+    localStorage.setItem(ANNIV_DELAY_STORAGE_KEY, String(Number(v) || 0));
+  } catch (e) { /* 存储失败不影响使用 */ }
+});
+const anniversaryConcurrencyInput = ref(Number(localStorage.getItem(ANNIV_CONCURRENCY_STORAGE_KEY)) || 0);
+watch(anniversaryConcurrencyInput, (v) => {
+  try {
+    localStorage.setItem(ANNIV_CONCURRENCY_STORAGE_KEY, String(Number(v) || 0));
+  } catch (e) { /* 存储失败不影响使用 */ }
+});
 
 const openAnniversaryModal = () => {
   showAnniversaryModal.value = true;
@@ -23823,7 +23857,29 @@ const startAnniversaryActivity = async () => {
 // 手动执行弹窗状态与勾选项（默认全选）
 const showFilmModal = ref(false);
 // 默认只勾选前三项（胶卷商店会消耗满天星，默认不勾选）
-const filmSelectedItems = ref([...DEFAULT_FILM_CLAIM_ITEMS]);
+// ★ 勾选状态持久化到 localStorage：重启/退出窗口后仍保留上次勾选，不再恢复默认
+const FILM_SELECTED_STORAGE_KEY = 'batchFilmSelectedItems';
+const loadFilmSelectedItems = () => {
+  try {
+    const raw = localStorage.getItem(FILM_SELECTED_STORAGE_KEY);
+    if (raw) {
+      const arr = JSON.parse(raw);
+      if (Array.isArray(arr)) {
+        // 只保留当前有效的子项 key，避免增删子项后残留脏数据；空数组视为未配置走默认
+        const validKeys = FILM_CLAIM_ITEMS.map((i) => i.key);
+        const valid = arr.filter((k) => validKeys.includes(k));
+        if (valid.length > 0) return valid;
+      }
+    }
+  } catch (e) { /* 解析失败走默认勾选 */ }
+  return [...DEFAULT_FILM_CLAIM_ITEMS];
+};
+const filmSelectedItems = ref(loadFilmSelectedItems());
+watch(filmSelectedItems, (v) => {
+  try {
+    localStorage.setItem(FILM_SELECTED_STORAGE_KEY, JSON.stringify(v));
+  } catch (e) { /* 存储失败不影响使用 */ }
+});
 
 // 胶卷商店商品勾选（定时任务配置卡片用）：条目按需创建，与盐锭/玄武商店配置卡片同一写法
 const updateFilmShopItem = (goods, checked) => {
