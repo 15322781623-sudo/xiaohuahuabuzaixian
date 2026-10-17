@@ -159,6 +159,7 @@
  * 组件本身不含业务逻辑，由 defineAsyncComponent 异步加载，配合 n-tab-pane 懒渲染。
  */
 import { inject } from "vue";
+import { SIMPLIFIED_TASK_ITEMS } from "@/utils/dailyTaskRunner";
 import { MANUAL_TASK_CTX } from "../manualTaskContext.js";
 
 const {

@@ -188,6 +188,8 @@ const {
   batchclubsign,
   batchlingguanzi,
   batchmengjing,
+  bookBatchTypeOptions,
+  bookClubOptions,
   bookBatchClubs,
   bookBatchTypes,
   bookUpgradeTypes,

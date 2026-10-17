@@ -1008,6 +1008,8 @@ export function createTasksHangUp(deps) {
             addLog({ time: new Date().toLocaleTimeString(), message: `ℹ️ ${token.name} 已报名，无需重复报名`, type: "info" });
           } else if (_clubMsg.includes('4800020')) {
             addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 不在营地报名时间内，无法报名`, type: "warning" });
+          } else if (_clubMsg.includes('2300100')) {
+            addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 不是团长或副团无法报名`, type: "warning" });
           } else {
             throw e;
           }

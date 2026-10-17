@@ -36,11 +36,16 @@ import {
 import { extractActivityMap } from "@/utils/consumeActivityManager";
 
 // 可勾选项常量集中定义在 taskItems.js；商店配置对象集中在 shopConfigs.js（主页面与页签组件直接引用）
-export {
+import {
   FILM_SHOP_GOODS,
   FILM_CLAIM_ITEMS,
   DEFAULT_FILM_CLAIM_ITEMS,
 } from "@/utils/batch/taskItems.js";
+export {
+  FILM_SHOP_GOODS,
+  FILM_CLAIM_ITEMS,
+  DEFAULT_FILM_CLAIM_ITEMS,
+};
 import { filmShopConfig } from "@/utils/batch/shopConfigs.js";
 export { filmShopConfig } from "@/utils/batch/shopConfigs.js";
 

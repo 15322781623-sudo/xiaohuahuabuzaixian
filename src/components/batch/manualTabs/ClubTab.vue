@@ -203,6 +203,8 @@ const {
   gacha_drawreward,
   genieChallengeForm,
   genieIdOptions,
+  signupTypeOptions,
+  campClaimOptions,
   handleSwitchSaltFieldPeachFormation,
   isBoxWeeklyActivityOpen,
   isLegacyRestricted,

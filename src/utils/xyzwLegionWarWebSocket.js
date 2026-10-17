@@ -34,6 +34,22 @@ const formatBodyForLog = (body) => {
 };
 
 /**
+ * 军团战/盐场报名等接口的特定错误码 → 友好文案。
+ * 服务器对部分业务错误返回的 hint 是「未知错误」或无意义内容，这里做定向替换。
+ * 2300390：当前俱乐部属于进阶赛，无需（也无法）报名盐场。
+ */
+const LEGION_WAR_ERROR_HINTS = {
+  2300390: "当前俱乐部属于进阶赛无需报名",
+};
+
+const formatLegionWarError = (code, hint) => {
+  const friendly = LEGION_WAR_ERROR_HINTS[code] ?? LEGION_WAR_ERROR_HINTS[Number(code)];
+  if (friendly)
+    return friendly;
+  return `服务器错误: ${code} - ${hint || "未知错误"}`;
+};
+
+/**
  * 命令注册器：保存每个 cmd 的默认体，发送时与 params 合并
  */
 export class CommandRegistry {
@@ -623,7 +639,7 @@ export class XyzwLegionWarWebSocketClient {
       if (packet.code === 0 || packet.code === undefined) {
         promiseData.resolve(responseBody || packet);
       } else {
-        promiseData.reject(new Error(`服务器错误: ${packet.code} - ${packet.hint || "未知错误"}`));
+        promiseData.reject(new Error(formatLegionWarError(packet.code, packet.hint)));
       }
       return;
     }
@@ -727,7 +743,7 @@ export class XyzwLegionWarWebSocketClient {
         if (packet.code === 0 || packet.code === undefined) {
           promiseData.resolve(responseBody || packet);
         } else {
-          promiseData.reject(new Error(`服务器错误: ${packet.code} - ${packet.hint || "未知错误"}`));
+          promiseData.reject(new Error(formatLegionWarError(packet.code, packet.hint)));
         }
         break;
       }

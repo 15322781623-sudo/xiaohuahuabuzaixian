@@ -58,7 +58,7 @@
                   @click="openFilmModal"
                   :disabled="isRunning || selectedTokens.length === 0"
                 >
-                  🎞 胶卷领取
+                  胶卷领取
                 </n-button>
                 <n-button
                   size="small"

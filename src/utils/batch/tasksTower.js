@@ -16,7 +16,8 @@ import {
 } from "@/utils/skinChallengeActId";
 
 // 子活动勾选项常量集中定义在 taskItems.js（主页面与页签组件直接引用）
-export { ANNIVERSARY_ACTIVITY_ITEMS } from "@/utils/batch/taskItems.js";
+import { ANNIVERSARY_ACTIVITY_ITEMS } from "@/utils/batch/taskItems.js";
+export { ANNIVERSARY_ACTIVITY_ITEMS };
 
 /**
  * 创建爬塔类任务执行器

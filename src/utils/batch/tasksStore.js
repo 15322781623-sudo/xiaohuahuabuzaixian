@@ -1967,8 +1967,17 @@ export function createTasksStore(deps) {
               }
             }
           } catch (poolError) {
-            // 检查是否是7100684错误码（没有获取到抽奖次数）
-            if (poolError.message.includes("7100684")) {
+            // 检查是否是400010错误码（物品数量不足/缺少抽奖次数，无次数可抽，优雅停止）
+            if (poolError.message.includes("400010") || poolError.message.includes("缺少次数")) {
+              const starLevel = poolIndex + 1;
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `${token.name} ${starLevel}星抽奖没次数无法抽奖`,
+                type: "info",
+              });
+              poolFailed = true; // 停止当前奖池循环，不再重试
+            } else if (poolError.message.includes("7100684")) {
+              // 7100684错误码：没有获取到抽奖次数，继续重试（领取后可能获得次数）
               const starLevel = poolIndex + 1;
               addLog({
                 time: new Date().toLocaleTimeString(),

@@ -631,12 +631,21 @@ export function createTasksClub(deps) {
 
       } catch (error) {
         console.error(error);
-        tokenStatus.value[tokenId] = "failed";
-        addLog({
-          time: new Date().toLocaleTimeString(),
-          message: `盐场报名失败: ${error.message}`,
-          type: "error",
-        });
+        if ((error.message || "").includes('2300100')) {
+          tokenStatus.value[tokenId] = "completed";
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `${token.name} 不是团长或副团无法报名`,
+            type: "warning",
+          });
+        } else {
+          tokenStatus.value[tokenId] = "failed";
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `盐场报名失败: ${error.message}`,
+            type: "error",
+          });
+        }
       } finally {
         const status = tokenStore.getWebSocketStatus(tokenId);
         if (status === "connected" && !isConnectionManaged.value) {

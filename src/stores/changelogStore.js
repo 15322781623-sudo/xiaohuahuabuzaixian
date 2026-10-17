@@ -17,7 +17,7 @@ export const useChangelogStore = defineStore("changelog", () => {
       version: "v2.57.3",
       date: new Date().toISOString().split('T')[0],
       type: "patch",
-      title: "下线「疯狂赛车」整套玩法（俱乐部赛车王 / 智能发车 / 一键收车 / 升级改装 / 赛车状态卡）、一键宝库前3层与4·5层、咸鱼神杯使用卡包、工具页「咸王」，账号设置里的「智能发车预设护卫」一并移除；批量日常页「批量功能」按钮区按页签拆分为 12 个独立组件并异步加载，主文件瘦身 1165 行",
+      title: "下线「疯狂赛车」整套玩法（俱乐部赛车王 / 智能发车 / 一键收车 / 升级改装 / 赛车状态卡）、一键宝库前3层与4·5层、咸鱼神杯使用卡包、工具页「咸王」，账号设置里的「智能发车预设护卫」一并移除；批量日常页「批量功能」按钮区按页签拆分为 12 个独立组件并异步加载，主文件瘦身 1165 行；并修复拆分到 manualTab 后出现的选项缺失，以及星级抽奖 / 营地报名 / 开钻石宝箱等运行错误",
       features: [
         "**批量日常页「批量功能」按钮区按页签拆分 + 异步加载**：原先 12 个功能页签（日常 / 福利 / 副本 / 怪异塔 / 资源 / 宠物 / 图鉴 / 俱乐部 / 十殿 / 功法 / 月度 / 消耗活动）共 121 个按钮全部内联在 `BatchDailyTasks.vue` 的模板里（1165 行），单文件膨胀到 28147 行、对应产物 1.4 MB，首屏加载偏慢。现按页签原样搬迁到 `src/components/batch/manualTabs/` 下的 12 个独立组件（`DailyTab` / `WelfareTab` / `DungeonTab` / `WeirdTowerTab` / `ResourceTab` / `PetTab` / `IllustrationTab` / `ClubTab` / `NightmareTab` / `LegacyTab` / `MonthlyTab` / `ConsumeActivityTab`），主页面用 `defineAsyncComponent` 引入，配合 `n-tab-pane` 默认懒渲染 —— **点开某个页签才下载对应 chunk**，主页面按钮区 1165 行压缩到 38 行",
         "**按钮模板零改动搬迁，功能与交互完全一致**：搬迁不是手工抄写，而是按行号把原模板整段切出，因此 121 个按钮的表达式（含盐场刨地/布阵的内联箭头函数 `() => batchSaltFieldDig({ skipWindowCheck: true })`、竞技场次数动态文案 `一键竞技场战斗{{ currentSettings.arenaFightCount }}次`、推图按钮的 `{{ isAnyPushRunning ? '停止推图' : '批量推图' }}`、玄武奖励领取的下拉结构与灯神/深海挑战两个内嵌弹窗）均保持逐字不变。特别说明：若改用 `taskFunctionMap[key]` 代替原函数引用，会丢失上述内联参数，故一律保留原写法",
@@ -33,6 +33,11 @@ export const useChangelogStore = defineStore("changelog", () => {
         "**移除「咸王」功能**：删除工具页 `BossTower.vue` 与首页状态栏的咸王入口（`GameStatus.vue` 不再查询与展示咸王数据），`TokenCard.vue` 的塔信息刷新同步去掉咸王部分",
         "**清理残留常量与导出**：`constants.js` 删除车辆研究消耗表 `CarresearchItem`、`smartDeparture*` 全局默认项及赛车/宝库任务注册项；`utils/batch/index.js` 不再导出 `createTasksCar`；`carUtils.js` 保留（账号卡片仍用它归一化车辆数据显示）",
         "**兼容旧数据**：已保存的定时任务与账号设置里残留的赛车 / 宝库 / 卡包 / 预设护卫字段不再被读取，也不影响再次保存（多余字段直接忽略），无需手动清理历史配置",
+        "**修复批量日常页拆分 manualTab 后「选项为空」**：主页面 `provide(MANUAL_TASK_CTX, {...})` 仅注入了各功能的选中值 ref，漏传对应选项数组，导致图鉴升星（`bookBatchTypeOptions`/`bookClubOptions`）、俱乐部报名·阵营（`signupTypeOptions`/`campClaimOptions`）、玄武消耗活动（`xuanwuClaimOptions`）的选择/下拉列表渲染为空；`DailyTab.vue` 的「日常精简补齐」也漏导入 `SIMPLIFIED_TASK_ITEMS`（非 ctx 注入）。现已在 ctx provide 对象与对应页签解构中补齐这些选项数组（`IllustrationTab`/`ClubTab`/`ConsumeActivityTab`/`DailyTab`），选择列表恢复正常",
+        "**修复星级抽奖 400010 误报「执行出错」**：`star_drawturntable` 在 `nmext_drawturntable` 返回 `400010`（物品 / 抽奖次数不足，服务端文案「缺少次数无法抽奖」）时本应优雅停止，但该错误以异常形式抛出、未被 `result.error` 分支识别，落入 `catch` 的 `else` 被记为 error 级「执行出错」。现 `catch` 新增识别 `400010`/`缺少次数`，记 info 级「N星抽奖没次数无法抽奖」并停止当前奖池循环，不再误报失败",
+        "**修复营地报名 2300100 误报失败**：`batchClubSignup`（营地报名）的 `club_signup` 出错时只识别 `2300280`（已报名）/`4800020`（非报名时间），其余一律 `throw`，导致 `2300100`（「不是团长或副团无法报名」）被记成「营地报名失败」而中断批量；`batchLegionSignup`（盐场报名）同样未处理该码。现两处均识别 `2300100` 并提示 warning、不标记失败，不再中断批量执行",
+        "**修复开钻石宝箱 200020（最大10一次）**：`batchOpenDiamondBox`/`batchOpenFragmentPack`（碎片礼包）开箱时写死单次最多 999 个，而 `item_openbox` 服务端限制单次最多 10 个，导致一次性提交 427 个被拒（200020「钻石宝箱最大箱为10一次」）。现改为 `Math.min(remaining, 10)` 按批开启（对比普通 `batchOpenBox` 每次固定 10 已验证可用）",
+        "**去掉「胶卷领取」按钮前的图标**：`DungeonTab.vue` 的「胶卷领取」按钮文案前的 `🎞` 图标已移除",
       ],
     },
     {

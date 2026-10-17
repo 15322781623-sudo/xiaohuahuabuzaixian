@@ -20574,10 +20574,22 @@ const pushCardGridCols = computed(() => {
 });
 
 // 全部开始（错开启动避免限流：根据账号数量动态调整间隔）
+/** 确保推图运行器就绪：懒加载的 item 模块在首次执行其任务函数时才挂上 window._bp* 等全局函数。
+ *  重构为任务模块按需懒加载后，若从未执行过 item 类任务，手动批量推图会因 window._bpStartOne
+ *  未定义而“点击没反应”，故在启动前显式加载该模块以触发其工厂执行。 */
+const ensurePushRunner = async () => {
+  try {
+    await lazyTasks.loadModule('item');
+  } catch (e) {
+    console.error('[推图] 加载任务模块失败:', e);
+  }
+};
+
 const pushStartAll = async () => {
   // 从卡片列表中获取账号（而不是选择器）
   const ids = pushCards.value.map(c => c.id);
   if (!ids || !ids.length) return;
+  await ensurePushRunner();
   if (!window._pt) window._pt = {};
   if (window._bpLoadBossData) await window._bpLoadBossData();
 
@@ -20835,8 +20847,9 @@ const getTokenDisplayName = (tokenId) => {
 };
 
 // 单个切换
-const pushToggleOne = (id) => {
+const pushToggleOne = async (id) => {
   if (!window._pt) window._pt = {};
+  await ensurePushRunner();
   if (window._pt[id] && window._pt[id].running) {
     if (window._bpStopOne) window._bpStopOne(id);
     else window._pt[id].stopFlag = true;
@@ -23381,6 +23394,8 @@ provide(MANUAL_TASK_CTX, {
   batchclubsign,
   batchlingguanzi,
   batchmengjing,
+  bookBatchTypeOptions,
+  bookClubOptions,
   bookBatchClubs,
   bookBatchTypes,
   bookUpgradeTypes,
@@ -23408,6 +23423,9 @@ provide(MANUAL_TASK_CTX, {
   gacha_drawreward,
   genieChallengeForm,
   genieIdOptions,
+  signupTypeOptions,
+  campClaimOptions,
+  xuanwuClaimOptions,
   handleSwitchSaltFieldPeachFormation,
   isBoxWeeklyActivityOpen,
   isLegacyRestricted,

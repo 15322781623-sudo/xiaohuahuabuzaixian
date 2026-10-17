@@ -1840,12 +1840,12 @@ export function createTasksItem(deps) {
                 type: "info",
               });
 
-              // 每次最多开启999个，循环开启
+              // 每次最多开启10个（服务端限制：item_openbox 单次最大10），循环开启
               let remaining = quantity;
               let openedCount = 0;
 
               while (remaining > 0 && !shouldStop.value) {
-                const openNumber = Math.min(remaining, 999);
+                const openNumber = Math.min(remaining, 10);
 
                 try {
                   // 开启礼包
@@ -2122,12 +2122,12 @@ export function createTasksItem(deps) {
           type: "info",
         });
 
-        // 每次最多开启999个，循环开启
+        // 每次最多开启10个（服务端限制：item_openbox 单次最大10），循环开启
         let remaining = boxCount;
         let totalOpened = 0;
 
         while (remaining > 0 && !shouldStop.value) {
-          const openNumber = Math.min(remaining, 999);
+          const openNumber = Math.min(remaining, 10);
 
           try {
             await tokenStore.sendMessageWithPromise(

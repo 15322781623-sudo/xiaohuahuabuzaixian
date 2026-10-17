@@ -167,6 +167,7 @@ const {
   gacha_drawreward,
   genieChallengeForm,
   genieIdOptions,
+  xuanwuClaimOptions,
   handleSwitchSaltFieldPeachFormation,
   isBoxWeeklyActivityOpen,
   isLegacyRestricted,
