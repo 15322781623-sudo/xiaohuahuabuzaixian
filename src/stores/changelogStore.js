@@ -14,6 +14,23 @@ export const useChangelogStore = defineStore("changelog", () => {
    */
   const changelogs = ref([
     {
+      version: "v2.57.4",
+      date: new Date().toISOString().split('T')[0],
+      type: "patch",
+      title: "洗练助手新增「快速开孔」按钮（每次消耗5000白玉连开，到剩余1000次自动停，剩余不足时确认可强制开满）；游戏增强下线「批量工具箱」集成项、改为独立单账号油猴脚本；并修复快速开孔命令未注册、功法残卷预期失败误报等问题",
+      features: [
+        "**洗练助手新增「快速开孔」按钮**：在 `RefineHelperCard.vue` 的洗练操作区新增「快速开孔」，通过 `equipment_quickquench` 协议命令连续开孔，每次固定消耗约5000白玉（quenchNum=50）；点击后自动连开，到「距离满孔剩余不足1000次」自动停止；当剩余已不足1000次时，点击会先弹确认框提示「继续可能浪费白玉」，确认后强制继续一直开到满孔（`quenchTimes` 达上限 10000）自动停；运行中按钮变为「停止快速开孔」可随时中止，并复用普通淬炼的高词条确认/白玉不足/上限兜底逻辑",
+        "**游戏增强「批量工具箱」集成项下线**：从 `gameEnhanceConfig.js` 的 `DEFAULT_ENABLED` 与 `ENHANCEMENTS` 列表移除 `batchToolbox` 注册，游戏增强面板不再显示该工具箱、也不再向游戏窗口注入 `enhance-scripts/batch_toolbox.js`",
+        "**新增独立单账号油猴脚本 `public/enhance-scripts/batch_toolbox_standalone.js`**：带 `// ==UserScript==` 头的油猴脚本，在游戏窗口内渲染浮动面板，点击按钮直接通过**当前账号真实的 WebSocket 连接**发游戏协议命令，无需助手主程序、无需多账号批量——彻底绕开集成版因游戏窗口 `window.opener` 为 null 导致点击触发失效的问题；面板仅保留可在单账号脚本执行的命令类任务（日常/福利/副本/怪异塔/资源/宠物/图鉴/俱乐部/十殿/消耗活动），已移除所有 `kind:'modal'` 编排类按钮（竞技场N次/同步采购/日常精简补齐/周年庆换皮/胶卷领取/灯神·深海挑战/批量开箱·钓鱼·招募·碎片/宝箱达标/黑市周购买·多选/珍宝阁·盐晶·盐锭·逐鹿商店/比赛竞猜/逐鹿竞猜·领奖/盐路助威/盐场竞猜 等）与重复的「开钻石宝箱」",
+      ],
+      fixes: [
+        "**修复「快速开孔点击触发不生效 / 发送 Unknown cmd」**：`equipment_quickquench` 从未在 `CommandRegistry` 注册，`sendMessageWithPromise` 在发包前调用 `registry.build` 直接抛 `Unknown cmd: equipment_quickquench`，报文根本发不出去；已在 `xyzwWebSocket.js` 的装备淬炼注册块补上 `equipment_quickquench`（默认参数 heroId/part/quenchId/quenches/quenchNum=50/seed 与抓包一致），命令可正常发出",
+        "**修复功法残卷领取对未开启模块账号误报程序错误**：`tasksLegacy.js` 批量领取/赠送功法残卷时，对未开启功法模块的账号服务端返回 `12400160`、残卷为0返回 `12400000`/`800040`、领取频繁返回 `200020`——这些本就是预期内失败（代码已捕获并标记该账号「模块未开启无法领取功法」），但 `catch` 里的 `console.error(error)` 仍把整条错误堆栈打到控制台，造成「像程序报错」的误导；现对已知预期错误码不再打印完整堆栈，仅走中文日志，控制台噪音消除",
+        "**修复周年庆换皮活动 / 胶卷领取在「任务完成情况」只显示一条总记录**：原手动执行入口用一条 `executeManualTaskWithRecord` 包住整个聚合函数（`anniversaryActivity({selectedItems})` / `filmClaim({selectedItems})`），导致无论勾选几个子项都只留一条「周年庆换皮活动 / 胶卷领取」总记录。现 `startAnniversaryActivity` / `startFilmClaim` 改为遍历勾选的子项，每个子项单独调用 `executeManualTaskWithRecord`，使「任务完成情况」面板按子项独立成行记录（换皮闯关 / 免费礼包·累计奖励 / 生日祝福 / 换皮寻宝；胶卷的任务奖励 / 放入胶卷 / 出片领奖 / 胶卷商店），各账号成功失败数照常统计",
+        "**修复胶卷「放入+出片」在未满 10 个时仍尝试出片**：`tasksFilm.js` 的交替出片逻辑在每次放入后无条件调用 `activity_claimphotoreward`，但出片要求该碎片位放满 10 个；当胶卷只有 5 个时放入后槽位仅 5/10（半槽、未推进），此时出片必失败。现放入成功分支增加 `blockCompleted` / `outPieceId` 判断——仅当某碎片位放满 10 个（或回包推进到下一块，说明旧块已满）时才对「放满的那一块」出片，半槽不再发取出片请求；并在胶卷用完但当前碎片处于 `0<槽位<10` 的半满状态时提示「需放满 10 个才能出片，请补充胶卷后再次执行」",
+      ],
+    },
+    {
       version: "v2.57.3",
       date: new Date().toISOString().split('T')[0],
       type: "patch",

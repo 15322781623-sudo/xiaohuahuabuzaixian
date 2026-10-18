@@ -120,90 +120,114 @@ class SaltFieldWSClient {
     this.maxReconnect = 6;      // 单次刨地允许的最大连续重连次数
   }
 
-  async init() {
+  init() {
+    const directUrl = `wss://xxz-xyzw-new.hortorgames.com/agent`
+      + `?p=${encodeURIComponent(this.token)}`
+      + `&e=x&sid2=${this.sid}&lang=chinese&sid2=${this.sid}`;
+
+    const SALT_WS_RELAY = (import.meta && import.meta.env && import.meta.env.VITE_SALT_WS_RELAY) || '';
+    // ★ 撤掉请求伪装开关（仅用于排查/对照实验，默认关闭）：
+    //   开启后盐场 WS 不使用微信 UA 伪装，网页版表现为直连、不再经 Worker 中继注入 UA。
+    const SALT_NO_SPOOF = !!(import.meta && import.meta.env && import.meta.env.VITE_SALT_NO_SPOOF);
+    const isNativeApp = !!(
+      typeof window !== 'undefined' &&
+      (window.__TAURI_INTERNALS__ || window.__TAURI__ ||
+        (window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform()))
+    );
+
+    // 候选地址：网页版优先 Worker 中继（注入微信 UA 绕过「客户端数据异常」），
+    // 中继连接失败自动回退直连；原生（EXE/APK）直连即可（WebView 已强制微信 UA）。
+    const candidates = [];
+    if (!SALT_NO_SPOOF && SALT_WS_RELAY && !isNativeApp) {
+      const relayBase = SALT_WS_RELAY.replace(/^https:/, 'wss:').replace(/\/$/, '');
+      candidates.push({ url: directUrl.replace('wss://xxz-xyzw-new.hortorgames.com', relayBase + '/ws-salt'), tag: 'Worker 中继' });
+    }
+    candidates.push({ url: directUrl, tag: '直连' });
+
     return new Promise((resolve, reject) => {
-      let url = `wss://xxz-xyzw-new.hortorgames.com/agent`
-        + `?p=${encodeURIComponent(this.token)}`
-        + `&e=x&sid2=${this.sid}&lang=chinese&sid2=${this.sid}`;
-
-      // ★ 网页版盐场 WS 经 Cloudflare Worker 中继（注入微信 UA），绕过浏览器禁改 UA
-      //   导致的「客户端数据异常」。EXE（Tauri）由 tauri.conf.json 强制微信 UA，保持直连即可。
-      //   通过 Vite 环境变量 VITE_SALT_WS_RELAY 配置 Worker 的 wss 基地址，例如：
-      //     wss://xyzw-apk-updater.<subdomain>.workers.dev
-      //   未配置（或 EXE 环境）则保持直连。
-      const SALT_WS_RELAY = (import.meta && import.meta.env && import.meta.env.VITE_SALT_WS_RELAY) || '';
-      // 原生打包环境（EXE=Tauri / APK=Capacitor）的 WebView 已强制微信小程序 UA，
-      // 直连即可通过服务端身份校验，无需再经 Cloudflare Worker 中继（*.workers.dev
-      // 在国内网络常被阻断，实测 12s 超时不可达）。仅网页版（非原生）才走 Worker 注入 UA。
-      const isNativeApp = !!(
-        typeof window !== 'undefined' &&
-        (window.__TAURI_INTERNALS__ || window.__TAURI__ ||
-          (window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform()))
-      );
-      if (SALT_WS_RELAY && !isNativeApp) {
-        const relayBase = SALT_WS_RELAY.replace(/^https:/, 'wss:').replace(/\/$/, '');
-        url = url.replace('wss://xxz-xyzw-new.hortorgames.com', relayBase + '/ws-salt');
-        console.log('[盐场] 经 Worker 中继连接:', url.split('?')[0]);
-      } else if (SALT_WS_RELAY && isNativeApp) {
-        console.log('[盐场] 原生直连（跳过 Worker 中继，WebView 已强制微信 UA）:', url.split('?')[0]);
-      }
-
-      // ✅ 重连时先剥掉旧 socket 的事件与句柄，避免旧 onclose 在重连成功后
-      //   又把 connected 翻回 false（导致下一轮循环误判断线反复重连）
-      if (this.socket) {
-        try {
-          this.socket.onopen = null;
-          this.socket.onerror = null;
-          this.socket.onclose = null;
-          this.socket.onmessage = null;
-          this.socket.close();
-        } catch (e) { /* 忽略关闭异常 */ }
-      }
-      this.manualClose = false;
-      this.connected = false;
-      this.seq = 0;
-      this.ack = 0;
-      console.log('[盐场] 最终 WS 地址:', url.split('?')[0], '| UA 由 WebView 全局设置透传');
-      this.socket = new WebSocket(url);
-      // ★ 关键：必须按 ArrayBuffer 接收二进制消息，否则默认 binaryType='blob'
-      //   服务器回包会变成 Blob，导致解析不到 packet（Cannot read '_raw'）
-      this.socket.binaryType = 'arraybuffer';
-      let connected = false;
-
-      this.socket.onopen = () => {
-        connected = true;
-        this.connected = true;
-        this._setupHeartbeat();
-        this._processQueueLoop();
-        console.log('[SaltField] 连接成功');
-        if (this.onConnect) this.onConnect();
-        resolve(this);
-      };
-
-      this.socket.onerror = (err) => {
-        console.error('[SaltField] 连接错误:', err, '| url=', url.split('?')[0], 'readyState=', this.socket && this.socket.readyState);
-        if (!connected) reject(new Error('盐场 WS 连接失败'));
-        if (this.onError) this.onError(err);
-      };
-
-      this.socket.onclose = (evt) => {
-        console.log('[SaltField] 连接关闭:', evt.code, evt.reason);
-        this.connected = false;
-        this._clearTimers();
-        if (this.onDisconnect) this.onDisconnect(evt);
-      };
-
-      this.socket.onmessage = (event) => {
-        this._handleMessage(event);
-      };
-
-      // 10 秒超时保护
-      setTimeout(() => {
-        if (!connected) {
-          this.disconnect();
-          reject(new Error('盐场 WS 连接超时'));
+      const tryOne = (candidate) => new Promise((res, rej) => {
+        const { url, tag } = candidate;
+        // 重连/回退时先剥掉旧 socket 的事件与句柄，避免旧 onclose 在重连成功后
+        // 又把 connected 翻回 false（导致下一轮循环误判断线反复重连）
+        if (this.socket) {
+          try {
+            this.socket.onopen = null;
+            this.socket.onerror = null;
+            this.socket.onclose = null;
+            this.socket.onmessage = null;
+            this.socket.close();
+          } catch (e) { /* 忽略关闭异常 */ }
         }
-      }, 10000);
+        this.manualClose = false;
+        this.connected = false;
+        this.seq = 0;
+        this.ack = 0;
+        console.log('[盐场] 尝试连接(' + tag + '):', url.split('?')[0], '| UA 由 WebView 全局设置透传');
+        this.socket = new WebSocket(url);
+        // ★ 关键：必须按 ArrayBuffer 接收二进制消息，否则默认 binaryType='blob'
+        //   服务器回包会变成 Blob，导致解析不到 packet（Cannot read '_raw'）
+        this.socket.binaryType = 'arraybuffer';
+        let connected = false;
+
+        this.socket.onopen = () => {
+          connected = true;
+          this.connected = true;
+          this._setupHeartbeat();
+          this._processQueueLoop();
+          console.log('[SaltField] 连接成功(' + tag + ')');
+          if (this.onConnect) this.onConnect();
+          res(this);
+        };
+
+        this.socket.onerror = (err) => {
+          console.error('[SaltField] 连接错误(' + tag + '):', err, '| url=', url.split('?')[0], 'readyState=', this.socket && this.socket.readyState);
+          if (!connected) rej(new Error('盐场 WS 连接失败(' + tag + ')'));
+          if (this.onError) this.onError(err);
+        };
+
+        this.socket.onclose = (evt) => {
+          console.log('[SaltField] 连接关闭:', evt.code, evt.reason);
+          this.connected = false;
+          this._clearTimers();
+          if (this.onDisconnect) this.onDisconnect(evt);
+        };
+
+        this.socket.onmessage = (event) => {
+          this._handleMessage(event);
+        };
+
+        // 10 秒超时保护
+        setTimeout(() => {
+          if (!connected) {
+            try { this.disconnect(); } catch (e) { /* 忽略 */ }
+            rej(new Error('盐场 WS 连接超时(' + tag + ')'));
+          }
+        }, 10000);
+      });
+
+      (async () => {
+        let lastErr = null;
+        for (let i = 0; i < candidates.length; i++) {
+          try {
+            const r = await tryOne(candidates[i]);
+            resolve(r);
+            return;
+          } catch (e) {
+            lastErr = e;
+            console.warn('[SaltField] 候选连接失败(' + candidates[i].tag + '):', e.message);
+          }
+        }
+        // 全部失败：给出明确告警，区分「中继被阻断」与「直连缺 UA」
+        const usedRelay = candidates.length > 1;
+        const msg = usedRelay
+          ? '盐场 WS 连接失败：Worker 中继(' + SALT_WS_RELAY + ') 不可达（*.workers.dev 在国内常被阻断），已回退直连仍失败。'
+            + '建议改用 EXE/APK 原生环境（直连 + 微信 UA，无需中继），或确认你的 Worker 可访问'
+          : (isNativeApp
+            ? '盐场 WS 直连失败：请检查网络是否可访问 wss://xxz-xyzw-new.hortorgames.com'
+            : '盐场 WS 直连失败（网页版直连缺少微信 UA，会触发「客户端数据异常」；请配置可用的 VITE_SALT_WS_RELAY 中继，或改用 EXE 原生环境）');
+        console.error('[SaltField]', msg);
+        reject(new Error(msg));
+      })();
     });
   }
 
@@ -1056,10 +1080,30 @@ export function createTasksSaltField(deps) {
 
       if (!sid || !battlefieldId) throw new Error('无法获取盐场入口');
 
-      // 阶段 3: 连接盐场 WS
+      // 阶段 3: 连接盐场 WS（★ 带重试：活动 20:00 刚开时服务端高峰抖动会导致握手偶发
+      //   超时/失败，init() 一旦 reject 直接判 failed 会把偶发抖动放大成整批失败；
+      //   此处最多重试 1 次（间隔 2s），配合 init 内部「中继→直连」回退，吸收原生偶发连接失败
       addLog({ time: new Date().toLocaleTimeString(), message: `${name} 连接盐场服务器...`, type: "info" });
-      wsClient = new SaltFieldWSClient(token.token, sid, battlefieldId);
-      await wsClient.init();
+      let lastInitErr = null;
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        try {
+          wsClient = new SaltFieldWSClient(token.token, sid, battlefieldId);
+          await wsClient.init();
+          lastInitErr = null;
+          break;
+        } catch (e) {
+          lastInitErr = e;
+          try { if (wsClient) wsClient.disconnect(); } catch (e2) { /* 忽略关闭异常 */ }
+          if (attempt >= 2) break;
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `${name} ⚠ 第${attempt}次连接盐场失败: ${e.message}，2s后重试`,
+            type: "warning",
+          });
+          await safeDelay(2000);
+        }
+      }
+      if (lastInitErr) throw new Error(`连接盐场服务器失败(已尝试2次仍失败): ${lastInitErr.message}`);
       // ★ 不能直接解构方法调用：ESM 严格模式下 this 丢失会抛
       //   "Cannot read properties of undefined (reading 'connected')"
       const sendWithPromise = (...args) => wsClient.sendWithPromise(...args);

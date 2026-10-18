@@ -183,8 +183,11 @@ export function createTasksLegacy(deps) {
         });
         tokenStatus.value[tokenId] = "completed";
       } catch (error) {
-        console.error(error);
         const errorMsg = error.message || "";
+        // 预期内的失败（功法模块未开启 12400160 / 残卷为0 12400000·800040 / 领取频繁 200020）
+        // 已通过下方分支给出明确中文日志，此处不再打印完整堆栈，避免被误认为程序错误
+        if (!/12400160|200020|12400000|800040/.test(errorMsg))
+          console.error(error);
 
         // 错误码12400160或200020表示未达到开启残卷关卡
         if (errorMsg.includes("12400160") || errorMsg.includes("服务器错误: 12400160")
@@ -287,8 +290,11 @@ export function createTasksLegacy(deps) {
         });
         tokenStatus.value[tokenId] = "completed";
       } catch (error) {
-        console.error(error);
         const errorMsg = error.message || "";
+        // 预期内的失败（功法模块未开启 12400160 / 残卷为0 12400000·800040 / 领取频繁 200020）
+        // 已通过下方分支给出明确中文日志，此处不再打印完整堆栈，避免被误认为程序错误
+        if (!/12400160|200020|12400000|800040/.test(errorMsg))
+          console.error(error);
 
         if (errorMsg.includes("12400160") || errorMsg.includes("200020")) {
           addLog({

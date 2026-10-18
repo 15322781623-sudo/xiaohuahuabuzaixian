@@ -289,6 +289,18 @@
                 <template #unchecked>遇红确认</template>
               </n-switch>
             </div>
+            <div class="actions-row">
+              <n-button
+                size="small"
+                type="warning"
+                :disabled="!quickOpening && state.isRunning"
+                @click="quickOpening ? stopQuickOpen() : quickOpenHole()"
+              >
+                <template #icon><n-icon><FlashOutline /></n-icon></template>
+                {{ quickOpening ? "停止快速开孔" : "快速开孔" }}
+              </n-button>
+              <span class="count-hint">每次消耗5000白玉，开到剩余1000次自动停止</span>
+            </div>
           </div>
 
           <!-- 自动淬炼设置 -->
@@ -1464,6 +1476,203 @@ const stopQuench = () => {
 const resetCount = () => {
   quenchCount.value = 0;
   message.success("已清零");
+};
+
+// 快速开孔（equipment_quickquench）：每次固定消耗约5000白玉（quenchNum=50），
+// 点击后连续开孔，直到距离满孔（SLOT_THRESHOLDS 上限）剩余不足1000次自动停止
+const QUICK_QUENCH_NUM = 50;
+const QUICK_STOP_REMAIN = 1000; // 距离满孔剩余多少次数时停止
+const quickOpening = ref(false);
+
+// 单次快速开孔（不含循环）：返回 true 成功 / false 失败或取消
+const doQuickQuenchOnce = async (tokenId) => {
+  const currentEquip = heroEquipment.value[selectedPart.value];
+  if (!currentEquip?.quenches) {
+    message.error("未获取到装备孔位信息");
+    return false;
+  }
+  // 武器等级校验（与普通淬炼一致）
+  if (selectedPart.value === 1 && currentEquip?.level < 4000) {
+    message.warning(
+      `武器等级不足，需要4000级以上（当前${currentEquip?.level || 0}级）`,
+    );
+    return false;
+  }
+
+  const rawQuenches = currentEquip.quenches;
+  let seed = Number(currentEquip.seed) || 0;
+
+  // 存在未锁定高词条时先确认放弃（与普通淬炼一致），并刷新 seed 避免"界面已变化"
+  const highSlots = getHighAttrSlots(rawQuenches);
+  if (highSlots.length > 0) {
+    const pendingSlots = highSlots.filter((slot) =>
+      Number(slot.colorId) >= 6 ? !skipRedQuality.value : !skipOrangeQuality.value,
+    );
+    if (pendingSlots.length > 0) {
+      const approved = await confirmDiscardDialog(pendingSlots);
+      if (!approved) {
+        message.info("已取消快速开孔");
+        return false;
+      }
+    }
+    try {
+      const confirmResult = await tokenStore.sendMessageWithPromise(
+        tokenId,
+        "equipment_confirm",
+        {
+          heroId: selectedHeroId.value,
+          part: selectedPart.value,
+          quenchId: 0,
+          quenches: rawQuenches,
+        },
+        15000,
+      );
+      seed = extractSeedFromConfirm(confirmResult) || seed;
+    } catch (err) {
+      message.error(`快速开孔确认失败: ${err.message}`);
+      return false;
+    }
+  }
+
+  try {
+    const result = await tokenStore.sendMessageWithPromise(
+      tokenId,
+      "equipment_quickquench",
+      {
+        heroId: selectedHeroId.value,
+        part: selectedPart.value,
+        quenches: rawQuenches,
+        quenchId: 0,
+        quenchNum: QUICK_QUENCH_NUM,
+        seed,
+      },
+      15000,
+    );
+
+    // 刷新装备与白玉数量
+    if (result?.role?.heroes) {
+      const hero = result.role.heroes[String(selectedHeroId.value)];
+      const updatedEquip = hero?.equipment?.[selectedPart.value];
+      if (updatedEquip) {
+        heroEquipment.value[selectedPart.value] = {
+          ...heroEquipment.value[selectedPart.value],
+          ...updatedEquip,
+        };
+        quenchTimes.value = updatedEquip.quenchTimes || quenchTimes.value;
+        if (updatedEquip.quenches)
+          updateSlots(updatedEquip.quenches);
+      }
+      if (result.role.items) {
+        jadeCount.value = result.role.items["1022"]?.quantity ?? jadeCount.value;
+        colorJadeCount.value = result.role.items["1023"]?.quantity ?? colorJadeCount.value;
+      }
+    } else {
+      // 兜底：从服务器重新拉取装备数据
+      await syncEquipFromServer(tokenId);
+    }
+    return true;
+  } catch (err) {
+    const msg = String(err.message);
+    if (msg.includes("400010") || msg.includes("物品数量不足")) {
+      message.error("白玉不足（每次约需5000白玉），快速开孔已停止");
+      return false;
+    }
+    if (msg.includes("400000") || msg.includes("已上限")) {
+      message.error("淬炼已上限，已停止");
+      return false;
+    }
+    message.error(`快速开孔失败: ${err.message}`);
+    return false;
+  }
+};
+
+// 连续快速开孔：每次固定消耗约5000白玉，开到距离满孔剩余不足1000次（quenchTimes>=上限-1000）停止
+const quickOpenHole = async () => {
+  if (!selectedHeroId.value || !selectedPart.value) {
+    message.warning("请先选择武将和装备部位");
+    return;
+  }
+  const token = tokenStore.selectedToken;
+  if (!token) {
+    message.warning("请先选择Token");
+    return;
+  }
+  const tokenId = token.id;
+  if (tokenStore.getWebSocketStatus(tokenId) !== "connected") {
+    message.error("WebSocket未连接，无法执行快速开孔");
+    return;
+  }
+  if (quickOpening.value)
+    return;
+
+  // 满孔上限（SLOT_THRESHOLDS 最后一个元素）
+  const maxQuench = SLOT_THRESHOLDS[SLOT_THRESHOLDS.length - 1];
+  const shouldStop = () => maxQuench - quenchTimes.value <= QUICK_STOP_REMAIN;
+
+  // 若当前已处于"剩余不足1000次"，先询问是否强制继续（避免浪费白玉）
+  let forceContinue = false;
+  if (shouldStop()) {
+    const ok = await confirmForceOpen();
+    if (!ok) {
+      message.info("已取消快速开孔");
+      return;
+    }
+    forceContinue = true;
+    message.info("已强制继续快速开孔（不再受剩余1000次限制）");
+  } else {
+    message.info("开始快速开孔（每次5000白玉），开到剩余1000次自动停止");
+  }
+
+  quickOpening.value = true;
+  state.value.isRunning = true;
+
+  try {
+    while (quickOpening.value) {
+      // 已满孔（剩余次数已开完）则停止
+      if (quenchTimes.value >= maxQuench) {
+        message.success("装备已开满孔，快速开孔停止");
+        break;
+      }
+      // 非强制且到达剩余1000次限制则停止
+      if (shouldStop() && !forceContinue) {
+        message.success(`已开到剩余${maxQuench - quenchTimes.value}次，快速开孔停止`);
+        break;
+      }
+      const ok = await doQuickQuenchOnce(tokenId);
+      if (!ok || !quickOpening.value)
+        break;
+
+      // 随机延迟，避免过快
+      await new Promise((resolve) =>
+        setTimeout(resolve, Math.floor(Math.random() * 150) + 300),
+      );
+    }
+  } finally {
+    quickOpening.value = false;
+    state.value.isRunning = false;
+  }
+};
+
+// 剩余不足1000次时确认是否强制继续开孔
+const confirmForceOpen = () => new Promise((resolve) => {
+  dialog.warning({
+    title: "剩余次数不足",
+    content: "当前距离满孔剩余不足1000次，继续快速开孔可能浪费白玉。是否继续？",
+    positiveText: "继续",
+    negativeText: "取消",
+    maskClosable: false,
+    onPositiveClick: () => resolve(true),
+    onNegativeClick: () => resolve(false),
+    onClose: () => resolve(false),
+  });
+});
+
+// 手动停止快速开孔
+const stopQuickOpen = () => {
+  if (!quickOpening.value)
+    return;
+  quickOpening.value = false;
+  message.info("已停止快速开孔");
 };
 </script>
 

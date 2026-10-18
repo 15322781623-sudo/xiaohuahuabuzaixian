@@ -22383,6 +22383,7 @@ const openAnniversaryModal = () => {
 };
 
 // 手动弹窗执行入口（带任务完成情况记录）
+// ★ 按每个勾选的子项分别创建一条「任务完成情况」记录，而不是只显示一条总记录
 const startAnniversaryActivity = async () => {
   if (anniversarySelectedItems.value.length === 0) {
     message.warning('请至少勾选一个周年庆活动项');
@@ -22390,15 +22391,16 @@ const startAnniversaryActivity = async () => {
   }
   const selectedItems = [...anniversarySelectedItems.value];
   showAnniversaryModal.value = false;
-  await executeManualTaskWithRecord(
-    'anniversaryActivity',
-    '周年庆换皮活动',
-    () => anniversaryActivity({
-      selectedItems,
-      delay: Number(anniversaryDelayInput.value) > 0 ? Number(anniversaryDelayInput.value) : 0,
-      concurrency: Number(anniversaryConcurrencyInput.value) > 0 ? Number(anniversaryConcurrencyInput.value) : 0,
-    }),
-  );
+  const delay = Number(anniversaryDelayInput.value) > 0 ? Number(anniversaryDelayInput.value) : 0;
+  const concurrency = Number(anniversaryConcurrencyInput.value) > 0 ? Number(anniversaryConcurrencyInput.value) : 0;
+  for (const key of selectedItems) {
+    const item = ANNIVERSARY_ACTIVITY_ITEMS.find((i) => i.key === key);
+    await executeManualTaskWithRecord(
+      `anniversaryActivity_${key}`,
+      `周年庆·${item?.label || key}`,
+      () => anniversaryActivity({ selectedItems: [key], delay, concurrency }),
+    );
+  }
 };
 
 // ==================== 胶卷领取（子项勾选执行） ====================
@@ -22469,6 +22471,7 @@ const openFilmModal = () => {
 };
 
 // 手动弹窗执行入口（带任务完成情况记录）
+// ★ 按每个勾选的子项分别创建一条「任务完成情况」记录，而不是只显示一条总记录
 const startFilmClaim = async () => {
   if (filmSelectedItems.value.length === 0) {
     message.warning('请至少勾选一个胶卷领取项');
@@ -22476,15 +22479,16 @@ const startFilmClaim = async () => {
   }
   const selectedItems = [...filmSelectedItems.value];
   showFilmModal.value = false;
-  await executeManualTaskWithRecord(
-    'filmClaim',
-    '胶卷领取',
-    () => filmClaim({
-      selectedItems,
-      delay: Number(filmDelayInput.value) > 0 ? Number(filmDelayInput.value) : 0,
-      concurrency: Number(filmConcurrencyInput.value) > 0 ? Number(filmConcurrencyInput.value) : 0,
-    }),
-  );
+  const delay = Number(filmDelayInput.value) > 0 ? Number(filmDelayInput.value) : 0;
+  const concurrency = Number(filmConcurrencyInput.value) > 0 ? Number(filmConcurrencyInput.value) : 0;
+  for (const key of selectedItems) {
+    const item = FILM_CLAIM_ITEMS.find((i) => i.key === key);
+    await executeManualTaskWithRecord(
+      `filmClaim_${key}`,
+      `胶卷·${item?.label || key}`,
+      () => filmClaim({ selectedItems: [key], delay, concurrency }),
+    );
+  }
 };
 
 const startBatch = async () => {
@@ -23489,6 +23493,90 @@ provide(MANUAL_TASK_CTX, {
   weekly_market_free_gift,
   xuanwuClaimTypes,
 });
+
+// ====== 游戏窗口「肝王工具箱」桥接 ======
+// 游戏内增强脚本 public/enhance-scripts/batch_toolbox.js 经 window.opener.postMessage 触发：
+//   { type: 'XYZW_TOOLBOX_RUN',  name, label } → 按 taskFunctionMap 任务名执行批量任务
+//   { type: 'XYZW_TOOLBOX_OPEN', key }          → 打开对应弹窗/编排动作
+// 仅本页（批量日常）挂载时生效；结果回传游戏窗口显示。
+if (!window.__xyzwToolboxBridge) {
+  window.__xyzwToolboxBridge = true;
+
+  const toolboxModalMap = {
+    arenaFight: () => executeArenaFight(),
+    syncPurchase: () => openBatchPurchaseConfig(),
+    simplifiedDaily: () => startSimplifiedDaily(),
+    anniversary: () => openAnniversaryModal(),
+    film: () => openFilmModal(),
+    genieChallenge: () => openGenieChallengeModal(),
+    deepSea: () => openDeepSeaChallengeModal(),
+    resBox: () => openHelperModal('box'),
+    resFish: () => openHelperModal('fish'),
+    resRecruit: () => openHelperModal('recruit'),
+    resFragment: () => openHelperModal('fragmentPack'),
+    boxWeeklyReward: () => openBoxWeeklyRewardModal(),
+    weeklyMarket: () => openHelperModal('weeklyMarket'),
+    manualBuy: () => openManualBuyModal(),
+    collectionExchange: () => openCollectionExchangeModal(),
+    saltCrystal: () => openSaltCrystalShopModal(),
+    saltIngot: () => openSaltIngotShopModal(),
+    apexShop: () => openApexShopModal(),
+    saltCupBet: () => openSaltCupBetModal(),
+    heroFourSaints: () => openHeroFourSaintsModal(),
+    bookUpgrade: () => executeBookUpgrade(),
+    batchBookUpgrade: () => executeBatchBookUpgrade(),
+    campPreset: () => openCampChallengePresetModal(),
+    signup: () => executeSignup(),
+    campClaim: () => executeCampClaim(),
+    starPreset: () => openStarChallengePresetModal(),
+    starTeam: () => { showStarTeamModal.value = true; },
+    warGuess: () => openWarGuessModal(),
+    apexCheer: () => openApexCheerModal(),
+    saltRoadCheer: () => openSaltRoadCheerModal(),
+    apexGuess: () => openApexGuessModal(),
+    legionStore: () => openLegionStoreModal(),
+    legacyGift: () => { showLegacyGiftModal.value = true; },
+    consume: () => { showConsumeModal.value = true; },
+    goldFishStats: () => { showGoldFishStatsModal.value = true; },
+    consumeCheer: () => openHelperModal('cheer'),
+    activityExchange: () => openActivityExchangeModal(),
+    activityUseItem: () => requestUseActivityItem(),
+    xuanwuClaim: () => executeXuanwuClaim(),
+    xuanwuShop: () => openXuanwuShopModal(),
+  };
+
+  const replyToolbox = (src, message) => {
+    if (src && src.postMessage) {
+      try { src.postMessage({ type: 'XYZW_TOOLBOX_RESULT', message }, '*'); } catch (e) {}
+    }
+  };
+
+  window.addEventListener('message', (e) => {
+    const d = e && e.data;
+    if (!d) return;
+    if (d.type === 'XYZW_TOOLBOX_RUN') {
+      const fn = taskFunctionMap[d.name];
+      if (typeof fn === 'function') {
+        try {
+          executeManualTaskWithRecord(d.name, d.label || d.name, fn);
+          replyToolbox(e.source, '已开始: ' + (d.label || d.name));
+        } catch (err) {
+          replyToolbox(e.source, '执行异常: ' + err.message);
+        }
+      } else {
+        replyToolbox(e.source, '未找到任务: ' + d.name);
+      }
+    } else if (d.type === 'XYZW_TOOLBOX_OPEN') {
+      const fn = toolboxModalMap[d.key];
+      if (typeof fn === 'function') {
+        try { fn(); replyToolbox(e.source, '已打开面板: ' + d.key); }
+        catch (err) { replyToolbox(e.source, '打开失败: ' + err.message); }
+      } else {
+        replyToolbox(e.source, '未找到面板动作: ' + d.key);
+      }
+    }
+  });
+}
 </script>
 
 <style scoped>

@@ -551,6 +551,15 @@ export function registerDefaultCommands(reg) {
       seed: 0,
       skipOrange: false,
     })
+    // 快速开孔：单次消耗约5000白玉（quenchNum 默认50），需带当前孔位 quenches 与服务端 seed
+    .register("equipment_quickquench", {
+      heroId: 0,
+      part: 0,
+      quenchId: 0,
+      quenches: {},
+      quenchNum: 50,
+      seed: 0,
+    })
     .register("equipment_updatequenchlock", {
       heroId: 0,
       part: 0,
