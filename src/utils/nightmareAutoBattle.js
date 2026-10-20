@@ -1306,6 +1306,22 @@ export class NightmareAutoBattleService {
         }
       }
     }
+
+    // ★ 战斗结束后断开队长 WebSocket 连接：否则队长账号会一直保持在线。
+    //   说明：_dismissRoom 是唯一清理入口——start()/resume() 的 finally 受 _cleanupDone 保护、
+    //   在 _battleLoop 内（通关/超时/失败）已先调用过本函数后就不再断连；且手动 stop() 时
+    //   不进此分支（保留连接供 resume）。所以必须把断连放在这里，才能覆盖所有「真正结束」的路径。
+    try {
+      const closeAsync = this._tokenStore?.closeWebSocketConnectionAsync;
+      if (typeof closeAsync === 'function') {
+        await closeAsync(this._captainTokenId);
+      } else if (typeof this._tokenStore?.closeWebSocketConnection === 'function') {
+        this._tokenStore.closeWebSocketConnection(this._captainTokenId);
+      }
+      this._onLog('队长连接已断开', 'info');
+    } catch (e) {
+      this._onLog(`断开队长连接失败: ${e?.message || e}`, 'warning');
+    }
   }
 
   // ====== 卡点判断：是否需要等待到周一00:00 ======

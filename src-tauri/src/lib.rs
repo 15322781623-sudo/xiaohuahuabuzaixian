@@ -695,6 +695,86 @@ fn get_devtools_enabled(app: tauri::AppHandle) -> bool {
   devtools_enabled_persisted(&app)
 }
 
+// ────────────────────────── CDN 贴图磁盘缓存 ──────────────────────────
+// 把 CDN 贴图缓存从 IndexedDB 迁到真实磁盘（app_data/cdn-img-cache/*.bin），
+// 解决浏览器 IDB 配额/事务导致的「下载成功但写入失败」。
+// 文件名用 key 的 FNV-1a 64 位哈希，避免 URL 含非法字符/超长；碰撞概率可忽略。
+fn cdn_img_dir(app: &tauri::AppHandle) -> std::path::PathBuf {
+  let base = app
+    .path()
+    .app_data_dir()
+    .unwrap_or_else(|_| std::path::PathBuf::from("."));
+  base.join("cdn-img-cache")
+}
+
+fn fnv1a64(s: &str) -> u64 {
+  let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+  for b in s.as_bytes() {
+    h ^= *b as u64;
+    h = h.wrapping_mul(0x0000_0100_0000_01b3);
+  }
+  h
+}
+
+fn cdn_img_path(app: &tauri::AppHandle, key: &str) -> std::path::PathBuf {
+  cdn_img_dir(app).join(format!("{:016x}.bin", fnv1a64(key)))
+}
+
+#[tauri::command]
+fn cdn_img_put(app: tauri::AppHandle, key: String, data: Vec<u8>) -> Result<(), String> {
+  let dir = cdn_img_dir(&app);
+  std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+  std::fs::write(cdn_img_path(&app, &key), &data).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn cdn_img_get(app: tauri::AppHandle, key: String) -> Result<Option<Vec<u8>>, String> {
+  match std::fs::read(cdn_img_path(&app, &key)) {
+    Ok(d) => Ok(Some(d)),
+    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+    Err(e) => Err(e.to_string()),
+  }
+}
+
+#[tauri::command]
+fn cdn_img_del(app: tauri::AppHandle, key: String) -> Result<(), String> {
+  let _ = std::fs::remove_file(cdn_img_path(&app, &key));
+  Ok(())
+}
+
+/// 返回 (条目数, 总字节数)
+#[tauri::command]
+fn cdn_img_stats(app: tauri::AppHandle) -> Result<(u64, u64), String> {
+  let dir = cdn_img_dir(&app);
+  let mut count = 0u64;
+  let mut bytes = 0u64;
+  if let Ok(rd) = std::fs::read_dir(&dir) {
+    for e in rd.flatten() {
+      if let Ok(m) = e.metadata() {
+        if m.is_file() {
+          count += 1;
+          bytes += m.len();
+        }
+      }
+    }
+  }
+  Ok((count, bytes))
+}
+
+#[tauri::command]
+fn cdn_img_clear(app: tauri::AppHandle) -> Result<(), String> {
+  let dir = cdn_img_dir(&app);
+  if dir.exists() {
+    std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
+  }
+  Ok(())
+}
+
+#[tauri::command]
+fn cdn_img_dir_path(app: tauri::AppHandle) -> Result<String, String> {
+  Ok(cdn_img_dir(&app).to_string_lossy().to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
   let app = tauri::Builder::default()
@@ -737,7 +817,13 @@ pub fn run() {
       game_window_diag,
       ws_connect,
       ws_send,
-      ws_close
+      ws_close,
+      cdn_img_put,
+      cdn_img_get,
+      cdn_img_del,
+      cdn_img_stats,
+      cdn_img_clear,
+      cdn_img_dir_path
     ])
     .build(tauri::generate_context!())
     .expect("error while building tauri application");

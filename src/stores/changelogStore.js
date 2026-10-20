@@ -14,6 +14,26 @@ export const useChangelogStore = defineStore("changelog", () => {
    */
   const changelogs = ref([
     {
+      version: "v2.57.5",
+      date: "2026-10-19",
+      type: "patch",
+      title: "CDN 贴图缓存在 EXE 下改存真实磁盘；生日祝福达标奖励改为逐档领取并遇「未到时间」即停；代理未启用不再自动拉订阅/巡检；修复周年庆换皮与胶卷执行结束后账号连接未断开",
+      features: [
+        "**CDN 贴图缓存在 EXE 下改存真实磁盘**：新增 `cdn_img_put/get/del/stats/clear/dir_path` 六个 Tauri 命令，缓存写入 `%APPDATA%\\com.xyzw.tokenmanager\\cdn-img-cache\\<hash>.bin`，绕开 IndexedDB 配额/事务导致的「下载成功但写入失败」；游戏侧 `cdn-texture-loader.js` 增加存储抽象（Tauri 磁盘优先，网页/APK 自动回退 IndexedDB），助手页面板统计/清空/导出导入同步适配（磁盘模式导出直接提示缓存目录，可复制备份）",
+        "**GitHub raw 订阅源自动镜像回退**：`proxyPool.fetchSubscription` 在 `raw.githubusercontent.com` 被 RST/502 时，自动尝试 `ghproxy.net` / `raw.gitmirror.com` / `cdn.jsdelivr.net` 镜像（实测 ghproxy 可用），无需手动把订阅地址改成镜像",
+      ],
+      fixes: [
+        "**修复生日祝福达标奖励遇「未到时间」仍继续尝试后续档位**：`celebrate_claimfullserver` 返回 200020（该档未到时间）时，原逻辑会继续对更高档逐条再发请求（每档 3s 超时 + 200020 刷屏）。现识别 200020 / 未达标即 `break`，记录「第 N 档未到时间，停止继续尝试后续档位」；已领取 / 不存在 / 超时仍跳过继续",
+        "**修复代理未启用仍自动拉取订阅与巡检**：`main.js` 启动时无条件调用 `startSubscriptionAutoUpdate` / `startProxyHealthCheck`，而 `runDueSubscriptions` 只检查 `proxySubAutoEnabled`、`runDueHealthCheck` 只检查 `proxyHealthEnabled`（默认 true），导致「启用」关闭时仍请求 `/api/subscribe`（502）与隧道测活。现两个后台任务均增加 `if (!proxyEnabled.value) return`，代理未启用不再自动拉取/巡检（手动「立即更新」不受影响）",
+        "**修复周年庆换皮 / 胶卷执行结束后账号连接未断开**：`safeCloseConnection` 调用的同步版 `closeWebSocketConnection` 是 fire-and-forget，而 v2.57.4 将这两个功能改为按子项循环执行，子项间连接/断开频繁——上一个子项的 WS 未关完，下一个子项已重新连接，执行结束后仍残留在线账号。现将 `closeWebSocketConnectionAsync` 在 store 暴露，`tasksTower` / `tasksFilm` 的 `safeCloseConnection` 改为 await 真正关闭，并在 `executeManualTaskWithRecord` 的 `finally` 对本次全部账号兜底 await 关闭",
+        "**IndexedDB 贴图写入失败不再吞错**：`imgDbPut` 失败时记录 `tx.error`（`QuotaExceededError` / `InvalidStateError` 等）到面板「最近失败」，写入失败分支同步写入 `lastErr`，便于定位配额或连接争用问题",
+        "**修复十殿阎罗挑战队长账号挑战结束后仍保持在线**：`NightmareAutoBattleService._dismissRoom` 仅解散房间/队伍、从不断开队长 WebSocket，而 `start()/resume()` 的 `finally` 受 `_cleanupDone` 保护（战斗循环内已先调用过 `_dismissRoom`），故收尾分支不再断连，队长账号始终残留。现把断开队长连接移入 `_dismissRoom`（唯一清理入口），覆盖通关/超时/失败所有结束路径；手动 `stop()` 仍保留连接供 `resume()` 续战",
+        "**补充修复十殿预设提前退出路径队长泄漏 + 批量执行连接兜底**：① `executeOnePreset` 在队长已连接后、进入后台战斗前的 8 处提前 return（roleId 获取失败 / 已有后台战斗 / 房间创建失败 / 开房失败等）既不走 `_dismissRoom` 也不关闭队长，导致队长永久在线（真正泄漏），现用 `try/finally` 覆盖所有提前返回；② `startBatch` 批量结束增加 `await closeWebSocketConnectionAsync` 兜底，消除任务内同步版 `closeWebSocketConnection` 的残留在线窗口；③ 单功能按钮路径此前已由 `executeManualTaskWithRecord` 的 finally 兜底覆盖",
+        "**定时任务执行器 `executeScheduledTask` 增加结束兜底断开连接**：此前定时任务 `finally` 没有任何断开逻辑，完全依赖各任务函数内部的同步版 `closeWebSocketConnection`（残留窗口），且若某任务异步链断裂其 finally 不执行会真正泄漏、`batchApexGuess` 无对手分支由执行器建连后未关闭亦残留。现 `finally` 增加 `await Promise.allSettled(closeWebSocketConnectionAsync)` 对本次参与账号（task.connectedTokens/selectedTokens）统一收尾，并跳过仍在后台运行的十殿战斗队长（由 `_dismissRoom` 在战斗结束时断开），避免中断进行中的战斗",
+        "**并发调度改为「严格整批」模式**：`runStreaming` 的 `runPass` 原为滚动窗口（初始启动 N 个、谁完成谁补位，账号流动执行），虽并发数正确但不符合「每 N 个账号真正同时执行」的诉求；现改为每 `maxActive` 个账号作为一组**同时启动**、用 `Promise.all` 等待整组全部完成后再进入下一组，实现「每批 N 个账号同时执行」。保留单账号 25 分钟超时保护（超时即标记失败并释放槽位）与「批次间等待」设置（非第一批才等待）",
+      ],
+    },
+    {
       version: "v2.57.4",
       date: new Date().toISOString().split('T')[0],
       type: "patch",
@@ -28,6 +48,7 @@ export const useChangelogStore = defineStore("changelog", () => {
         "**修复功法残卷领取对未开启模块账号误报程序错误**：`tasksLegacy.js` 批量领取/赠送功法残卷时，对未开启功法模块的账号服务端返回 `12400160`、残卷为0返回 `12400000`/`800040`、领取频繁返回 `200020`——这些本就是预期内失败（代码已捕获并标记该账号「模块未开启无法领取功法」），但 `catch` 里的 `console.error(error)` 仍把整条错误堆栈打到控制台，造成「像程序报错」的误导；现对已知预期错误码不再打印完整堆栈，仅走中文日志，控制台噪音消除",
         "**修复周年庆换皮活动 / 胶卷领取在「任务完成情况」只显示一条总记录**：原手动执行入口用一条 `executeManualTaskWithRecord` 包住整个聚合函数（`anniversaryActivity({selectedItems})` / `filmClaim({selectedItems})`），导致无论勾选几个子项都只留一条「周年庆换皮活动 / 胶卷领取」总记录。现 `startAnniversaryActivity` / `startFilmClaim` 改为遍历勾选的子项，每个子项单独调用 `executeManualTaskWithRecord`，使「任务完成情况」面板按子项独立成行记录（换皮闯关 / 免费礼包·累计奖励 / 生日祝福 / 换皮寻宝；胶卷的任务奖励 / 放入胶卷 / 出片领奖 / 胶卷商店），各账号成功失败数照常统计",
         "**修复胶卷「放入+出片」在未满 10 个时仍尝试出片**：`tasksFilm.js` 的交替出片逻辑在每次放入后无条件调用 `activity_claimphotoreward`，但出片要求该碎片位放满 10 个；当胶卷只有 5 个时放入后槽位仅 5/10（半槽、未推进），此时出片必失败。现放入成功分支增加 `blockCompleted` / `outPieceId` 判断——仅当某碎片位放满 10 个（或回包推进到下一块，说明旧块已满）时才对「放满的那一块」出片，半槽不再发取出片请求；并在胶卷用完但当前碎片处于 `0<槽位<10` 的半满状态时提示「需放满 10 个才能出片，请补充胶卷后再次执行」",
+        "**修复生日祝福全服达标奖励只能领到前 3 档**：`CELEBRATE_FULL_SERVER_TIERS` 仅硬编码 60/120/180 万 3 档，而实际共 17 档（实测全服签到 403 万时第 4 档起即报「暂无可领取」，17 档阈值并不在客户端代码里）。现改为对 1~17 档逐个请求 `celebrate_claimfullserver`——已领取的跳过、未达标的服务器业务错误忽略并继续，不再依赖硬编码阈值；单档超时收紧到 3s，避免未达标档位不回包时把整轮拖到 10s×17",
       ],
     },
     {

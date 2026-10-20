@@ -354,25 +354,29 @@ async function fetchSubscriptionNative(url, timeoutMs) {
  * 全部失败时把各级原因串成一条消息返回，避免只看到干巴巴的「订阅抓取失败」
  * 而分不清是隧道没起来、服务版本过旧、还是订阅站拒绝。
  */
-export async function fetchSubscription(url, timeoutMs = 20000) {
-  const errs = [];
+/** 把 GitHub raw 地址映射到国内可访问的镜像（原地址被网络重置时的回退） */
+function githubRawMirrors(url) {
+  const m = /^https?:\/\/raw\.githubusercontent\.com\/([^/]+)\/([^/]+)\/([^/]+)\/(.+)$/.exec(url);
+  if (!m) return [];
+  const [, owner, repo, branch, path] = m;
+  return [
+    `https://ghproxy.net/https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${path}`,
+    `https://raw.gitmirror.com/${owner}/${repo}/${branch}/${path}`,
+    `https://cdn.jsdelivr.net/gh/${owner}/${repo}@${branch}/${path}`,
+  ];
+}
 
-  const native = await fetchSubscriptionNative(url, timeoutMs).catch((e) => {
-    errs.push(`原生通道：${e?.message || e}`);
-    return null;
-  });
-  if (native) return normalizeSubscriptionResult(native);
-
+/** 走本地隧道服务抓取（三级通道里的主通道） */
+async function fetchSubscriptionViaTunnel(url, timeoutMs) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs + 5000);
   try {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), timeoutMs + 5000);
     const res = await fetch(`${TUNNEL_BASE}/api/subscribe`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ url, timeoutMs, userAgent: SUB_UA }),
       signal: ctrl.signal,
     });
-    clearTimeout(timer);
     const data = await res.json().catch(() => ({}));
     if (res.status === 404 || /not found/i.test(String(data.error || ""))) {
       throw new Error(
@@ -383,13 +387,46 @@ export async function fetchSubscription(url, timeoutMs = 20000) {
       throw new Error(data.error || `订阅服务返回 ${res.status}`);
     }
     return normalizeSubscriptionResult(data);
-  } catch (e) {
-    errs.push(`本地隧道：${e?.message || e}`);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * 抓取订阅内容并解析成代理列表。
+ *
+ * 三级通道，按可靠性排序：
+ *   1. APK 原生通道（系统 DNS / 证书，不受 WebView CORS 与混合内容限制）
+ *   2. 本地隧道服务 `/api/subscribe`
+ *   3. 浏览器直连（多数订阅站不带 CORS 头，基本只是尽力而为）
+ *
+ * ★ GitHub raw 订阅源（raw.githubusercontent.com）在国内常被 RST/502：
+ *   原地址两条通道都失败时，自动尝试国内镜像（ghproxy / gitmirror / jsDelivr）重试，
+ *   避免用户必须手动把订阅源改成镜像地址。
+ */
+export async function fetchSubscription(url, timeoutMs = 20000) {
+  const errs = [];
+
+  const native = await fetchSubscriptionNative(url, timeoutMs).catch((e) => {
+    errs.push(`原生通道：${e?.message || e}`);
+    return null;
+  });
+  if (native) return normalizeSubscriptionResult(native);
+
+  // 候选地址：原始订阅 + GitHub 镜像（非 GitHub raw 时镜像列表为空）
+  const candidates = [url, ...githubRawMirrors(url)];
+
+  for (const cand of candidates) {
+    try {
+      return await fetchSubscriptionViaTunnel(cand, timeoutMs);
+    } catch (e) {
+      errs.push(`本地隧道(${cand})：${e?.message || e}`);
+    }
+    const direct = await fetchSubscriptionDirect(cand, timeoutMs);
+    if (direct) return direct;
+    errs.push(`浏览器直连(${cand})失败`);
   }
 
-  const direct = await fetchSubscriptionDirect(url, timeoutMs);
-  if (direct) return direct;
-  errs.push("浏览器直连失败（订阅站多半未开放 CORS）");
   throw new Error(errs.join(" ｜ ") || "订阅抓取失败");
 }
 
@@ -513,6 +550,10 @@ function dueSubscriptions() {
 
 async function runDueSubscriptions() {
   if (_subRunning) return;
+  // ★ 代理功能未启用时不做任何后台订阅拉取：
+  //   默认关闭代理仍会自动请求订阅/隧道（502、RST），造成无谓网络噪音。
+  //   用户主动点「立即更新」走 syncAllSubs，不受此限制。
+  if (!proxyEnabled.value) return;
   if (!proxySubAutoEnabled.value) return;
   const due = dueSubscriptions();
   if (!due.length) return;
@@ -659,6 +700,8 @@ function dueForHealthCheck() {
 
 async function runDueHealthCheck() {
   if (proxyHealthEnabled.value === false) return;
+  // ★ 代理功能未启用时不后台巡检 IP（避免无谓的隧道测活请求）
+  if (!proxyEnabled.value) return;
   if (!proxyList.value.length) return;
   if (!dueForHealthCheck()) return;
   await runHealthCheck();

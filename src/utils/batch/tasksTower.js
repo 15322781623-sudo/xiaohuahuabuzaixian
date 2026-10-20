@@ -247,7 +247,15 @@ export function createTasksTower(deps) {
   const safeCloseConnection = async (tokenId, tokenName) => {
     // ✅ 分离关闭WS和释放槽位，确保即使关闭WS失败，槽位也一定会释放
     try {
-      tokenStore.closeWebSocketConnection(tokenId);
+      // ★ 优先用可等待的异步关闭：同步版是 fire-and-forget，逐子项执行时
+      //   上一个子项的 WS 往往还没关完，下一个子项就重新连接，导致执行结束后仍有账号在线。
+      //   这里 await 真正断开（含锁等待与关闭确认）后再继续。
+      const closeAsync = tokenStore.closeWebSocketConnectionAsync;
+      if (typeof closeAsync === "function") {
+        await closeAsync(tokenId);
+      } else {
+        tokenStore.closeWebSocketConnection(tokenId);
+      }
     } catch (closeErr) {
       // 忽略关闭失败
     }
@@ -2773,40 +2781,33 @@ export function createTasksTower(deps) {
       }
     }
 
-    // ⑥ 领取全服达标奖励（celebrate_claimfullserver { idList }）
-    //    抓包（2026-10-16 18:08:03）：请求 { idList: [1] }；fullServerSignCnt = 693074（69.3 万）→ 只有 60 万档达标
-    //    可领档位 = 全服签到数 ≥ 档位门槛 且 未出现在 fullServerClaimMap（其 value 为领取时间戳、key 为已领档位 id）
-    try {
-      const fullIds = Object.keys(CELEBRATE_FULL_SERVER_TIERS)
+    // ⑥ 逐档领取全服达标奖励（celebrate_claimfullserver { idList }）
+    //    ⚠️ 不再依赖硬编码阈值：旧表只有 60/120/180 万 3 档，导致第 4 档之后永远「暂无可领取」
+    //       （实测全服签到 403 万、共 17 档，只能领到前几档就停，且 17 档阈值并不在客户端代码里）。
+    //    改为对 1~17 档逐个请求：已领取的跳过，未达标的服务器返回业务错误 → 忽略并继续，
+    //    这样无需知道每档门槛也能把达标的档位全部领完。
+    //    注：fullServerClaimMap 的 key = 已领取档位 id、value = 领取时间戳。
+    const MAX_FULL_SERVER_TIER = 17;
+    const tierName = (id) => CELEBRATE_FULL_SERVER_TIERS[id]?.name || `第${id}档`;
+    const claimedTiers = new Set(
+      Object.keys(fullClaimMap || {})
         .map(Number)
-        .sort((a, b) => a - b)
-        .filter((id) => {
-          const tier = CELEBRATE_FULL_SERVER_TIERS[id];
-          const claimed = fullClaimMap[id] != null || fullClaimMap[String(id)] != null;
-          return fullServerSignCnt >= tier.threshold && !claimed;
-        });
-
-      if (fullIds.length === 0) {
-        addLog({
-          time: new Date().toLocaleTimeString(),
-          message: `${token.name} 生日祝福达标奖励暂无可领取档位（全服签到 ${fullServerSignCnt}）`,
-          type: "info",
-        });
-      } else {
+        .filter((n) => Number.isFinite(n) && n > 0),
+    );
+    const claimedNow = [];
+    for (let tierId = 1; tierId <= MAX_FULL_SERVER_TIER; tierId++) {
+      if (shouldStop.value) break;
+      if (claimedTiers.has(tierId)) continue;
+      try {
+        // 单档超时收紧到 3s：未达标档位若服务端不回包，也不会把整轮拖到 10s×17
         const claimRes = await tokenStore.sendMessageWithPromise(
           tokenId,
           "celebrate_claimfullserver",
-          { idList: fullIds },
-          10000,
+          { idList: [tierId] },
+          3000,
         );
-        addLog({
-          time: new Date().toLocaleTimeString(),
-          message: `${token.name} 生日祝福达标奖励领取成功 (${fullIds
-            .map((id) => CELEBRATE_FULL_SERVER_TIERS[id].name)
-            .join("、")})`,
-          type: "success",
-        });
-        await safeDelay(300);
+        claimedNow.push(tierId);
+        await safeDelay(200);
 
         // ⑦ 把本次获得的生日卡标记为已读（linkcard_readcard { cardId, readNum }）
         //    抓包（18:08:04）：领取后 role.linkCard["90111"] = { quantity: 1, readNum: 0 }，
@@ -2839,14 +2840,53 @@ export function createTasksTower(deps) {
           }
           await safeDelay(300);
         }
+      } catch (e) {
+        const msg = e.message || "";
+        // ★ 200020（服务器通用错误，实为「该档位未到时间 / 未达标」）：
+        //   档位门槛按 id 递增，当前档未达标 → 后续更高档必然也未达标，
+        //   直接停止后续尝试，避免对更高档逐条再发请求（每档 3s 超时 + 200020 刷屏）。
+        if (msg.includes("200020") || msg.includes("不到时间") || msg.includes("未达标")) {
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `${token.name} 生日祝福${tierName(tierId)}未到时间，停止继续尝试后续档位`,
+            type: "info",
+          });
+          break;
+        }
+        // 已领取 / 不存在 / 超时：跳过并继续下一档，不影响其他档位
+        if (
+          !msg.includes("1100010") &&
+          !msg.includes("已领取") &&
+          !msg.includes("4600010") &&
+          !msg.includes("-10006") &&
+          !msg.includes("暂无可领") &&
+          !msg.includes("超时") &&
+          !msg.includes("timeout")
+        ) {
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `${token.name} 生日祝福${tierName(tierId)}领取失败: ${msg.substring(0, 60)}`,
+            type: "warning",
+          });
+        }
       }
-    } catch (e) {
-      const msg = e.message || "";
-      if (msg.includes("1100010") || msg.includes("已领取") || msg.includes("4600010") || msg.includes("-10006")) {
-        addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 生日祝福达标奖励已领取过`, type: "info" });
-      } else {
-        addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 生日祝福达标奖励领取失败: ${msg.substring(0, 80)}`, type: "warning" });
-      }
+      await safeDelay(200);
+    }
+
+    if (claimedNow.length === 0) {
+      addLog({
+        time: new Date().toLocaleTimeString(),
+        message: `${token.name} 生日祝福达标奖励暂无可领取档位（全服签到 ${fullServerSignCnt}，已领 ${claimedTiers.size} 档）`,
+        type: "info",
+      });
+    } else {
+      addLog({
+        time: new Date().toLocaleTimeString(),
+        message: `${token.name} 生日祝福达标奖励领取成功 (${claimedNow
+          .map((id) => tierName(id))
+          .join("、")}，共 ${claimedNow.length} 档)`,
+        type: "success",
+      });
     }
   };
 

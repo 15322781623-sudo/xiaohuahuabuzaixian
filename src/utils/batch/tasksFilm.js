@@ -300,7 +300,14 @@ export function createTasksFilm(deps) {
   /** 安全关闭连接（与 tasksTower 保持一致） */
   const safeCloseConnection = async (tokenId) => {
     try {
-      tokenStore.closeWebSocketConnection(tokenId);
+      // ★ 优先用可等待的异步关闭：同步版是 fire-and-forget，逐子项执行时
+      //   上一个子项的 WS 往往还没关完，下一个子项就重新连接，导致执行结束后仍有账号在线。
+      const closeAsync = tokenStore.closeWebSocketConnectionAsync;
+      if (typeof closeAsync === "function") {
+        await closeAsync(tokenId);
+      } else {
+        tokenStore.closeWebSocketConnection(tokenId);
+      }
     } catch {
       // 忽略关闭失败
     }
@@ -393,7 +400,7 @@ export function createTasksFilm(deps) {
       currentRunningTokenId.value = tokenId;
       const token = tokens.value.find((t) => t.id === tokenId);
       const name = token?.name || tokenId;
-      const usedPieceIds = []; // 本次放入实际使用的碎片位（pieceId 从 11 起逐批 +1），出片时逐个领取
+      const completedPieceIds = []; // 本次已放满 10 个的碎片位（仅放满才可出片），出片时逐个领取
       let activityRes = null; // activity_get 响应（含 photoActivityInfo，供放入前读取已提交数量）
 
       try {
@@ -579,7 +586,7 @@ export function createTasksFilm(deps) {
                     consumed = PHOTO_SLOT_CAP - oldSlot; // 本块补满实际消耗（= 本块剩余缺口）
                     pieceId = respPid;
                     slotNum = respNum; // 新块当前累计（多为 0）
-                    usedPieceIds.push(prevPiece);
+                    completedPieceIds.push(prevPiece);
                     put += consumed;
                     remain -= consumed;
                     blockCompleted = true;
@@ -592,7 +599,6 @@ export function createTasksFilm(deps) {
                     // 同一块内累计：以服务端真实累计数计算实际放入量（整批 10 在半槽上只补足差额）
                     const newSlot = respNum > 0 ? respNum : oldSlot + num;
                     consumed = Math.max(0, newSlot - oldSlot);
-                    usedPieceIds.push(pieceId);
                     put += consumed;
                     remain -= consumed;
                     slotNum = newSlot;
@@ -679,12 +685,32 @@ export function createTasksFilm(deps) {
           // 交替模式下已在放入阶段逐批出片，这里只汇总结果，避免重复请求
           if (interleavedClaim) {
             log(
-              `📸 ${name} 出片领奖：${interleavedClaimed}/${usedPieceIds.length} 次`,
+              `📸 ${name} 出片领奖：${interleavedClaimed}/${completedPieceIds.length} 次`,
               interleavedClaimed > 0 ? "success" : "info",
             );
           } else {
-            // pieceId 按要求动态推进（已放入的各碎片去重，每块领一次）
-            const targets = usedPieceIds.length > 0 ? [...new Set(usedPieceIds)] : [PHOTO_PIECE_ID];
+            // pieceId 按要求动态推进（仅对「本次已放满 10 个」的碎片位出片，每块领一次）
+            const targets = [...new Set(completedPieceIds)];
+            if (targets.length === 0) {
+              // 本次没有任何碎片放满 10 个：先查服务端当前碎片是否已放满，放满才出片，
+              // 否则提示「当前放入胶卷不满足 10 个无法出片」并跳过（避免对未满碎片发请求导致 200020）
+              let canClaim = false;
+              let curPid = PHOTO_PIECE_ID;
+              try {
+                const info = activityRes?.activity?.photoActivityInfo?.[String(actIds.photoActId)];
+                const curNum = Number(info?.num) || 0;
+                curPid = Number(info?.pieceId) > 0 ? Number(info?.pieceId) : PHOTO_PIECE_ID;
+                canClaim = curNum >= PHOTO_SLOT_CAP; // 当前碎片已放满 10 个
+              } catch {}
+              if (canClaim) {
+                targets.push(curPid);
+              } else {
+                log(
+                  `⏭ ${name} 出片领奖跳过：当前放入胶卷不满足 10 个无法出片（碎片 pieceId=${curPid} 未放满 ${PHOTO_SLOT_CAP} 个），请先放入胶卷放满后再出片`,
+                  "info",
+                );
+              }
+            }
             let claimed = 0;
             for (const pid of targets) {
               if (shouldStop.value) break;

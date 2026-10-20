@@ -111,6 +111,27 @@
       //   同一张图在启动前/后两套键名之间来回 miss，版本失效也形同虚设。
       var versionSnapshot = ctx.version || ''
 
+      // ★ Tauri EXE：优先把贴图落到真实磁盘（app_data/cdn-img-cache/*.bin），
+      //   绕开 IndexedDB 配额/事务导致的「下载成功但写入失败」。
+      //   自身/同源父窗口/opener 任一能拿到 __TAURI_INTERNALS__ 即可；否则回退 IndexedDB。
+      var tauriInvoke = (function () {
+        function pick(w) {
+          try {
+            var it = w && w.__TAURI_INTERNALS__
+            if (it && typeof it.invoke === 'function') {
+              return function (cmd, args) { return it.invoke(cmd, args) }
+            }
+          } catch (e) {}
+          return null
+        }
+        var f = pick(window)
+        if (f) return f
+        try { if (window.parent && window.parent !== window) { f = pick(window.parent); if (f) return f } } catch (e) {}
+        try { if (window.opener) { f = pick(window.opener); if (f) return f } } catch (e) {}
+        return null
+      })()
+      var useDisk = !!tauriInvoke
+
       var imgDbPromise = null
       var imgInflight = Object.create(null)
       var imgDbFailAt = 0 // 上次开库失败时间戳，用于退避重试
@@ -127,6 +148,17 @@
       var imgPreferDirectDecode = false // 引擎 blob: 通道不可用 → 后续贴图直接用 Image 解码
       var imgDbTotal = -1 // 共享缓存库内条目数（-1 表示未知）
       var imgReportTs = 0
+
+      // 磁盘模式：启动时取一次共享目录的条目数（等价于 IDB 的 countImgDb）
+      if (useDisk) {
+        try {
+          tauriInvoke('cdn_img_stats')
+            .then(function (r) {
+              if (r && r.length === 2) imgDbTotal = r[0]
+            })
+            .catch(function () {})
+        } catch (e) {}
+      }
 
       function report(force) {
         var now = Date.now()
@@ -267,10 +299,13 @@
               resolve(true)
             }
             tx.onerror = tx.onabort = function () {
-              resolve(false)
+              // ★ 记录真实失败原因：此前只 resolve(false)，面板 lastErr 永远为空，
+              //   无法区分 QuotaExceededError（配额）/ InvalidStateError（连接被关）/ blocked。
+              var e = tx.error
+              resolve(e ? (e.name || 'Error') + ': ' + (e.message || '') : 'put-failed')
             }
           } catch (e) {
-            resolve(false)
+            resolve((e && e.name ? e.name + ': ' : '') + ((e && e.message) || 'put-exception'))
           }
         })
       }
@@ -329,9 +364,7 @@
       function imgDropEntry(key) {
         imgDrop++
         report(false)
-        openImgDb().then(function (db) {
-          if (db) imgDbDel(db, key)
-        })
+        storageDel(key)
       }
 
       // 超时兜底：IDB 打开/读取或 fetch 卡住时不能让贴图无限等待
@@ -355,55 +388,102 @@
         })
       }
 
+      // 存储抽象：Tauri 磁盘优先，否则 IndexedDB
+      function storageGet(key) {
+        if (useDisk) {
+          return tauriInvoke('cdn_img_get', { key: key })
+            .then(function (arr) {
+              if (!arr || !arr.length) return null
+              return new Blob([new Uint8Array(arr)])
+            })
+            .catch(function () {
+              return null
+            })
+        }
+        return withTimeout(openImgDb(), IDB_OPEN_TIMEOUT, null).then(function (db) {
+          return db ? imgDbGet(db, key) : null
+        })
+      }
+
+      function storagePut(key, blob, url) {
+        if (useDisk) {
+          return blob
+            .arrayBuffer()
+            .then(function (buf) {
+              return tauriInvoke('cdn_img_put', { key: key, data: Array.from(new Uint8Array(buf)) })
+            })
+            .then(function () {
+              return true
+            })
+            .catch(function (e) {
+              return (e && e.message) || 'disk-put-failed'
+            })
+        }
+        return withTimeout(openImgDb(), IDB_OPEN_TIMEOUT, null).then(function (db) {
+          return db ? imgDbPut(db, key, blob, url) : 'no-db'
+        })
+      }
+
+      function storageDel(key) {
+        if (useDisk) {
+          try {
+            tauriInvoke('cdn_img_del', { key: key }).catch(function () {})
+          } catch (e) {}
+          return
+        }
+        openImgDb().then(function (db) {
+          if (db) imgDbDel(db, key)
+        })
+      }
+
       // 获取图片字节：本地命中直接返回；未命中 fetch CDN 并写入本地
       function obtainImageBlob(key, finalUrl) {
         if (imgInflight[key]) return imgInflight[key]
-        var p = withTimeout(openImgDb(), IDB_OPEN_TIMEOUT, null)
-          .then(function (db) {
-            if (!db) return null
-            return imgDbGet(db, key).then(function (blob) {
-              if (blob) {
-                imgHit++
-                if (imgHit <= 3 || imgHit % 200 === 0) {
-                  console.log(TAG, '本地命中 x' + imgHit)
+        var p = storageGet(key)
+          .then(function (blob) {
+            if (blob) {
+              imgHit++
+              if (imgHit <= 3 || imgHit % 200 === 0) {
+                console.log(TAG, '本地命中 x' + imgHit)
+              }
+              report(false)
+              return blob
+            }
+            return fetch(finalUrl, { cache: 'force-cache', credentials: 'omit' })
+              .then(function (resp) {
+                if (!resp.ok) throw new Error('http ' + resp.status)
+                // ★ CDN 可能返回 200 + 错误页（WAF/限流/防盗链）：不能当成图片缓存下来
+                var ct = resp.headers && resp.headers.get ? resp.headers.get('content-type') || '' : ''
+                if (ct && !/^(?:image|application\/octet-stream)\//i.test(ct)) {
+                  throw new Error('非图片响应 ' + ct)
+                }
+                return resp.blob()
+              })
+              .then(function (blob) {
+                // 空字节同样不能缓存，否则该 URL 会被永久毒化
+                if (!blob || !blob.size) throw new Error('空图片数据')
+                imgWrite++
+                if (imgWrite <= 3 || imgWrite % 200 === 0) {
+                  console.log(TAG, '已下载并缓存 x' + imgWrite)
                 }
                 report(false)
-                return blob
-              }
-              return fetch(finalUrl, { cache: 'force-cache', credentials: 'omit' })
-                .then(function (resp) {
-                  if (!resp.ok) throw new Error('http ' + resp.status)
-                  // ★ CDN 可能返回 200 + 错误页（WAF/限流/防盗链）：不能当成图片缓存下来
-                  var ct = resp.headers && resp.headers.get ? resp.headers.get('content-type') || '' : ''
-                  if (ct && !/^(?:image|application\/octet-stream)\//i.test(ct)) {
-                    throw new Error('非图片响应 ' + ct)
-                  }
-                  return resp.blob()
-                })
-                .then(function (blob) {
-                  // 空字节同样不能缓存，否则该 URL 会被永久毒化
-                  if (!blob || !blob.size) throw new Error('空图片数据')
-                  imgWrite++
-                  if (imgWrite <= 3 || imgWrite % 200 === 0) {
-                    console.log(TAG, '已下载并缓存 x' + imgWrite)
-                  }
-                  report(false)
-                  // 写入失败必须可见：否则下次仍然 miss → 每个账号都重复下载
-                  // （常见原因：配额不足 / 库被占用）
-                  imgDbPut(db, key, blob, finalUrl).then(function (ok) {
-                    if (ok) {
-                      if (imgDbTotal >= 0) imgDbTotal++
-                    } else {
-                      imgFail++
-                      if (imgFail <= 3 || imgFail % 50 === 0) {
-                        console.warn(TAG, '写入本地缓存失败（可能配额不足）x' + imgFail)
-                      }
-                      report(false)
+                // 写入失败必须可见：否则下次仍然 miss → 每个账号都重复下载
+                // 磁盘(Tauri) / IndexedDB 由 storagePut 内部选择
+                storagePut(key, blob, finalUrl).then(function (ok) {
+                  if (ok === true) {
+                    if (imgDbTotal >= 0) imgDbTotal++
+                  } else {
+                    imgFail++
+                    // ★ 把写入失败原因写入 lastErr（面板「最近失败」可见）
+                    imgLastErr = finalUrl + ' | 写入失败: ' + ok
+                    if (imgFail <= 3 || imgFail % 50 === 0) {
+                      console.warn(TAG, '写入本地缓存失败 x' + imgFail + ':', ok)
                     }
-                  })
-                  return blob
+                    report(false)
+                  }
                 })
-            })
+                return blob
+              })
           })
           .catch(function (err) {
             imgFail++
@@ -575,7 +655,7 @@
       }
 
       report(true) // 输出初始统计，确认 CDN 贴图缓存机制已挂载
-      console.log(TAG, '贴图层已挂载 (版本快照: ' + (versionSnapshot || '(空)') + ')')
+      console.log(TAG, '贴图层已挂载 (版本快照: ' + (versionSnapshot || '(空)') + ', 存储: ' + (useDisk ? '磁盘 app_data/cdn-img-cache' : 'IndexedDB') + ')')
 
       return {
         downloadImage: downloadImage,

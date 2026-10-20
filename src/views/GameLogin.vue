@@ -1247,10 +1247,33 @@ function toggleCdnImgCache(v) {
 
 // 注：openCdnImgDb 统一由 utils/cdnImgCache 提供（与导出/导入共用同一实现）
 
-// 统计缓存条目与体积（遍历游标，累计 blob.size）
+// Tauri EXE：CDN 贴图缓存直接落磁盘（app_data/cdn-img-cache），统计/清空走 Rust 命令；
+// 网页/浏览器环境保持 IndexedDB。
+function tauriInvoke(cmd, args) {
+  const internals = window.__TAURI_INTERNALS__;
+  if (internals && typeof internals.invoke === 'function') return internals.invoke(cmd, args);
+  return Promise.reject(new Error('当前环境不支持 Tauri'));
+}
+const cdnDiskMode = !!(window.__TAURI_INTERNALS__ && typeof window.__TAURI_INTERNALS__.invoke === 'function');
+
+// 统计缓存条目与体积（磁盘模式走 Rust，其余遍历 IndexedDB 游标）
 async function refreshCdnCacheStats() {
   if (cdnStats.loading) return;
   cdnStats.loading = true;
+  if (cdnDiskMode) {
+    try {
+      const r = await tauriInvoke('cdn_img_stats');
+      cdnStats.count = (r && r[0]) || 0;
+      cdnStats.bytes = (r && r[1]) || 0;
+    } catch (e) {
+      console.warn('[CDN缓存] 磁盘统计失败:', e);
+      cdnStats.count = 0;
+      cdnStats.bytes = 0;
+    } finally {
+      cdnStats.loading = false;
+    }
+    return;
+  }
   let db = null;
   try {
     db = await openCdnImgDb();
@@ -1284,6 +1307,17 @@ async function refreshCdnCacheStats() {
 
 async function clearCdnImgCache() {
   if (!window.confirm('确定清空全部 CDN 贴图缓存？\n清空后需重新从 CDN 下载。')) return;
+  if (cdnDiskMode) {
+    try {
+      await tauriInvoke('cdn_img_clear');
+      message.success('CDN 贴图缓存已清空');
+    } catch (e) {
+      message.error('清空缓存失败: ' + (e.message || e));
+    } finally {
+      refreshCdnCacheStats();
+    }
+    return;
+  }
   let db = null;
   try {
     db = await openCdnImgDb();
@@ -1314,6 +1348,17 @@ function cdnBackupStamp() {
 
 async function exportCdnCache() {
   if (cdnBackup.exporting || cdnBackup.importing) return;
+  // 磁盘模式：缓存目录本身就是备份，直接提示路径
+  if (cdnDiskMode) {
+    try {
+      const dir = await tauriInvoke('cdn_img_dir_path');
+      cdnBackup.tip = `磁盘缓存目录: ${dir}`;
+      message.info(`磁盘模式：缓存已直接存于 ${dir}，复制该目录即可备份`);
+    } catch (e) {
+      message.info('磁盘模式：缓存已直接存于磁盘缓存目录，可复制该目录备份');
+    }
+    return;
+  }
   cdnBackup.exporting = true;
   cdnBackup.tip = '正在读取缓存…';
   try {
@@ -1340,6 +1385,16 @@ async function exportCdnCache() {
 
 async function importCdnCache() {
   if (cdnBackup.exporting || cdnBackup.importing) return;
+  // 磁盘模式：把备份目录内容直接放回缓存目录即可，不走 IDB 导入
+  if (cdnDiskMode) {
+    try {
+      const dir = await tauriInvoke('cdn_img_dir_path');
+      message.info(`磁盘模式：把备份目录内容直接放回 ${dir} 即可`);
+    } catch (e) {
+      message.info('磁盘模式：把备份目录内容直接放回磁盘缓存目录即可');
+    }
+    return;
+  }
   let file = null;
   try {
     file = await pickCdnCacheBackupFile();

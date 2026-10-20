@@ -2886,6 +2886,7 @@ export const useTokenStore = defineStore("tokens", () => {
     // WebSocket方法
     createWebSocketConnection,
     closeWebSocketConnection,
+    closeWebSocketConnectionAsync, // ★ 可等待的异步关闭：批量任务结束确保连接真正断开后再继续
     markIntentionalDisconnect,
     getWebSocketStatus,
     getWebSocketClient,

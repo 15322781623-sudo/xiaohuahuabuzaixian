@@ -13433,7 +13433,20 @@ const executeManualTaskWithRecord = async (taskName, taskLabel, taskFunction) =>
     clearInterval(progressTimer);
     // 重置单账号加速标志
     batchSettings.singleAccountMode = false;
-    
+
+    // ★ 兜底：确保本次执行涉及的账号连接都已真正断开。
+    //   周年庆换皮 / 胶卷等「按子项循环执行」的功能，子项之间连接/断开频繁，
+    //   历史同步版 closeWebSocketConnection 是 fire-and-forget，容易留下仍在线的账号。
+    try {
+      if (typeof tokenStore.closeWebSocketConnectionAsync === "function") {
+        await Promise.allSettled(
+          availableTokens.map((id) => tokenStore.closeWebSocketConnectionAsync(id)),
+        );
+      }
+    } catch (e) {
+      // 关闭失败不影响任务记录收尾
+    }
+
     // ✅ 修复 Bug #1: 手动任务结束后，通过统一入口消费 pendingTaskQueue
     setTimeout(() => processPendingQueue('manual'), 1000);
   }
@@ -16506,6 +16519,23 @@ saveTaskExecutionRecordsToStorage();
       }
     });
   } finally {
+    // ★ 兜底：定时任务结束后确保本次参与账号连接真正断开。
+    //   任务函数内部多为同步版 closeWebSocketConnection（fire-and-forget，有残留窗口），
+    //   且若某任务异步链断裂其 finally 不执行会真正泄漏；这里 await 异步关闭统一收尾。
+    //   跳过仍在后台运行的十殿战斗队长（由 _dismissRoom 在战斗结束时断开），避免中断战斗。
+    try {
+      const _runningCaptains = new Set(
+        (_activeNightmareBattles || [])
+          .filter(b => b && (b.status === 'running' || b.status === 'cooling' || b.status === 'waiting_midnight'))
+          .map(b => b.battle && b.battle._captainTokenId)
+          .filter(Boolean)
+      );
+      const _finalTokens = (task.connectedTokens || task.selectedTokens || [])
+        .filter(id => id && tokenStore.gameTokens.some(t => t.id === id))
+        .filter(id => !_runningCaptains.has(id));
+      await Promise.allSettled(_finalTokens.map(id => tokenStore.closeWebSocketConnectionAsync(id)));
+    } catch (e) { /* ignore */ }
+
     // ✅ 恢复原始的 batchSettings.maxActive（确保无论成功还是失败都恢复）
     // ✅ 原判断 if (originalMaxActive !== undefined) 有缺陷，已在函数开头初始化解决
     if (originalMaxActive !== undefined && task.maxActive > 0) {
@@ -19816,78 +19846,86 @@ const runPass = async (tokenIds, processFn, effectiveMaxConcurrent) => {
   const queue = [...tokenIds];
   const running = new Set();
   let completedCount = 0;
-  // 批次间等待：以并发数为批大小，每完成一批且队列还有剩余账号时，
-  // 按「定时任务设置 → 批次间等待(秒)」等待后再继续执行下一批（0为不等待）
+  // 严格整批：以并发数为批大小，每批所有账号同时启动，整批全部完成后再开始下一批
   const totalBatches = Math.ceil(tokenIds.length / effectiveMaxConcurrent);
-  let waitedBatchNum = 0;
+  let batchNum = 0;
 
-  const launchNext = () => {
-    if (queue.length === 0 || shouldStop.value) return;
-    const tokenId = queue.shift();
-    const token = tokens.value.find(t => t.id === tokenId);
-    let timeoutId;
-    const p = Promise.race([
-      processFn(tokenId),
-      new Promise((_, reject) => {
-        timeoutId = setTimeout(() => {
-          addLog({
-            time: new Date().toLocaleTimeString(),
-            message: `⏱️ ${token?.name || tokenId} 执行超过25分钟，强制超时`,
-            type: "warning",
-          });
-          // 关闭 WebSocket 连接，使正在等待响应的 sendWithPromise 立即报错
-          try { tokenStore.closeWebSocketConnection(tokenId); } catch {}
-          // 释放连接槽位，防止槽位泄漏
-          try { releaseConnectionSlot(); } catch {}
-          tokenStatus.value[tokenId] = "failed";
-          tokenFailReasons.value[tokenId] = '单账号执行超时（25分钟）';
-          reject(new Error(`账号 ${token?.name || tokenId} 执行超时（25分钟）`));
-        }, ACCOUNT_STUCK_TIMEOUT);
-      })
-    ])
-      .catch((err) => {
-        // ✅ 修复：确保异常时 tokenStatus 被正确设置，避免误判
-        const currentStatus = tokenStatus.value[tokenId];
-        if (currentStatus !== 'completed' && currentStatus !== 'failed') {
-          tokenStatus.value[tokenId] = "failed";
-          tokenFailReasons.value[tokenId] = err?.message || '执行异常';
-        }
-        // ✅ 连接类错误登记，等待本轮结束后统一冷却补跑
-        if (isRetryableConnectionError(err)) registerConnectionRetry(tokenId, err?.message);
-      })
-      .finally(() => {
-        if (timeoutId) clearTimeout(timeoutId);
-        running.delete(p);
-        completedCount++;
-      });
-    running.add(p);
-  };
+  while (queue.length > 0) {
+    if (shouldStop.value) break;
+    const batch = queue.splice(0, effectiveMaxConcurrent);
+    batchNum++;
 
-  // 启动初始批次
-  for (let i = 0; i < Math.min(effectiveMaxConcurrent, queue.length); i++) {
-    launchNext();
-  }
-
-  // 每当一个任务完成，自动启动下一个
-  while (running.size > 0) {
-    await Promise.race([...running]);
-    // ✅ 批次间等待（统一走「定时任务设置 → 批次间等待(秒)」）：
-    // 每完成 effectiveMaxConcurrent 个账号视为一批，队列还有剩余时等待 N 秒再继续
-    const finishedBatch = Math.floor(completedCount / effectiveMaxConcurrent);
-    if (
-      finishedBatch > waitedBatchNum &&
-      queue.length > 0 &&
-      !shouldStop.value &&
-      Number(batchSettings.batchIntervalWait) > 0
-    ) {
-      waitedBatchNum = finishedBatch;
+    // 批次间等待（第一批不等待）
+    if (batchNum > 1 && Number(batchSettings.batchIntervalWait) > 0 && !shouldStop.value) {
       await awaitBatchInterval(batchSettings, addLog, {
-        batchNum: finishedBatch,
+        batchNum: batchNum - 1,
         totalBatches,
         shouldStop,
       });
     }
-    launchNext();
+    if (shouldStop.value) break;
+
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: `🚀 第 ${batchNum}/${totalBatches} 批开始（${batch.length} 个账号同时执行）`,
+      type: 'info',
+    });
+
+    // ★ 严格整批：本批所有账号同时启动，等待整批全部完成后再进入下一批
+    const batchPromises = batch.map(tokenId => {
+      const token = tokens.value.find(t => t.id === tokenId);
+      let timeoutId;
+      const p = Promise.race([
+        (async () => {
+          try {
+            await processFn(tokenId);
+          } catch (err) {
+            if (!shouldStop.value) {
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `❌ 账号 ${token?.name || tokenId} 执行出错: ${err.message || err}`,
+                type: 'error',
+              });
+            }
+          }
+        })(),
+        new Promise((_, reject) => {
+          timeoutId = setTimeout(() => {
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `⏱️ ${token?.name || tokenId} 执行超过25分钟，强制超时`,
+              type: "warning",
+            });
+            // 关闭 WebSocket 连接，使正在等待响应的 sendWithPromise 立即报错
+            try { tokenStore.closeWebSocketConnection(tokenId); } catch {}
+            // 释放连接槽位，防止槽位泄漏
+            try { releaseConnectionSlot(); } catch {}
+            tokenStatus.value[tokenId] = "failed";
+            tokenFailReasons.value[tokenId] = '单账号执行超时（25分钟）';
+            reject(new Error(`账号 ${token?.name || tokenId} 执行超时（25分钟）`));
+          }, ACCOUNT_STUCK_TIMEOUT);
+        })
+      ])
+        .catch((err) => {
+          // ✅ 修复：确保异常时 tokenStatus 被正确设置，避免误判
+          const currentStatus = tokenStatus.value[tokenId];
+          if (currentStatus !== 'completed' && currentStatus !== 'failed') {
+            tokenStatus.value[tokenId] = "failed";
+            tokenFailReasons.value[tokenId] = err?.message || '执行异常';
+          }
+          // ✅ 连接类错误登记，等待本轮结束后统一冷却补跑
+          if (isRetryableConnectionError(err)) registerConnectionRetry(tokenId, err?.message);
+        })
+        .finally(() => {
+          if (timeoutId) clearTimeout(timeoutId);
+          running.delete(p);
+          completedCount++;
+        });
+      running.add(p);
+      return p;
+    });
+
+    await Promise.all(batchPromises);
   }
 
   // 防御性检查：确保所有Token都已处理
@@ -21561,6 +21599,11 @@ const batchNightmareChallengePresets = async (silent, taskRecordIndex = -1) => {
 
     addLog({ time: new Date().toLocaleTimeString(), message: `▶ ${label} 队长: ${captainToken.name}`, type: 'info' });
 
+    let battleStarted = false;
+    // ★ 队长连接清理：下面整段包在 try/finally 中，未成功启动后台战斗时（任何提前 return）
+    //   都断开队长连接，避免队长一直在线；成功启动后改由 _dismissRoom 负责断开。
+    try {
+
     // 1. 确保队长连接
     if (tokenStore.getWebSocketStatus(captainTokenId) !== 'connected') {
       addLog({ time: new Date().toLocaleTimeString(), message: `连接队长 ${captainToken.name}...`, type: 'info' });
@@ -22044,6 +22087,7 @@ const batchNightmareChallengePresets = async (silent, taskRecordIndex = -1) => {
       addLog({ time: new Date().toLocaleTimeString(), message: `[${preset.name}] 战斗启动异常: ${err.message || err}`, type: 'error' });
       console.error('[十殿阎罗] battle.start() 未捕获异常:', err);
     });
+    battleStarted = true; // 已触发后台战斗，队长连接交由 _dismissRoom 在战斗结束时断开
 
     addLog({ time: new Date().toLocaleTimeString(), message: `✅ 预设「${preset.name}」已在后台启动战斗`, type: 'success' });
 
@@ -22066,6 +22110,13 @@ const batchNightmareChallengePresets = async (silent, taskRecordIndex = -1) => {
     } catch { /* ignore */ }
 
     return battleEntry;
+    } finally {
+      // 未成功启动后台战斗（任何提前 return 路径）才断开队长连接；
+      // 成功启动后由 NightmareAutoBattleService._dismissRoom 负责断开，避免中断正在进行的后台战斗。
+      if (!battleStarted) {
+        try { await tokenStore.closeWebSocketConnectionAsync(captainTokenId); } catch (e) {}
+      }
+    }
   };
 
   // ====== 主执行循环：逐个启动预设 ======
@@ -23321,6 +23372,15 @@ const sortByActivityAfterDailyTask = async () => {
       message: `⚠️ 活跃度排序失败: ${error.message}`,
       type: "warning",
     });
+  } finally {
+    // ★ 兜底：批量执行结束后确保本次所有参与账号连接真正断开。
+    //   任务函数内部多使用同步版 closeWebSocketConnection（fire-and-forget），
+    //   批量结束后可能仍有账号在线数秒；这里 await 异步关闭覆盖所有选中账号。
+    try {
+      await Promise.allSettled(
+        selectedTokens.value.map((id) => tokenStore.closeWebSocketConnectionAsync(id)),
+      );
+    } catch (e) {}
   }
 };
 
