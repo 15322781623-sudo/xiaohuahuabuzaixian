@@ -4086,6 +4086,7 @@
                     <n-radio value="right">全押红方</n-radio>
                     <n-radio value="power">押高战力</n-radio>
                     <n-radio value="cheer">押多助威</n-radio>
+                    <n-radio value="predict">自动预测</n-radio>
                   </n-radio-group>
                 </div>
               </div>
@@ -6967,6 +6968,32 @@ const detectApexSchedule = async (tokenId, groupId) => {
   }
   return null;
 };
+
+// 自动探测「当前期次 + 已开启赛程」（自动预测专用，参考龙巢之怒脚本 getCurrentScheduleConfigs 取当前轮次的语义）：
+//   期次：先试配置期次，其次从高期次(6)→低期次(0)依次探测，取第一个存在对阵数据的期次；
+//   赛程：每个期次内复用 detectApexSchedule（决赛26→64强20 逆序找首个有数据的该轮）。
+// 返回 null 表示全部期次都无对阵数据（活动未开放）。
+const detectApexGroupAndSchedule = async (tokenId, preferredGroupId) => {
+  const order = [];
+  const preferred = Number(preferredGroupId);
+  if (Number.isInteger(preferred) && preferred >= 0) order.push(preferred);
+  for (let g = 6; g >= 0; g--) {
+    if (!order.includes(g)) order.push(g);
+  }
+  for (const g of order) {
+    const sId = await detectApexSchedule(tokenId, g);
+    if (sId !== null) return { groupId: g, scheduleId: sId };
+  }
+  return null;
+};
+
+// 参考龙巢之怒脚本 isBattleResolved：一对对阵是否已分出胜负
+// （双方都带 isWin 标记、且一胜一负）。已结束的场次不再下注，但仍可自动领奖。
+const apexTeamHasWinFlag = (t) =>
+  !!t && (t.isWin === true || t.isWin === false || t.isWin === 0 || t.isWin === 1 || t.isWin === '0' || t.isWin === '1');
+const apexTeamIsWin = (t) => !!t && (t.isWin === true || t.isWin === 1 || t.isWin === '1');
+const apexPairResolved = (left, right) =>
+  apexTeamHasWinFlag(left) && apexTeamHasWinFlag(right) && (apexTeamIsWin(left) !== apexTeamIsWin(right));
 
 // 期次变化时自动探测最新赛程（从决赛→64强逆序试探，第一个返回数据的即为当前赛程）
 const apexScheduleDetecting = ref(false);
@@ -16065,11 +16092,11 @@ const executeScheduledTask = async (task, options = {}) => {
               // 淘汰赛局部编号（20-26），兼容旧存的绝对编号46-52
               let stage = task.apexGuessScheduleId || 20;
               if (stage >= 46) stage -= 26;
-              const groupId = task.apexGuessGroupId !== undefined ? task.apexGuessGroupId : 1;
+              let groupId = task.apexGuessGroupId !== undefined ? task.apexGuessGroupId : 1;
               // 编码规则: scheduleId = (期次-1)*26 + 局部编号
-              const scheduleId = groupId * 26 + stage;
+              let scheduleId = groupId * 26 + stage;
               const strategy = task.apexGuessStrategy || 'power';
-              const strategyLabels = { left: '全押蓝方', right: '全押红方', power: '押高战力', cheer: '押多助威' };
+              const strategyLabels = { left: '全押蓝方', right: '全押红方', power: '押高战力', cheer: '押多助威', predict: '自动预测' };
               const scheduleLabels = { 20: '64强', 21: '32强', 22: '16强', 23: '8强', 24: '4强', 25: '季军赛', 26: '决赛' };
               addLog({
                 time: new Date().toLocaleTimeString(),
@@ -16101,7 +16128,25 @@ const executeScheduledTask = async (task, options = {}) => {
               } else {
                 fetchReady = true;
               }
+              // 自动预测：自动获取当前期次与已开启赛程（先试配置值，其次从高期次→低期次探测有对阵数据的轮次）
+              if (strategy === 'predict' && fetchReady) {
+                const detected = await detectApexGroupAndSchedule(fetchTokenId, groupId);
+                if (detected) {
+                  const changed = detected.groupId !== groupId || detected.scheduleId !== stage;
+                  groupId = detected.groupId;
+                  stage = detected.scheduleId;
+                  scheduleId = groupId * 26 + stage;
+                  if (changed) {
+                    addLog({
+                      time: new Date().toLocaleTimeString(),
+                      message: `🔍 逐鹿盐山自动预测：自动定位 第${groupId + 1}期 ${scheduleLabels[stage] || stage}（scheduleId=${scheduleId}）`,
+                      type: "info",
+                    });
+                  }
+                }
+              }
               const guessTeamIds = [];
+              let resolvedSkipped = 0; // 自动预测：已分出胜负、跳过的场次数
               const seenTeamIds = new Set(); // ✅ 对阵去重：防止分页失效时对同一场重复下注
               let guessIdx = 0;
               for (let page = 0; fetchReady && page < 40; page++) {
@@ -16114,10 +16159,30 @@ const executeScheduledTask = async (task, options = {}) => {
                   if (Array.isArray(pair) && pair.length >= 2) {
                     const left = pair[0];
                     const right = pair[1];
+                    // ②③ 已分出胜负的场次不再下注（参考脚本 canGuess/isBattleResolved）
+                    if (strategy === 'predict' && apexPairResolved(left, right)) {
+                      resolvedSkipped++;
+                      continue;
+                    }
                     let pickRight = false;
-                    if (strategy === 'right') pickRight = true;
-                    else if (strategy === 'power') pickRight = (right?.power || 0) > (left?.power || 0);
-                    else if (strategy === 'cheer') pickRight = (right?.cheerCnt || 0) > (left?.cheerCnt || 0);
+                    let skipPick = false;
+                    if (strategy === 'predict') {
+                      // 自动预测：比较两队助威数 cheerCnt，选更高一方；缺失或持平则跳过该场
+                      const leftCheer = Number(left?.cheerCnt);
+                      const rightCheer = Number(right?.cheerCnt);
+                      if (!Number.isFinite(leftCheer) || !Number.isFinite(rightCheer) || leftCheer === rightCheer) {
+                        skipPick = true;
+                      } else {
+                        pickRight = rightCheer > leftCheer;
+                      }
+                    } else if (strategy === 'right') {
+                      pickRight = true;
+                    } else if (strategy === 'power') {
+                      pickRight = (right?.power || 0) > (left?.power || 0);
+                    } else if (strategy === 'cheer') {
+                      pickRight = (right?.cheerCnt || 0) > (left?.cheerCnt || 0);
+                    }
+                    if (skipPick) continue;
                     const pickedTeamId = pickRight ? right?.teamId : left?.teamId;
                     if (pickedTeamId) {
                       if (seenTeamIds.has(pickedTeamId)) { dupCount++; continue; }
@@ -16132,21 +16197,39 @@ const executeScheduledTask = async (task, options = {}) => {
                 if (res?.last === true) break;
                 guessIdx += 5;
               }
-              if (guessTeamIds.length === 0) {
+              const taskMaxConcurrent = (task.maxActive > 0) ? task.maxActive : (batchSettings.maxActive || 5);
+              const autoClaim = strategy === 'predict'; // 自动预测：顺带自动领奖 + 已结束场次跳过
+              if (resolvedSkipped > 0) {
                 addLog({
                   time: new Date().toLocaleTimeString(),
-                  message: `⚠️ 逐鹿盐山竞猜未获取到对阵数据（赛程可能未开放），跳过`,
-                  type: "warning",
+                  message: `⏭ 逐鹿盐山自动预测：已分出胜负跳过 ${resolvedSkipped} 场（不再下注）`,
+                  type: "info",
                 });
+              }
+              if (guessTeamIds.length === 0) {
+                if (autoClaim) {
+                  // 自动预测：无场次可下注（可能整轮已结束），仍执行一次自动领奖
+                  addLog({
+                    time: new Date().toLocaleTimeString(),
+                    message: `🎁 逐鹿盐山自动预测：无场次可下注，执行自动领奖`,
+                    type: "info",
+                  });
+                  await taskFunction(scheduleId, [], taskMaxConcurrent, groupId, true);
+                } else {
+                  addLog({
+                    time: new Date().toLocaleTimeString(),
+                    message: `⚠️ 逐鹿盐山竞猜未获取到对阵数据（赛程可能未开放），跳过`,
+                    type: "warning",
+                  });
+                }
               } else {
-                const taskMaxConcurrent = (task.maxActive > 0) ? task.maxActive : (batchSettings.maxActive || 5);
                 addLog({
                   time: new Date().toLocaleTimeString(),
                   message: `⚔️ 已择队 ${guessTeamIds.length} 场，开始批量竞猜（并发 ${taskMaxConcurrent}）`,
                   type: "info",
                 });
                 // ✅ 修复：显式把任务级并发数传给 batchApexGuess→runStreaming，避免仅靠 batchSettings.maxActive 隐式中继
-                await taskFunction(scheduleId, guessTeamIds, taskMaxConcurrent, groupId);
+                await taskFunction(scheduleId, guessTeamIds, taskMaxConcurrent, groupId, autoClaim);
               }
             } else if (taskName === 'batchSaltRoadCheer') {
               // 天宫助威：支持预选军团ID或自动按方向获取

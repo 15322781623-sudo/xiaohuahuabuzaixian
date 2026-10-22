@@ -2609,12 +2609,12 @@ export function createTasksStore(deps) {
    * @param {number} [maxConcurrent] - 并发数（定时任务级并发控制，0 或不传则使用全局 batchSettings.maxActive）
    * @param {number} [groupId] - 期次（0=第一期, 1=第二期, 2=第三期…，默认1）
    */
-  const batchApexGuess = async (scheduleId, teamIds, maxConcurrent = 0, groupId = 1) => {
+  const batchApexGuess = async (scheduleId, teamIds, maxConcurrent = 0, groupId = 1, autoClaim = false) => {
     if (selectedTokens.value.length === 0) {
       message.warning("请先选择账号");
       return;
     }
-    if (!Array.isArray(teamIds) || teamIds.length === 0) {
+    if (!autoClaim && (!Array.isArray(teamIds) || teamIds.length === 0)) {
       message.warning("请先选择竞猜队伍");
       return;
     }
@@ -2637,6 +2637,36 @@ export function createTasksStore(deps) {
 
         await ensureConnection(tokenId);
 
+        // ④ 自动领奖（自动预测启用）：先领取该账号已猜中且未领的竞猜奖励
+        let autoClaimCount = 0;
+        if (autoClaim) {
+          try {
+            const roleInfo = await tokenStore.sendMessageWithPromise(tokenId, "apex_getroleinfo", {}, 5000);
+            await new Promise(r => setTimeout(r, _getModuleDelay('club')));
+            const guessClaimMap = roleInfo?.apexRoleInfo?.guessClaimMap || roleInfo?.guessClaimMap || {};
+            const claimList = [];
+            for (const sid of Object.keys(guessClaimMap)) {
+              const teamMap = guessClaimMap[sid];
+              if (!teamMap || typeof teamMap !== 'object') continue;
+              for (const tid of Object.keys(teamMap)) {
+                if (!tid.startsWith('_') && teamMap[tid] === false) claimList.push({ scheduleId: Number(sid), teamId: tid });
+              }
+            }
+            for (const { scheduleId: sid, teamId: tid } of claimList) {
+              if (shouldStop.value) break;
+              try {
+                await tokenStore.sendMessageWithPromise(tokenId, "apex_guessclaim", { scheduleId: sid, teamId: tid }, 5000);
+                autoClaimCount++;
+              } catch (e) { /* 单条失败忽略，继续 */ }
+              await new Promise(r => setTimeout(r, _getModuleDelay('saltcup')));
+            }
+            if (claimList.length > 0) {
+              addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 竞猜自动领奖：成功 ${autoClaimCount}/${claimList.length} 个`, type: autoClaimCount > 0 ? "success" : "info" });
+            }
+          } catch (e) {
+            addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 竞猜自动领奖跳过: ${(e.message || "").substring(0, 60)}`, type: "info" });
+          }
+        }
         let successCount = 0;
         let failCount = 0;
         // 12800030 = 当前时间无法竞猜（属时间窗口限制，非账号故障，不计入失败）
@@ -2676,8 +2706,8 @@ export function createTasksStore(deps) {
           await new Promise(r => setTimeout(r, _getModuleDelay('saltcup')));
         }
 
-        tokenStatus.value[tokenId] = successCount > 0 ? "completed" : "failed";
-        addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 竞猜完成: 成功${successCount}场, 失败${failCount}场`, type: "info" });
+        tokenStatus.value[tokenId] = (successCount > 0 || autoClaimCount > 0 || autoClaim) ? "completed" : "failed";
+        addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 竞猜完成: 成功${successCount}场, 失败${failCount}场${autoClaimCount > 0 ? `，自动领奖${autoClaimCount}个` : ''}`, type: "info" });
 
         // ✅ 修复：账号级收尾延迟，与其他任务模块一致（避免账号快速完成后立即启动下一个账号导致级联启动）
         await new Promise(r => setTimeout(r, _getModuleDelay('saltcup')));
