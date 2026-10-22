@@ -20,6 +20,7 @@ const ROOT_DIR = path.join(__dirname, '..');
 const PACKAGE_JSON_PATH = path.join(ROOT_DIR, 'package.json');
 const VERSION_JSON_PATH = path.join(ROOT_DIR, 'version.json');
 const TAURI_CONF_PATH = path.join(ROOT_DIR, 'src-tauri', 'tauri.conf.json');
+const TAURI_CARGO_PATH = path.join(ROOT_DIR, 'src-tauri', 'Cargo.toml');
 const DIST_DIR = path.join(ROOT_DIR, 'dist');
 
 // 便携 Go 工具链（yyb-go / proxy-tunnel-go 编译共用）
@@ -103,19 +104,36 @@ const readVersion = () => {
  * @returns {boolean} 是否发生修改
  */
 const syncTauriVersion = (version) => {
-  if (!fs.existsSync(TAURI_CONF_PATH)) return false;
-  let conf;
-  try {
-    conf = JSON.parse(fs.readFileSync(TAURI_CONF_PATH, 'utf-8'));
-  } catch {
-    log(`tauri.conf.json 解析失败，跳过版本同步`, 'warn');
-    return false;
+  let changed = false;
+
+  // ① tauri.conf.json：安装包命名 / 应用版本
+  if (fs.existsSync(TAURI_CONF_PATH)) {
+    try {
+      const conf = JSON.parse(fs.readFileSync(TAURI_CONF_PATH, 'utf-8'));
+      if (conf.version !== version) {
+        conf.version = version;
+        fs.writeFileSync(TAURI_CONF_PATH, JSON.stringify(conf, null, 2) + '\n', 'utf-8');
+        log(`tauri.conf.json 版本已同步: ${conf.version} → ${version}`, 'success');
+        changed = true;
+      }
+    } catch {
+      log(`tauri.conf.json 解析失败，跳过版本同步`, 'warn');
+    }
   }
-  if (conf.version === version) return false;
-  conf.version = version;
-  fs.writeFileSync(TAURI_CONF_PATH, JSON.stringify(conf, null, 2) + '\n', 'utf-8');
-  log(`tauri.conf.json 版本已同步: ${conf.version} → ${version}`, 'success');
-  return true;
+
+  // ② src-tauri/Cargo.toml 的 [package] version：Windows exe 文件属性（产品/文件版本）来源，
+  //    只同步 tauri.conf.json 会导致安装包名是 2.57.8、但 exe 内部版本号仍是旧值。
+  if (fs.existsSync(TAURI_CARGO_PATH)) {
+    const raw = fs.readFileSync(TAURI_CARGO_PATH, 'utf-8');
+    const next = raw.replace(/^version\s*=\s*"[^"]*"/m, `version = "${version}"`);
+    if (next !== raw) {
+      fs.writeFileSync(TAURI_CARGO_PATH, next, 'utf-8');
+      log(`Cargo.toml 版本已同步 → ${version}`, 'success');
+      changed = true;
+    }
+  }
+
+  return changed;
 };
 
 // ========== 前端流水线 ==========

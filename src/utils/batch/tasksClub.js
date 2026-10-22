@@ -2051,8 +2051,17 @@ export function createTasksClub(deps) {
           return null;
         };
 
-        // 目标筛选（挑战奖励优先时生效）
+        // 目标筛选（挑战奖励优先时生效）；
+        // 难度筛选（清空区域优先时按难度筛选守军，对所有策略生效，none=不过滤）。
+        // 守军难度由胜场 wins 决定：0~2 普通、3 困难、4 炼狱、5 已击倒（已击倒不在候选内）
         const passesTargetFilter = (def) => {
+          const df = settings.difficultyFilter || "none";
+          if (df !== "none") {
+            const w = def.wins;
+            if (df === "normal" && !(w <= 2)) return false;
+            if (df === "hard" && w !== 3) return false;
+            if (df === "hell" && w !== 4) return false;
+          }
           if (settings.strategy !== "rewardFirst") return true;
           const f = settings.targetFilter || "none";
           if (f === "none") return true;

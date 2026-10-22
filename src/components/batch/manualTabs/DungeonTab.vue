@@ -248,6 +248,7 @@ const {
   handleSwitchSaltFieldPeachFormation,
   isBoxWeeklyActivityOpen,
   isLegacyRestricted,
+  ismengjingActivityOpen,
   isRunning,
   isWarGuessActivityOpen,
   isWeirdTowerActivityOpen,

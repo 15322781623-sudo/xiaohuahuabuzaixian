@@ -1082,10 +1082,10 @@ export function createTasksSaltField(deps) {
 
       // 阶段 3: 连接盐场 WS（★ 带重试：活动 20:00 刚开时服务端高峰抖动会导致握手偶发
       //   超时/失败，init() 一旦 reject 直接判 failed 会把偶发抖动放大成整批失败；
-      //   此处最多重试 1 次（间隔 2s），配合 init 内部「中继→直连」回退，吸收原生偶发连接失败
+      //   此处最多重试 2 次（间隔 2s），吸收偶发连接失败）
       addLog({ time: new Date().toLocaleTimeString(), message: `${name} 连接盐场服务器...`, type: "info" });
       let lastInitErr = null;
-      for (let attempt = 1; attempt <= 2; attempt++) {
+      for (let attempt = 1; attempt <= 3; attempt++) {
         try {
           wsClient = new SaltFieldWSClient(token.token, sid, battlefieldId);
           await wsClient.init();
@@ -1094,7 +1094,7 @@ export function createTasksSaltField(deps) {
         } catch (e) {
           lastInitErr = e;
           try { if (wsClient) wsClient.disconnect(); } catch (e2) { /* 忽略关闭异常 */ }
-          if (attempt >= 2) break;
+          if (attempt >= 3) break;
           addLog({
             time: new Date().toLocaleTimeString(),
             message: `${name} ⚠ 第${attempt}次连接盐场失败: ${e.message}，2s后重试`,
@@ -1103,7 +1103,7 @@ export function createTasksSaltField(deps) {
           await safeDelay(2000);
         }
       }
-      if (lastInitErr) throw new Error(`连接盐场服务器失败(已尝试2次仍失败): ${lastInitErr.message}`);
+      if (lastInitErr) throw new Error(`连接盐场服务器失败(已重试3次): ${lastInitErr.message}`);
       // ★ 不能直接解构方法调用：ESM 严格模式下 this 丢失会抛
       //   "Cannot read properties of undefined (reading 'connected')"
       const sendWithPromise = (...args) => wsClient.sendWithPromise(...args);

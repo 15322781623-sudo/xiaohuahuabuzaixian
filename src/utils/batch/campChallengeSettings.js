@@ -15,7 +15,8 @@ export const CAMP_REGION_FIRST_INDEX = { auto: -1, top: 0, middle: 1, bottom: 2 
 export const CAMP_SETTINGS_KEY = "camp-challenge-settings";
 export const DEFAULT_CAMP_CHALLENGE_SETTINGS = {
   strategy: "clearArea", // clearArea清空区域优先 | rewardFirst挑战奖励优先 | airdropOnly仅空投
-  targetFilter: "none", // none无限制 | commanderGeneral仅统帅骁将 | hardHell仅困难炼狱 | both两者
+  targetFilter: "none", // none无限制 | commanderGeneral仅统帅骁将 | hardHell仅困难炼狱 | both两者（仅挑战奖励优先策略生效）
+  difficultyFilter: "none", // none无限制 | normal仅普通 | hard仅困难 | hell仅炼狱（清空区域优先策略按难度筛选守军）
   excludeLineups: [], // 排除阵容（LINEUP_RULES 的 name）
   cowardEnabled: true, // 畏首畏尾总开关：关闭后不因对手过强而退缩
   powerRatio: 1.0, // 对手战力是自己 N 倍时退缩（0.8~2.0）
@@ -44,6 +45,7 @@ const normalizeCampSettings = (s) => {
   out.quenchRatio = clampNum(out.quenchRatio, 0.8, 5.0, 1.0);
   out.maxConsecutiveFail = Math.round(clampNum(out.maxConsecutiveFail, 1, 10, 2));
   if (!(out.regionFirst in CAMP_REGION_FIRST_INDEX)) out.regionFirst = "auto";
+  if (!["none", "normal", "hard", "hell"].includes(out.difficultyFilter)) out.difficultyFilter = "none";
   if (!Array.isArray(out.excludeLineups)) out.excludeLineups = [];
   return out;
 };

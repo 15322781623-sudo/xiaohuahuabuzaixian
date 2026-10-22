@@ -377,6 +377,12 @@ export default defineConfig(async () => {
             Referer: "https://servicewechat.com/",
           },
         },
+        // 云端配置同步 / 云端后台接口：dev 下同源代理到 apk.xiaohuaxyzw.top，规避浏览器 CORS
+        "/api/cloud": {
+          target: "https://apk.xiaohuaxyzw.top",
+          changeOrigin: true,
+          secure: true,
+        },
       },
     },
     css: {

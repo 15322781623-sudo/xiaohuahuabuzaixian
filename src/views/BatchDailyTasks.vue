@@ -4940,6 +4940,7 @@
             <n-button size="tiny" :type="'error'" ghost :disabled="apexGuessMatchList.length === 0" @click="apexGuessPickAll('right')">全押红方</n-button>
             <n-button size="tiny" :type="'warning'" ghost :disabled="apexGuessMatchList.length === 0" @click="apexGuessPickAll('power')">押高战力</n-button>
             <n-button size="tiny" :type="'success'" ghost :disabled="apexGuessMatchList.length === 0" @click="apexGuessPickAll('cheer')">押多助威</n-button>
+            <n-button size="tiny" type="primary" ghost :disabled="apexGuessMatchList.length === 0" @click="apexGuessAutoPredict">自动预测</n-button>
           </div>
 
           <!-- 空状态 -->
@@ -6701,8 +6702,12 @@ const checkMengjingActivityOpen = () => {
   return day === 0 || day === 1 || day === 3 || day === 4;
 };
 
-// 保留computed用于UI显示，但任务执行时使用函数
-const ismengjingActivityOpen = computed(() => checkMengjingActivityOpen());
+// 保留computed用于UI显示；引用 currentTime（每30秒刷新）建立响应式依赖，
+// 否则 computed 无响应式依赖只会求值一次，页面跨天不刷新时会一直沿用旧星期判断（如周二打开、周三仍按周二禁用）
+const ismengjingActivityOpen = computed(() => {
+  void currentTime.value; // 触发响应式依赖，跨天时重新计算
+  return checkMengjingActivityOpen();
+});
 // 直接使用 new Date()，不依赖响应式 ref，避免 computed 缓存导致时间判断失效
 const checkArenaActivityOpen = () => {
   const hour = new Date().getHours();
@@ -8336,6 +8341,35 @@ const apexGuessPickAll = (mode) => {
     } else if (mode === 'cheer') {
       match.picked = (match.right?.cheerCnt || 0) > (match.left?.cheerCnt || 0) ? 'right' : 'left';
     }
+  });
+};
+
+// 自动预测（复刻「龙巢之怒竞猜自动预测」逻辑）：
+// 比较两队助威数 cheerCnt，选助威多的一方；助威数缺失或双方相等时不预测（跳过该场）。
+const apexGuessAutoPredict = () => {
+  if (apexGuessMatchList.value.length === 0) return;
+  let pickedCount = 0;
+  let skippedCount = 0;
+  apexGuessMatchList.value.forEach((match) => {
+    const leftCount = Number(match.left?.cheerCnt);
+    const rightCount = Number(match.right?.cheerCnt);
+    if (!Number.isFinite(leftCount) || !Number.isFinite(rightCount) || leftCount === rightCount) {
+      match.picked = null;
+      skippedCount++;
+      return;
+    }
+    match.picked = rightCount > leftCount ? 'right' : 'left';
+    pickedCount++;
+  });
+  if (pickedCount === 0) {
+    message.warning(`自动预测：无可预测场次（助威数缺失或双方持平），已跳过 ${skippedCount} 场`);
+  } else {
+    message.success(`自动预测完成：预测 ${pickedCount} 场，跳过 ${skippedCount} 场（助威数相同或缺失）`);
+  }
+  addLog({
+    time: new Date().toLocaleTimeString(),
+    message: `🤖 逐鹿盐山自动预测：按助威数择队，预测 ${pickedCount} 场，跳过 ${skippedCount} 场`,
+    type: "info",
   });
 };
 
@@ -17803,11 +17837,11 @@ const bookUpgradeOptions = [
   { label: '皮肤升星', value: 'skin' },
 ];
 
-// 批量图鉴升星：升星类型（英雄/鱼灵/皮肤）+ 阵营选择（1魏/2蜀/3吴/4群雄，仅英雄图鉴）+ 升星后是否领取图鉴奖励 + 每次请求间隔（0=跟随全局延迟设置）
+// 批量图鉴升星：升星类型（英雄/鱼灵/皮肤）+ 阵营选择（1魏/2蜀/3吴/4群雄，仅英雄图鉴）+ 升星后是否领取图鉴奖励；
+// 请求间隔不单独设置，跟随批量设置里的全局延迟
 const bookBatchTypes = ref(bookBatchTypeOptions.map(o => o.value));
 const bookBatchClubs = ref(bookClubOptions.map(o => o.value));
 const bookBatchClaimReward = ref(true);
-const bookBatchDelay = ref(0);
 
 const executeBookUpgrade = () => {
   if (bookUpgradeTypes.value.length === 0) {
@@ -17840,7 +17874,6 @@ const executeBatchBookUpgrade = () => {
       types: [...bookBatchTypes.value],
       clubs: [...bookBatchClubs.value],
       claimReward: bookBatchClaimReward.value,
-      delay: Number(bookBatchDelay.value) || 0,
     }));
 };
 
@@ -23493,6 +23526,7 @@ provide(MANUAL_TASK_CTX, {
   handleSwitchSaltFieldPeachFormation,
   isBoxWeeklyActivityOpen,
   isLegacyRestricted,
+  ismengjingActivityOpen,
   isRunning,
   isWarGuessActivityOpen,
   isWeirdTowerActivityOpen,

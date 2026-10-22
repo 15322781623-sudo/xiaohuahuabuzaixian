@@ -30,6 +30,13 @@ const targetFilterOptions = [
   { label: '仅挑战困难/炼狱', value: 'hardHell' },
   { label: '仅挑战统帅/骁将/困难/炼狱', value: 'both' },
 ];
+// 清空区域优先按难度筛选守军：守军难度由胜场(wins)决定 → 0~2普通、3困难、4炼狱、5已击倒
+const difficultyFilterOptions = [
+  { label: '无限制（默认）', value: 'none' },
+  { label: '仅普通难度', value: 'normal' },
+  { label: '仅困难难度', value: 'hard' },
+  { label: '仅炼狱难度', value: 'hell' },
+];
 const formationOptions = [
   { label: '盐场蟠桃预设', value: 'peach' },
   { label: '竞技场阵容', value: 'arena' },
@@ -101,6 +108,20 @@ const regionFirstOptions = [
         />
         <span class="camp-hint">
           选中后先集中打完所选区域（上/中/下）守卫；该区清空后再自动清空剩余区域
+        </span>
+      </div>
+    </n-form-item>
+
+    <n-form-item v-if="form.strategy === 'clearArea'" label="难度筛选">
+      <div class="camp-region-row">
+        <n-select
+          :value="form.difficultyFilter ?? 'none'"
+          :options="difficultyFilterOptions"
+          size="small"
+          @update:value="set('difficultyFilter', $event)"
+        />
+        <span class="camp-hint">
+          清空区域优先时按难度筛选守军：仅挑战所选难度的守卫；无限制则本区所有难度一起清空
         </span>
       </div>
     </n-form-item>

@@ -400,7 +400,6 @@ export function createTasksFilm(deps) {
       currentRunningTokenId.value = tokenId;
       const token = tokens.value.find((t) => t.id === tokenId);
       const name = token?.name || tokenId;
-      const completedPieceIds = []; // 本次已放满 10 个的碎片位（仅放满才可出片），出片时逐个领取
       let activityRes = null; // activity_get 响应（含 photoActivityInfo，供放入前读取已提交数量）
 
       try {
@@ -484,30 +483,53 @@ export function createTasksFilm(deps) {
           }
         }
 
-        // ③ 放入胶卷
-        //    文档 §5.2 PhotoPieceConf：相片碎片 id 从 11 起逐块 +1（28 块 = 7 张 × 4 块），
-        //    客户端 sendPhoto 用 pieceId = photoPiece.id（当前碎片），服务端在回包
-        //    photoActivityInfo.pieceId 返回「当前碎片 id」，一块拍满(10)后自动推进到下一块。
-        //    ⚠️ 故 pieceId 不能写死 11：碎片满后继续用 11 会被服务端判为已完成碎片 → 200020。
-        //       正确做法：始终以服务端回包的当前 pieceId 为准（初始取 activity_get 的 pieceId，缺省 11）。
-        // ★ 勾选「放入胶卷 + 出片领奖」时改为交替执行：每放满一块立即对该碎片出片，再放下一块。
-        const interleavedClaim = has("putIn") && has("claimPhoto");
-        let interleavedClaimed = 0; // 交替模式下已成功出片次数
+        // ③+④ 放入胶卷 + 出片领奖（合并为同一循环）
+        //    按需求：放满一块(10个)后立即出片，随后重新读取背包胶卷数量；若仍有胶卷则继续放入下一块并出片，循环往复。
+        //    不再「先全部放入、最后统一出片」；改为每次循环重新获取胶卷数量（避免因读数与实际消耗偏差导致提前终止）。
+        //    「放入胶卷并出片」(putIn) 为合并项：放入满块即出片，无需再单独勾选出片。
+        const doClaimPiece = async (pid) => {
+          try {
+            await call(
+              tokenId,
+              "activity_claimphotoreward",
+              { activityId: actIds.photoActId, pieceId: pid },
+              8000,
+            );
+            log(`📸 ${name} 出片领奖成功（pieceId=${pid}）`, "success");
+          } catch (e) {
+            // 该碎片位暂无可领取，继续
+            log(
+              `📸 ${name} 出片领奖跳过（pieceId=${pid}）: ${(e.message || "").substring(0, 60)}`,
+              "info",
+            );
+          }
+          await safeDelay(cmdDelay);
+        };
+
+        // 向服务端确认当前真实碎片 id / 已提交数（满块后用于判断是否真有下一块，避免客户端盲目 ++ 推进）
+        const pullPieceId = async () => {
+          try {
+            const fresh = await call(tokenId, "activity_get", {}, 10000);
+            return {
+              pid: readPhotoPieceId(fresh, actIds.photoActId),
+              num: readPhotoSubmittedNum(fresh, actIds.photoActId),
+            };
+          } catch (e) {
+            return null;
+          }
+        };
+
         if (has("putIn")) {
-          const role = await getRole(tokenId);
-          const filmCount = getItemCount(role, FILM_ITEM_ID);
-          if (filmCount <= 0) {
+          const role0 = await getRole(tokenId);
+          const initFilm = getItemCount(role0, FILM_ITEM_ID);
+          if (initFilm <= 0) {
             log(`⏭ ${name} 背包无胶卷(${FILM_ITEM_ID})，跳过放入`, "warning");
           } else {
-            // ★ 当前相片碎片 id：以服务端回包为准（文档 §5.2：首块 11，逐块 +1）；缺省 11
+            // 当前相片碎片 id：以服务端回包为准（首块 11，逐块 +1）；缺省 11
             let pieceId = readPhotoPieceId(activityRes, actIds.photoActId) || PHOTO_PIECE_ID;
-            // ★ 服务端已提交到当前碎片的累计数量（抓包 Activity_PhotoResp.photoActivityInfo.num，0~10）
             let slotNum = readPhotoSubmittedNum(activityRes, actIds.photoActId);
-            // 该账号相片活动记录是否存在（photoActivityInfo 是否下发）；部分小号 activity_get 不会初始化该记录
             let photoRecordExists =
               !!activityRes?.activity?.photoActivityInfo?.[String(actIds.photoActId)];
-            let remain = filmCount;
-            let put = 0;
             // 重新拉取一次活动数据，确保拿到本账号的相片记录与当前碎片 id（个别账号首次 activity_get 未初始化 photoActivityInfo）
             if (!photoRecordExists) {
               try {
@@ -522,45 +544,53 @@ export function createTasksFilm(deps) {
               } catch (e) { /* 忽略，沿用已有 */ }
             }
             log(
-              `🎞 ${name} 胶卷库存：${filmCount}（当前碎片 pieceId=${pieceId}，服务端已提交 ${slotNum}/${PHOTO_SLOT_CAP}）${photoRecordExists ? "" : "；⚠️ 本账号相片活动记录未下发（可能未在游戏内开启五周年相片）"}`,
+              `🎞 ${name} 胶卷库存：${initFilm}（当前碎片 pieceId=${pieceId}，服务端已提交 ${slotNum}/${PHOTO_SLOT_CAP}）${photoRecordExists ? "" : "；⚠️ 本账号相片活动记录未下发（可能未在游戏内开启五周年相片）"}`,
             );
-            while (remain > 0 && !shouldStop.value) {
-              // 当前碎片已放满（满 10）→ 需推进到下一块：重新拉取活动数据取服务端返回的新 pieceId/num
-              if (PHOTO_SLOT_CAP - slotNum <= 0) {
-                let advanced = false;
-                try {
-                  const fresh = await call(tokenId, "activity_get", {}, 10000);
-                  const freshPid = readPhotoPieceId(fresh, actIds.photoActId);
-                  const freshNum = readPhotoSubmittedNum(fresh, actIds.photoActId);
-                  if (freshPid && freshPid !== pieceId) {
-                    pieceId = freshPid;
-                    slotNum = freshNum;
-                    advanced = true;
-                    log(
-                      `🎞 ${name} 碎片 pieceId=${pieceId - 1} 已放满，推进到下一块 pieceId=${pieceId}（累计 ${slotNum}/${PHOTO_SLOT_CAP}）`,
-                      "info",
-                    );
-                  }
-                } catch (e) { /* 忽略 */ }
-                if (!advanced) {
-                  // 服务端未推进（photoRemainNum=0 / 活动结束）→ 没有更多可拍碎片，停止
+            let put = 0;
+            // ★ 主循环：每次重新读取胶卷数量，有则继续放入一块(最多 10)并立即出片，循环往复
+            while (!shouldStop.value) {
+              // 每次放入前重新获取背包胶卷数量（避免读数与实际消耗偏差导致提前终止）
+              const role = await getRole(tokenId);
+              const filmCount = getItemCount(role, FILM_ITEM_ID);
+              if (filmCount <= 0) {
+                // 胶卷用尽：若当前块已放满(满 10)但还没出片，先出片再停止（放满即出片，不能漏掉最后一块）
+                if (slotNum >= PHOTO_SLOT_CAP) {
+                  await doClaimPiece(pieceId);
+                }
+                log(
+                  `⏭ ${name} 胶卷已用尽（本次共放入 ${put} 个），停止放入`,
+                  "info",
+                );
+                break;
+              }
+              const need = PHOTO_SLOT_CAP - slotNum;
+              if (need <= 0) {
+                // 当前碎片已放满(满 10)：先出片当前块（放满即出片），再向服务端确认下一块
+                await doClaimPiece(pieceId);
+                // 出片后查服务端真实当前碎片 id（出片后服务端才会把当前块标记为完成并推进到下一块）
+                const adv = await pullPieceId();
+                if (adv && adv.pid && adv.pid > pieceId) {
+                  pieceId = adv.pid;
+                  slotNum = adv.num || 0;
                   log(
-                    `⏭ ${name} 碎片 pieceId=${pieceId} 已放满（${slotNum}/${PHOTO_SLOT_CAP}），且无下一块可拍，停止放入`,
+                    `🎞 ${name} 碎片 pieceId=${pieceId - 1} 已出片，服务端推进到下一块 pieceId=${pieceId}（累计 ${slotNum}/${PHOTO_SLOT_CAP}）`,
                     "info",
                   );
-                  break;
+                  continue;
                 }
+                // 出片后服务端未推进（已是最后一块 / 活动结束）→ 没有更多可拍碎片，停止
+                log(
+                  `⏭ ${name} 碎片 pieceId=${pieceId} 已放满并出片，且无下一块可拍，停止放入`,
+                  "info",
+                );
+                break;
               }
-              // ★ need 必须在推进后重新计算：上面若推进了 pieceId，slotNum 已变，必须用新值算缺口
-              const need = PHOTO_SLOT_CAP - slotNum;
-              // 候选提交数量（客户端 sendPhoto 约束：num 不得超过 photoRemainNum = 10 - 已提交，否则被拒/200020）
-              //  - 先按真实缺口 exact = min(need, remain) 提交（空槽=10、半槽=5，一次到位）
-              //  - 若该数量被拒（多为 slotNum 读取偏差导致 need 偏大、超出 photoRemainNum），退回更小数量
+              // 候选提交数量：先按真实缺口 exact = min(need, filmCount) 提交（整批 10 一次到位），
+              // 若该数量被拒（多为 slotNum 读取偏差导致 need 偏大、超出 photoRemainNum），退回单批上限一半（5）
               const candidates = [];
-              const exact = Math.min(need, remain);
+              const exact = Math.min(need, filmCount);
               if (exact > 0) candidates.push(exact);
-              // 退回更小数量时以单批上限 PHOTO_BATCH 的一半（5）为下限，覆盖「槽位已有 5、photoRemainNum=5」等场景
-              if (exact > PHOTO_BATCH / 2 && remain >= PHOTO_BATCH / 2) candidates.push(PHOTO_BATCH / 2);
+              if (exact > PHOTO_BATCH / 2 && filmCount >= PHOTO_BATCH / 2) candidates.push(PHOTO_BATCH / 2);
               let done = false;
               let lastErrMsg = "";
               for (const num of candidates) {
@@ -572,66 +602,34 @@ export function createTasksFilm(deps) {
                     { activityId: actIds.photoActId, num, pieceId },
                     10000,
                   );
-                  // ★ 碎片满后服务端会在回包里推进 pieceId；先判断本包是否已切换到下一块
                   const oldSlot = slotNum;
                   const respPid = readPhotoPieceId(res, actIds.photoActId);
                   const respNum = readPhotoSubmittedNum(res, actIds.photoActId);
                   let consumed = 0;
-                  let blockCompleted = false; // 本碎片位是否已放满（满 10 个才能出片）
-                  let outPieceId = pieceId;    // 本次可出片的碎片位（放满的那一块）
                   if (respPid && respPid !== pieceId) {
-                    // 本包完成时直接切换到了下一块（respNum 是「新块」的已提交数，通常为 0）
-                    // → 说明旧块 prevPiece 已放满，可出片
+                    // 服务端推进到新块（旧块 prevPiece 已放满）→ 立即出片
                     const prevPiece = pieceId;
-                    consumed = PHOTO_SLOT_CAP - oldSlot; // 本块补满实际消耗（= 本块剩余缺口）
+                    consumed = PHOTO_SLOT_CAP - oldSlot; // 旧块补满实际消耗（= 本块剩余缺口）
                     pieceId = respPid;
                     slotNum = respNum; // 新块当前累计（多为 0）
-                    completedPieceIds.push(prevPiece);
                     put += consumed;
-                    remain -= consumed;
-                    blockCompleted = true;
-                    outPieceId = prevPiece;
                     log(
-                      `🎞 ${name} 碎片 pieceId=${prevPiece} 完成，回包推进到下一块 pieceId=${pieceId}（累计 ${slotNum}/${PHOTO_SLOT_CAP}）`,
+                      `🎞 ${name} 碎片 pieceId=${prevPiece} 完成（放入 ${consumed} 个），回包推进到下一块 pieceId=${pieceId}（累计 ${slotNum}/${PHOTO_SLOT_CAP}）`,
                       "info",
                     );
+                    await doClaimPiece(prevPiece); // 旧块满 → 立即出片
                   } else {
                     // 同一块内累计：以服务端真实累计数计算实际放入量（整批 10 在半槽上只补足差额）
                     const newSlot = respNum > 0 ? respNum : oldSlot + num;
                     consumed = Math.max(0, newSlot - oldSlot);
                     put += consumed;
-                    remain -= consumed;
                     slotNum = newSlot;
-                    if (newSlot >= PHOTO_SLOT_CAP) {
-                      blockCompleted = true; // 本块放满 10 个，可出片
-                      outPieceId = pieceId;
-                    }
+                    // 本块已放满(满 10)：不在此处出片，回到循环顶的 need<=0 分支统一「出片当前块 + 查下一块」，避免重复出片
                   }
                   log(
-                    `🎞 ${name} 放入胶卷 ${put}/${filmCount}（提交 ${num} 个、实际放入 ${consumed} 个，pieceId=${pieceId}，槽位累计 ${slotNum}/${PHOTO_SLOT_CAP}）`,
+                    `🎞 ${name} 放入胶卷 ${put} 个（提交 ${num}、实际 ${consumed}，pieceId=${pieceId}，累计 ${slotNum}/${PHOTO_SLOT_CAP}）`,
                     "success",
                   );
-                  // ★ 仅当某碎片位放满 10 个时才出片（放入 → 出片 → 下一批）
-                  //   未满（如仅剩 5 个胶卷、槽位只到 5/10）不发取出片请求，避免无效失败
-                  if (interleavedClaim && blockCompleted) {
-                    try {
-                      await call(
-                        tokenId,
-                        "activity_claimphotoreward",
-                        { activityId: actIds.photoActId, pieceId: outPieceId },
-                        8000,
-                      );
-                      interleavedClaimed++;
-                      log(`📸 ${name} 出片领奖成功（pieceId=${outPieceId}）`, "success");
-                    } catch (e) {
-                      // 该槽位暂无可领取，继续下一批
-                      log(
-                        `📸 ${name} 出片领奖跳过（pieceId=${outPieceId}）: ${(e.message || "").substring(0, 60)}`,
-                        "info",
-                      );
-                    }
-                    await safeDelay(cmdDelay);
-                  }
                   await safeDelay(cmdDelay);
                   done = true;
                   break;
@@ -640,99 +638,54 @@ export function createTasksFilm(deps) {
                   lastErrMsg = msg;
                   // 该候选被拒（如槽位已满/部分占用）→ 尝试下一个候选（更小数量）
                   log(
-                    `⚠️ ${name} 放入 ${num} 个失败（pieceId=${pieceId}，槽位已提交 ${slotNum}/${PHOTO_SLOT_CAP}）: ${msg.substring(0, 40)}，尝试下一个`,
+                    `⚠️ ${name} 放入 ${num} 个失败（pieceId=${pieceId}，已提交 ${slotNum}/${PHOTO_SLOT_CAP}）: ${msg.substring(0, 40)}，尝试下一个`,
                     "info",
                   );
                   await safeDelay(cmdDelay);
                 }
               }
               if (!done) {
-                // 整批 + 精确差值 全部被拒
+                // 所有候选都被拒：多为该块已完成（200020）/ 无更多可拍碎片 → 推进下一块再试
+                if (lastErrMsg.includes("200020") || lastErrMsg.includes("已拍满") || lastErrMsg.includes("已完成")) {
+                  // 该块已完成 / 无更多可拍碎片 → 向服务端确认下一块，确认无则停止（不盲目 ++）
+                  const adv = await pullPieceId();
+                  if (adv && adv.pid && adv.pid > pieceId) {
+                    pieceId = adv.pid;
+                    slotNum = adv.num || 0;
+                    log(
+                      `⏭ ${name} 碎片 pieceId=${pieceId - 1} 已拍满/无更多，服务端推进到 pieceId=${pieceId} 重试`,
+                      "info",
+                    );
+                    continue;
+                  }
+                  log(
+                    `⏭ ${name} 无更多可拍碎片（${lastErrMsg.substring(0, 30)}），停止放入`,
+                    "info",
+                  );
+                  break;
+                }
                 if (!photoRecordExists && slotNum <= 0 && lastErrMsg.includes("200020")) {
                   // 相片活动记录压根没下发（小号/未在游戏内开启五周年相片）→ 协议无注册接口，脚本无法代为注册
                   log(
-                    `⚠️ ${name} 放入胶卷中断（已放入 ${put}/${filmCount}）：本账号相片活动记录未下发（activity_get 未返回 photoActivityInfo），提交被服务端拒绝（200020）。请先在游戏内进入「五周年特别活动 → 相片」页打卡/拍照一次以激活记录，脚本无法代为注册`,
+                    `⚠️ ${name} 放入胶卷中断（已放入 ${put}）：本账号相片活动记录未下发（activity_get 未返回 photoActivityInfo），提交被服务端拒绝（200020）。请先在游戏内进入「五周年特别活动 → 相片」页打卡/拍照一次以激活记录，脚本无法代为注册`,
                     "warning",
                   );
                 } else {
                   log(
-                    `⚠️ ${name} 放入胶卷中断（已放入 ${put}/${filmCount}），槽位 pieceId=${pieceId} 已提交 ${slotNum}/${PHOTO_SLOT_CAP} 暂无法继续`,
+                    `⚠️ ${name} 放入胶卷中断（已放入 ${put}），槽位 pieceId=${pieceId} 已提交 ${slotNum}/${PHOTO_SLOT_CAP} 暂无法继续`,
                     "warning",
                   );
                 }
                 break;
               }
             }
-            if (remain > 0) {
+            // ★ 胶卷用尽但当前碎片未满 10 个：无法出片，给出明确提示（出片需放满 10 个）
+            if (put > 0 && slotNum > 0 && slotNum < PHOTO_SLOT_CAP) {
               log(
-                `⏭ ${name} 剩余 ${remain} 个胶卷未能放入（槽位 pieceId=${pieceId} 已提交 ${slotNum}/${PHOTO_SLOT_CAP}），停止`,
+                `ℹ️ ${name} 当前碎片 pieceId=${pieceId} 仅放入 ${slotNum}/${PHOTO_SLOT_CAP} 个即胶卷用完，未满 10 个，暂不能出片（出片需放满 10 个），请补充胶卷后再次执行「放入胶卷并出片」`,
                 "info",
               );
             }
-            // ★ 胶卷用完但当前碎片未满 10 个：无法出片，给出明确提示（出片需放满 10 个）
-            //   仅当 slotNum 处于「半满」(0<slotNum<10) 时提示，放满(推进后 slotNum=0)不误报
-            if (put > 0 && remain === 0 && slotNum > 0 && slotNum < PHOTO_SLOT_CAP) {
-              log(
-                `ℹ️ ${name} 当前碎片 pieceId=${pieceId} 仅放入 ${slotNum}/${PHOTO_SLOT_CAP} 个即胶卷用完，未满 10 个，暂不能出片（出片需放满 10 个），请补充胶卷后再次执行「放入胶卷+出片领奖」`,
-                "info",
-              );
-            }
-          }
-        }
-
-        // ④ 出片领奖（对本次放入的每个碎片位各出一次片）
-        if (has("claimPhoto")) {
-          // 交替模式下已在放入阶段逐批出片，这里只汇总结果，避免重复请求
-          if (interleavedClaim) {
-            log(
-              `📸 ${name} 出片领奖：${interleavedClaimed}/${completedPieceIds.length} 次`,
-              interleavedClaimed > 0 ? "success" : "info",
-            );
-          } else {
-            // pieceId 按要求动态推进（仅对「本次已放满 10 个」的碎片位出片，每块领一次）
-            const targets = [...new Set(completedPieceIds)];
-            if (targets.length === 0) {
-              // 本次没有任何碎片放满 10 个：先查服务端当前碎片是否已放满，放满才出片，
-              // 否则提示「当前放入胶卷不满足 10 个无法出片」并跳过（避免对未满碎片发请求导致 200020）
-              let canClaim = false;
-              let curPid = PHOTO_PIECE_ID;
-              try {
-                const info = activityRes?.activity?.photoActivityInfo?.[String(actIds.photoActId)];
-                const curNum = Number(info?.num) || 0;
-                curPid = Number(info?.pieceId) > 0 ? Number(info?.pieceId) : PHOTO_PIECE_ID;
-                canClaim = curNum >= PHOTO_SLOT_CAP; // 当前碎片已放满 10 个
-              } catch {}
-              if (canClaim) {
-                targets.push(curPid);
-              } else {
-                log(
-                  `⏭ ${name} 出片领奖跳过：当前放入胶卷不满足 10 个无法出片（碎片 pieceId=${curPid} 未放满 ${PHOTO_SLOT_CAP} 个），请先放入胶卷放满后再出片`,
-                  "info",
-                );
-              }
-            }
-            let claimed = 0;
-            for (const pid of targets) {
-              if (shouldStop.value) break;
-              try {
-                await call(
-                  tokenId,
-                  "activity_claimphotoreward",
-                  { activityId: actIds.photoActId, pieceId: pid },
-                  8000,
-                );
-                claimed++;
-                log(`📸 ${name} 出片领奖成功（pieceId=${pid}）`, "success");
-                await safeDelay(cmdDelay);
-              } catch (e) {
-                // 该碎片位暂无可领取，继续下一个
-                log(
-                  `📸 ${name} 出片领奖跳过（pieceId=${pid}）: ${(e.message || "").substring(0, 60)}`,
-                  "info",
-                );
-              }
-            }
-            log(`📸 ${name} 出片领奖：${claimed}/${targets.length} 次`, claimed > 0 ? "success" : "info");
           }
         }
 

@@ -143,9 +143,15 @@
       </div>
     </div>
     <div id="app"></div>
+    <!-- 登录引擎（cocos2d / game-defines / index）：classic 静态标签，HTML 解析期同步执行。
+         ★ 必须 classic + 静态：这样引擎在 main.js（type=module，defer）之前、Vue 挂载之前执行，
+           与游戏 iframe（<script src="game/cocos2d-js-min.a5841.js">）的加载方式完全一致。
+           不能用 type="module"（defer，会在 main.js 之后、Vue 已挂载时执行）或运行时 createElement
+           动态注入，否则 cocos 的 browserify 循环依赖模块会在错误时序初始化，抛
+           「Cannot access 'r' before initialization」，cc 建不起来 → index.js 报 ccclass，登录换 bin 全部失败。 -->
+    <script src="/xyzw/cocos2d-js-min.js" charset="utf-8"></script>
+    <script src="/xyzw/game-defines.js" charset="utf-8"></script>
+    <script src="/xyzw/index.js" charset="utf-8"></script>
     <script type="module" src="/src/main.js"></script>
-    <!-- 游戏引擎（cocos2d / game-defines / index）不再在此同步加载，
-         改为按需加载：首屏渲染后由 main.js 后台预载，登录加密时按需 await，
-         详见 src/utils/xyzwEngineLoader.js，避免每次启动都阻塞加载界面。 -->
   </body>
 </html>

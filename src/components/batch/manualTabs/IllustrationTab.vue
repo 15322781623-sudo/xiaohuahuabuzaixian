@@ -14,7 +14,7 @@
                 >
                   一键英雄升星
                 </n-button>
-                <n-popover trigger="click" placement="bottom">
+                <n-popover trigger="click" placement="bottom" :body-style="{ width: 'min(240px, calc(100vw - 24px))', padding: '12px', boxSizing: 'border-box' }">
                   <template #trigger>
                     <n-button
                       size="small"
@@ -23,20 +23,18 @@
                       一键图鉴升星 ▾
                     </n-button>
                   </template>
-                  <div style="padding: 4px; min-width: 140px;">
-                    <div style="margin-bottom: 8px; font-weight: 500;">选择升星类型：</div>
-                    <n-checkbox-group v-model:value="bookUpgradeTypes">
-                      <n-space vertical :size="4">
-                        <n-checkbox value="hero">英雄升星</n-checkbox>
-                        <n-checkbox value="fish">鱼灵升星</n-checkbox>
-                        <n-checkbox value="skin">皮肤升星</n-checkbox>
-                      </n-space>
+                  <div class="book-pop">
+                    <div class="book-pop-title">选择升星类型</div>
+                    <n-checkbox-group v-model:value="bookUpgradeTypes" class="book-pop-grid">
+                      <n-checkbox value="hero">英雄升星</n-checkbox>
+                      <n-checkbox value="fish">鱼灵升星</n-checkbox>
+                      <n-checkbox value="skin">皮肤升星</n-checkbox>
                     </n-checkbox-group>
                     <n-button
                       type="primary"
                       size="small"
                       block
-                      style="margin-top: 8px;"
+                      style="margin-top: 12px;"
                       :disabled="bookUpgradeTypes.length === 0"
                       @click="executeBookUpgrade"
                     >
@@ -44,7 +42,7 @@
                     </n-button>
                   </div>
                 </n-popover>
-                <n-popover trigger="click" placement="bottom">
+                <n-popover trigger="click" placement="bottom" :body-style="{ width: 'min(320px, calc(100vw - 24px))', padding: '12px', boxSizing: 'border-box' }">
                   <template #trigger>
                     <n-button
                       size="small"
@@ -53,62 +51,39 @@
                       批量图鉴升星 ▾
                     </n-button>
                   </template>
-                  <div style="padding: 4px; min-width: 160px;">
-                    <div style="margin-bottom: 8px; font-weight: 500;">选择升星类型：</div>
-                    <n-checkbox-group v-model:value="bookBatchTypes">
-                      <n-space vertical :size="4">
+                  <div class="book-pop">
+                    <div class="book-pop-title">选择升星类型</div>
+                    <n-checkbox-group v-model:value="bookBatchTypes" class="book-pop-grid">
+                      <n-checkbox
+                        v-for="opt in bookBatchTypeOptions"
+                        :key="opt.value"
+                        :value="opt.value"
+                      >
+                        {{ opt.label }}
+                      </n-checkbox>
+                    </n-checkbox-group>
+                    <template v-if="bookBatchTypes.includes('hero')">
+                      <div class="book-pop-title">选择阵营（仅英雄图鉴）</div>
+                      <n-checkbox-group v-model:value="bookBatchClubs" class="book-pop-grid">
                         <n-checkbox
-                          v-for="opt in bookBatchTypeOptions"
+                          v-for="opt in bookClubOptions"
                           :key="opt.value"
                           :value="opt.value"
                         >
                           {{ opt.label }}
                         </n-checkbox>
-                      </n-space>
-                    </n-checkbox-group>
-                    <template v-if="bookBatchTypes.includes('hero')">
-                      <div style="margin-top: 8px; font-weight: 500;">选择阵营（仅英雄图鉴）：</div>
-                      <n-checkbox-group v-model:value="bookBatchClubs">
-                        <n-space vertical :size="4">
-                          <n-checkbox
-                            v-for="opt in bookClubOptions"
-                            :key="opt.value"
-                            :value="opt.value"
-                          >
-                            {{ opt.label }}
-                          </n-checkbox>
-                        </n-space>
                       </n-checkbox-group>
                     </template>
-                    <div style="margin-top: 4px; font-size: 12px; color: var(--text-tertiary);">
-                      鱼灵 / 皮肤图鉴按抓包协议使用 club=0 整批升星，不需要选择阵营
-                    </div>
-                    <div style="margin-top: 8px;">
+                    <div class="book-pop-section">
                       <n-checkbox v-model:checked="bookBatchClaimReward">
                         升星后领取图鉴奖励
                       </n-checkbox>
-                    </div>
-                    <div style="margin-top: 8px; display: flex; align-items: center; gap: 6px;">
-                      <span style="font-size: 12px; color: var(--text-secondary); white-space: nowrap;">请求间隔：</span>
-                      <n-input-number
-                        v-model:value="bookBatchDelay"
-                        :min="0"
-                        :max="10000"
-                        :step="100"
-                        size="small"
-                        style="width: 110px;"
-                        placeholder="0"
-                      />
-                      <span style="font-size: 12px; color: var(--text-tertiary);">毫秒</span>
-                    </div>
-                    <div style="margin-top: 4px; font-size: 12px; color: var(--text-tertiary);">
-                      0 = 跟随全局延迟设置；并发数使用批量设置的「最大并发数」
                     </div>
                     <n-button
                       type="primary"
                       size="small"
                       block
-                      style="margin-top: 8px;"
+                      style="margin-top: 12px;"
                       :disabled="bookBatchTypes.length === 0 || (bookBatchTypes.includes('hero') && bookBatchClubs.length === 0)"
                       @click="executeBatchBookUpgrade"
                     >
@@ -281,3 +256,40 @@ const {
   xuanwuClaimTypes,
 } = inject(MANUAL_TASK_CTX);
 </script>
+
+<style>
+/* 图鉴升星弹窗（n-popover 内容 teleport 到 body，需用全局样式；book-pop- 前缀防冲突） */
+.book-pop-title {
+  font-weight: 600;
+  font-size: 13px;
+  margin: 10px 0 6px;
+}
+.book-pop-title:first-child {
+  margin-top: 0;
+}
+.book-pop-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px 4px;
+}
+.book-pop-tip {
+  font-size: 12px;
+  color: var(--text-tertiary, #999);
+  line-height: 1.5;
+  margin-top: 8px;
+  word-break: break-all;
+}
+.book-pop-section {
+  margin-top: 8px;
+}
+.book-pop-inline {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.book-pop-label {
+  font-size: 12px;
+  color: var(--text-secondary, #666);
+  white-space: nowrap;
+}
+</style>

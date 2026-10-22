@@ -10,7 +10,15 @@ import { saveBinBackup } from "@/utils/binBackup";
 import { useTokenStore } from "@/stores/tokenStore";
 import { Capacitor, CapacitorHttp } from "@capacitor/core";
 
-export const CLOUD_API_BASE = "https://apk.xiaohuaxyzw.top";
+// 云同步 / 云端后台接口基地址。
+// - 浏览器 dev 环境：用相对路径 ""，配合 vite.config.js 的 /api/cloud 代理转发到 apk.xiaohuaxyzw.top，
+//   浏览器看到同源（localhost:3000），彻底规避 CORS（实测线上 Worker 已带 Access-Control-Allow-Origin:*，
+//   但 dev 直接跨域偶发预检/缓存问题）。
+// - 生产 / 原生（Tauri / APK）：用绝对 URL，线上 Worker 已配置 *，且原生环境无浏览器 CORS 限制。
+export const CLOUD_API_BASE =
+  (typeof import.meta !== "undefined" && import.meta.env && import.meta.env.DEV)
+    ? ""
+    : "https://apk.xiaohuaxyzw.top";
 
 const AUTH_USER_KEY = "cloudAuthUser";
 const AUTH_TOKEN_KEY = "cloudAuthToken";

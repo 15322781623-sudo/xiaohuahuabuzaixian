@@ -53,13 +53,13 @@ export const FILM_SHOP_GOODS = [
 // ===== 胶卷领领取子项（tasksFilm） =====
 /**
  * 「胶卷领取」可勾选子项（手动执行弹窗与定时任务配置卡片共用同一份定义）
- * ⚠️ 数组顺序 = 实际执行顺序：领取任务奖励 → 放入胶卷 → 出片领奖 → 胶卷商店
+ * ⚠️ 数组顺序 = 实际执行顺序：领取任务奖励 → 放入胶卷并出片 → 胶卷商店
+ * 「放入胶卷」与「出片领奖」合并为一项：放入满一块立即出片，循环至胶卷用尽；
  * defaultSelected=false 的项（胶卷商店会消耗满天星）默认不勾选，需手动开启
  */
 export const FILM_CLAIM_ITEMS = [
   { key: "taskReward", label: "领取任务奖励" },
-  { key: "putIn", label: "放入胶卷" },
-  { key: "claimPhoto", label: "出片领奖" },
+  { key: "putIn", label: "放入胶卷并出片" },
   { key: "shop", label: "胶卷商店(消耗满天星)", defaultSelected: false },
 ];
 

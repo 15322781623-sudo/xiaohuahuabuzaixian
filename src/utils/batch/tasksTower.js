@@ -2784,10 +2784,11 @@ export function createTasksTower(deps) {
     // ⑥ 逐档领取全服达标奖励（celebrate_claimfullserver { idList }）
     //    ⚠️ 不再依赖硬编码阈值：旧表只有 60/120/180 万 3 档，导致第 4 档之后永远「暂无可领取」
     //       （实测全服签到 403 万、共 17 档，只能领到前几档就停，且 17 档阈值并不在客户端代码里）。
-    //    改为对 1~17 档逐个请求：已领取的跳过，未达标的服务器返回业务错误 → 忽略并继续，
-    //    这样无需知道每档门槛也能把达标的档位全部领完。
+    //    改为对 1~30 档逐个请求：已领取的跳过，未达标的服务器返回业务错误 → 忽略并继续，
+    //    这样无需知道每档门槛也能把达标的档位全部领完（活动档位会长期累加，18-20 及以后
+    //    新增档位也能覆盖；未达标档位返回 200020 会提前 break，不会对空档位刷屏）。
     //    注：fullServerClaimMap 的 key = 已领取档位 id、value = 领取时间戳。
-    const MAX_FULL_SERVER_TIER = 17;
+    const MAX_FULL_SERVER_TIER = 22;
     const tierName = (id) => CELEBRATE_FULL_SERVER_TIERS[id]?.name || `第${id}档`;
     const claimedTiers = new Set(
       Object.keys(fullClaimMap || {})
