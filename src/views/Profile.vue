@@ -107,6 +107,19 @@
             <n-switch v-model:value="preferences.autoExecute"></n-switch>
             <template #extra> 默认开启任务自动执行 </template>
           </a-form-item>
+          <a-form-item v-if="isTauriEnv" label="窗口关闭行为">
+            <n-radio-group v-model:value="closeAction">
+              <n-radio value="minimize">最小化到任务栏</n-radio>
+              <n-radio value="exit">退出程序</n-radio>
+            </n-radio-group>
+            <template #extra> 点击窗口关闭按钮（X）时的默认动作 </template>
+          </a-form-item>
+          <a-form-item v-if="isTauriEnv" label="关闭直接执行">
+            <n-switch v-model:value="closeSkipConfirm"></n-switch>
+            <template #extra>
+              开启后点 X 不再弹出确认框，直接按上方所选动作执行；关闭则每次弹框确认（也可在弹框中勾选「不再提示」）
+            </template>
+          </a-form-item>
           <a-form-item label="自动跳转">
             <div style="display: flex; gap: 24px; align-items: center; flex-wrap: wrap;">
               <span v-for="p in redirectPageStates" :key="p.key" style="display: inline-flex; align-items: center; gap: 8px;">
@@ -183,7 +196,7 @@
 </template>
 
 <script setup>
-import { onMounted, reactive, ref } from "vue";
+import { onMounted, reactive, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { useDialog, useMessage } from "naive-ui";
 import { useAuthStore } from "@/stores/auth";
@@ -251,6 +264,35 @@ const toggleTauriDevTools = async (on) => {
     isTogglingDevTools.value = false;
   }
 };
+
+// 窗口关闭行为（仅桌面端 EXE 生效）：点 X 的默认动作，以及是否跳过确认直接执行。
+// 复用 App.vue 关闭守卫读取的 localStorage 键 mainWindowClosePref，即时生效。
+const CLOSE_PREF_KEY = "mainWindowClosePref";
+const closeAction = ref("minimize"); // 'minimize' | 'exit'
+const closeSkipConfirm = ref(false);
+
+function loadCloseBehavior() {
+  try {
+    const raw = localStorage.getItem(CLOSE_PREF_KEY);
+    if (raw) {
+      const p = JSON.parse(raw);
+      if (p && p.action) closeAction.value = p.action === "exit" ? "exit" : "minimize";
+      closeSkipConfirm.value = !!(p && p.dontAsk);
+    }
+  } catch (e) { /* ignore */ }
+}
+
+function saveCloseBehavior() {
+  try {
+    localStorage.setItem(
+      CLOSE_PREF_KEY,
+      JSON.stringify({ dontAsk: closeSkipConfirm.value, action: closeAction.value })
+    );
+  } catch (e) { /* ignore */ }
+}
+
+// 任意变更即时写入 localStorage（关闭守卫每次点 X 都读取最新值）
+watch([closeAction, closeSkipConfirm], saveCloseBehavior);
 
 // 密码验证规则
 const passwordRules = {
@@ -372,6 +414,7 @@ onMounted(() => {
         isTauriDevTools.value = !!on;
       })
       .catch(() => {});
+    loadCloseBehavior();
   }
 
   // 加载用户信息

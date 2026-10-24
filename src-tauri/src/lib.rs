@@ -775,6 +775,90 @@ fn cdn_img_dir_path(app: tauri::AppHandle) -> Result<String, String> {
   Ok(cdn_img_dir(&app).to_string_lossy().to_string())
 }
 
+// ────────────────────────── 主窗口几何记忆（EXE：恢复上次位置/大小/最大化） ──────────────────────────
+// 用户关闭窗口后，下次启动恢复上次的位置/大小/最大化状态，避免每次都回到默认居中 800x600。
+// 持久化到 app_data/main-window-state.json，不引入额外 crate（直接用已有的 serde_json）。
+const MAIN_WINDOW_STATE_FILE: &str = "main-window-state.json";
+
+fn main_window_state_path(app: &tauri::AppHandle) -> Option<std::path::PathBuf> {
+  app
+    .path()
+    .app_data_dir()
+    .ok()
+    .map(|d| d.join(MAIN_WINDOW_STATE_FILE))
+}
+
+/// 保存主窗口当前几何到 app_data/main-window-state.json
+fn save_main_window_state(win: &tauri::WebviewWindow) {
+  let app = win.app_handle();
+  let maximized = win.is_maximized().unwrap_or(false);
+  let (x, y, width, height) = if maximized {
+    (0i32, 0i32, 0u32, 0u32)
+  } else {
+    let scale = win.scale_factor().unwrap_or(1.0);
+    let (px, py) = win
+      .outer_position()
+      .map(|p| {
+        let lp = p.to_logical::<i32>(scale);
+        (lp.x, lp.y)
+      })
+      .unwrap_or((0, 0));
+    let (w, h) = win
+      .outer_size()
+      .map(|s| {
+        let ls = s.to_logical::<i32>(scale);
+        (ls.width.max(0) as u32, ls.height.max(0) as u32)
+      })
+      .unwrap_or((0, 0));
+    (px, py, w, h)
+  };
+  let json = serde_json::json!({
+    "x": x, "y": y, "width": width, "height": height, "maximized": maximized
+  });
+  if let Some(path) = main_window_state_path(&app) {
+    if let Some(parent) = path.parent() {
+      let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(s) = serde_json::to_string(&json) {
+      let _ = std::fs::write(&path, s);
+    }
+  }
+}
+
+/// 启动时为已创建好的主窗口恢复上次几何
+fn restore_main_window_state(app: &tauri::AppHandle) {
+  let win = match app.get_webview_window("main") {
+    Some(w) => w,
+    None => return,
+  };
+  let path = match main_window_state_path(app) {
+    Some(p) => p,
+    None => return,
+  };
+  let data = match std::fs::read_to_string(&path) {
+    Ok(d) => d,
+    Err(_) => return,
+  };
+  let v: serde_json::Value = match serde_json::from_str(&data) {
+    Ok(v) => v,
+    Err(_) => return,
+  };
+  let maximized = v.get("maximized").and_then(|b| b.as_bool()).unwrap_or(false);
+  if maximized {
+    let _ = win.maximize();
+    return;
+  }
+  let x = v.get("x").and_then(|n| n.as_i64()).unwrap_or(0) as i32;
+  let y = v.get("y").and_then(|n| n.as_i64()).unwrap_or(0) as i32;
+  let width = v.get("width").and_then(|n| n.as_u64()).unwrap_or(0) as u32;
+  let height = v.get("height").and_then(|n| n.as_u64()).unwrap_or(0) as u32;
+  // 简易合法性校验，防止越界坐标导致窗口不可见
+  if width >= 320 && height >= 240 && x > -32768 && y > -32768 {
+    let _ = win.set_position(tauri::LogicalPosition::new(x, y));
+    let _ = win.set_size(tauri::LogicalSize::new(width, height));
+  }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
   let app = tauri::Builder::default()
@@ -798,6 +882,22 @@ pub fn run() {
         do_start_yyb_service(app.handle());
       } else {
         log::info!("应用宝服务自启动已关闭，跳过自动启动");
+      }
+
+      // ── 主窗口几何记忆：恢复上次关闭时的位置/大小/最大化 ──
+      restore_main_window_state(app.handle());
+      if let Some(main_win) = app.get_webview_window("main") {
+        let main_win_clone = main_win.clone();
+        main_win.on_window_event(move |event| {
+          match event {
+            tauri::WindowEvent::Moved(_)
+            | tauri::WindowEvent::Resized(_)
+            | tauri::WindowEvent::CloseRequested { .. } => {
+              save_main_window_state(&main_win_clone);
+            }
+            _ => {}
+          }
+        });
       }
 
       Ok(())

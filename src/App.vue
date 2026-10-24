@@ -13,6 +13,24 @@
               :visible="showCardKeyDialog"
               @success="handleActivationSuccess"
             />
+            <n-modal
+              v-model:show="showCloseConfirm"
+              preset="dialog"
+              title="退出确认"
+              :closable="false"
+              :mask-closable="false"
+              positive-text="最小化到任务栏"
+              negative-text="退出程序"
+              @positive-click="onWindowMinimize"
+              @negative-click="onWindowExit"
+            >
+              <template #default>
+                <p>确定要关闭「肝王之王」吗？可最小化到任务栏后台运行，或彻底退出程序。</p>
+                <n-checkbox v-model:checked="dontAskAgain" style="margin-top: 10px;">
+                  不再提示（按所选动作直接执行）
+                </n-checkbox>
+              </template>
+            </n-modal>
           </n-dialog-provider>
         </n-notification-provider>
       </n-loading-bar-provider>
@@ -23,6 +41,8 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { darkTheme } from "naive-ui";
+import { isTauri } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useTheme } from "@/composables/useTheme";
 import { useTokenStore } from "@/stores/tokenStore";
 import ApkUpdateHandler from "@/components/ApkUpdateHandler.vue";
@@ -33,6 +53,72 @@ const { isDark, initTheme, setupSystemThemeListener, updateReactiveState }
   = useTheme();
 
 const showCardKeyDialog = ref(false);
+
+// ── EXE/桌面端：点 X 弹「最小化到任务栏 / 退出」确认 ──
+// 直接 close 会丢失后台任务，故拦截关闭请求让用户二选一；allowWindowClose 标记已确认退出，
+// 避免二次触发 onCloseRequested 时（win.close() 会再次派发）重复弹框。
+let allowWindowClose = false;
+const showCloseConfirm = ref(false);
+const dontAskAgain = ref(false);
+let tauriMainWindow = null;
+
+// 「不再提示」偏好：记录用户勾选后所选的默认动作（minimize / exit），下次点 X 直接执行
+const CLOSE_PREF_KEY = "mainWindowClosePref";
+
+function readClosePref() {
+  try {
+    const raw = localStorage.getItem(CLOSE_PREF_KEY);
+    if (!raw) return null;
+    const p = JSON.parse(raw);
+    if (p && p.dontAsk && (p.action === "minimize" || p.action === "exit")) return p;
+  } catch (e) { /* ignore */ }
+  return null;
+}
+
+function saveClosePref(action) {
+  try {
+    localStorage.setItem(CLOSE_PREF_KEY, JSON.stringify({ dontAsk: true, action }));
+  } catch (e) { /* ignore */ }
+}
+
+function setupWindowCloseGuard() {
+  try {
+    tauriMainWindow = getCurrentWindow();
+    tauriMainWindow.onCloseRequested((event) => {
+      if (allowWindowClose) return; // 已确认退出，放行关闭
+      // 曾勾选「不再提示」：按记录的默认动作直接执行，不再弹框
+      const pref = readClosePref();
+      if (pref) {
+        if (pref.action === "exit") {
+          allowWindowClose = true; // 放行关闭
+          return;
+        }
+        // 默认最小化：阻止关闭并最小化到任务栏
+        event.preventDefault();
+        if (tauriMainWindow) tauriMainWindow.minimize();
+        return;
+      }
+      event.preventDefault(); // 阻止默认关闭
+      dontAskAgain.value = false;
+      showCloseConfirm.value = true;
+    });
+  } catch (e) {
+    console.warn("[窗口关闭守卫] 初始化失败，跳过：", e);
+  }
+}
+
+function onWindowMinimize() {
+  if (dontAskAgain.value) saveClosePref("minimize");
+  showCloseConfirm.value = false;
+  if (tauriMainWindow) tauriMainWindow.minimize();
+}
+
+function onWindowExit() {
+  if (dontAskAgain.value) saveClosePref("exit");
+  allowWindowClose = true;
+  showCloseConfirm.value = false;
+  if (tauriMainWindow) tauriMainWindow.close();
+}
 
 // Naive UI 主题
 const naiveTheme = computed(() => {
@@ -130,6 +216,9 @@ onMounted(() => {
   };
 
   checkActivation();
+
+  // EXE/桌面端：注册窗口关闭守卫（点 X 弹「最小化 / 退出」确认）
+  if (isTauri()) setupWindowCloseGuard();
 
   // APK更新检查已移至 ApkUpdateHandler 组件
 });
