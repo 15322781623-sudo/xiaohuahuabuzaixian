@@ -170,15 +170,48 @@ export function createTasksLegacy(deps) {
         });
         await ensureConnection(tokenId);
 
-        const LegacyClaimHangUpResp = await tokenStore.sendMessageWithPromise(
+        // 领取残卷（供首次执行与「自动开启挂机后重试」复用）
+        const claimLegacyHangup = () => tokenStore.sendMessageWithPromise(
           tokenId,
           "legacy_claimhangup",
           {},
           5000,
         );
+
+        let LegacyClaimHangUpResp;
+        try {
+          LegacyClaimHangUpResp = await claimLegacyHangup();
+        } catch (claimError) {
+          const claimErrMsg = claimError.message || "";
+          // 错误码 12400160 / 200020：功法模块未开启（残卷挂机未开启）
+          const moduleNotOpen = claimErrMsg.includes("12400160") || claimErrMsg.includes("200020");
+          if (!moduleNotOpen) throw claimError;
+
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `${token.name} 模块未开启无法领取功法，正在自动开启残卷挂机后重试`,
+            type: "warning",
+          });
+
+          // 复用「开启残卷挂机」按钮的流程：先查残卷信息，再开启挂机
+          await tokenStore.sendMessageWithPromise(tokenId, "legacy_getinfo", {}, 5000);
+          await tokenStore.sendMessageWithPromise(tokenId, "legacy_beginhangup", {}, 5000);
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `${token.name} 残卷挂机已开启，重新领取功法残卷`,
+            type: "info",
+          });
+          if (typeof safeDelay === "function") await safeDelay(1000);
+
+          // 重试领取一次；仍失败则抛出，由外层按原逻辑给出「模块未开启无法领取功法」
+          LegacyClaimHangUpResp = await claimLegacyHangup();
+        }
+
+        const claimedValue = LegacyClaimHangUpResp?.reward?.[0]?.value ?? 0;
+        const ownedQuantity = LegacyClaimHangUpResp?.role?.items?.[37007]?.quantity ?? 0;
         addLog({
           time: new Date().toLocaleTimeString(),
-          message: `=== ${token.name} 成功领取功法残卷${LegacyClaimHangUpResp.reward[0].value}，共有${LegacyClaimHangUpResp.role.items[37007].quantity}个`,
+          message: `=== ${token.name} 成功领取功法残卷${claimedValue}，共有${ownedQuantity}个`,
           type: "success",
         });
         tokenStatus.value[tokenId] = "completed";

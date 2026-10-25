@@ -509,40 +509,56 @@
           </n-radio-group>
         </div>
       </template>
+      <div
+        v-if="addTokenGroupOptions.length > 0"
+        style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 12px; margin-bottom: 12px; background: rgba(0,0,0,0.03); border-radius: 8px;"
+      >
+        <span style="font-size: 12px; color: #86909c; white-space: nowrap;">导入后加入分组</span>
+        <n-select
+          v-model:value="addTokenGroupIds"
+          multiple
+          clearable
+          size="small"
+          max-tag-count="responsive"
+          :options="addTokenGroupOptions"
+          placeholder="可选：勾选后，本次导入的账号会自动加入这些分组"
+          style="flex: 1 1 240px; min-width: 200px;"
+        />
+      </div>
       <ManualTokenForm
         v-if="addTokenImportMethod === 'manual'"
         @cancel="showAddTokenModal = false"
-        @ok="showAddTokenModal = false"
+        @ok="handleAddTokenOk"
       />
       <UrlTokenForm
         v-if="addTokenImportMethod === 'url'"
         @cancel="showAddTokenModal = false"
-        @ok="showAddTokenModal = false"
+        @ok="handleAddTokenOk"
       />
       <WxQrcodeForm
         v-if="addTokenImportMethod === 'wxQrcode'"
         @cancel="showAddTokenModal = false"
-        @ok="showAddTokenModal = false"
+        @ok="handleAddTokenOk"
       />
       <YybQrcodeForm
         v-if="addTokenImportMethod === 'yyb'"
         @cancel="showAddTokenModal = false"
-        @ok="showAddTokenModal = false"
+        @ok="handleAddTokenOk"
       />
       <PhoneTokenForm
         v-if="addTokenImportMethod === 'phone'"
         @cancel="showAddTokenModal = false"
-        @ok="showAddTokenModal = false"
+        @ok="handleAddTokenOk"
       />
       <BinTokenForm
         v-if="addTokenImportMethod === 'bin'"
         @cancel="showAddTokenModal = false"
-        @ok="showAddTokenModal = false"
+        @ok="handleAddTokenOk"
       />
       <SingleBinTokenForm
         v-if="addTokenImportMethod === 'singlebin'"
         @cancel="showAddTokenModal = false"
-        @ok="showAddTokenModal = false"
+        @ok="handleAddTokenOk"
       />
     </n-modal>
   </div>
@@ -550,7 +566,7 @@
 
 <script setup>
 import { ref, reactive, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue';
-import { useTokenStore, gameTokens } from '@/stores/tokenStore';
+import { useTokenStore, gameTokens, tokenGroups } from '@/stores/tokenStore';
 import { useMessage } from 'naive-ui';
 import { useRouter, useRoute } from 'vue-router';
 import useIndexedDB from '@/hooks/useIndexedDB';
@@ -2386,6 +2402,52 @@ function batchDeleteTokens() {
 // ── 添加Token弹窗 ──
 const showAddTokenModal = ref(false);
 const addTokenImportMethod = ref('singlebin');
+
+// 导入后加入分组（与批量日常分组管理同一份 tokenGroups）
+const addTokenGroupIds = ref([]);
+const addTokenSnapshotIds = ref(new Set());
+const addTokenGroupOptions = computed(() =>
+  (tokenGroups.value || []).map((group) => ({
+    label: `${group.name} (${tokenStore.getValidGroupTokenIds(group.id).length})`,
+    value: group.id,
+  })),
+);
+
+/** 把本次导入新增的账号加入所选分组（导入前后账号差集） */
+function applyImportGroupsToNewTokens() {
+  const groupIds = [...(addTokenGroupIds.value || [])];
+  const before = addTokenSnapshotIds.value || new Set();
+  const addedTokens = (gameTokens.value || []).filter((token) => !before.has(token.id));
+  addTokenSnapshotIds.value = new Set();
+  addTokenGroupIds.value = [];
+  if (groupIds.length === 0 || addedTokens.length === 0) return 0;
+
+  groupIds.forEach((groupId) => {
+    addedTokens.forEach((token) => tokenStore.addTokenToGroup(groupId, token.id));
+  });
+  const names = groupIds
+    .map((id) => (tokenGroups.value || []).find((group) => group.id === id)?.name)
+    .filter(Boolean)
+    .join('、');
+  message.success(`已将 ${addedTokens.length} 个新账号加入分组：${names}`);
+  return addedTokens.length;
+}
+
+function handleAddTokenOk() {
+  applyImportGroupsToNewTokens();
+  showAddTokenModal.value = false;
+}
+
+// 打开弹窗时记录账号快照，用于识别本次新增的账号
+watch(showAddTokenModal, (visible) => {
+  if (visible) {
+    addTokenSnapshotIds.value = new Set((gameTokens.value || []).map((token) => token.id));
+    return;
+  }
+  addTokenGroupIds.value = [];
+  addTokenSnapshotIds.value = new Set();
+});
+
 function goAddToken() {
   showAddTokenModal.value = true;
 }

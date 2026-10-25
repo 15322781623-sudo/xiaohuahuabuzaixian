@@ -38,17 +38,56 @@ const DREAM_WORLD_DAYS = [0, 3]; // 周日、周三
 // 精简补齐任务项定义（与活跃度>=90精简模式一致，供"日常精简补齐"功能勾选执行）
 export const SIMPLIFIED_TASK_ITEMS = [
   { key: 'deepSeaLamp', label: '深海灯神扫荡' },
-  { key: 'freeFish', label: '免费钓鱼' },
+  { key: 'freeFish', label: '免费钓鱼（3次免费额度）' },
   { key: 'freeSweep', label: '免费扫荡卷' },
   { key: 'gold', label: '免费点金' },
+  { key: 'dailySignin', label: '每日签到' },
   { key: 'reward', label: '任务奖励领取' },
   { key: 'paidRecruit', label: '付费招募' },
   { key: 'todayBoss', label: '今日BOSS' },
+  { key: 'clubBoss', label: '俱乐部BOSS' },
   { key: 'study', label: '一键答题' },
   { key: 'arena', label: '一键竞技场3次' },
-  { key: 'rodFish', label: '普通鱼竿钓鱼3次' },
   { key: 'woodBox', label: '开木质宝箱10个' },
 ];
+
+/**
+ * 精简补齐任务项「配置版本号」
+ * 每次增删任务项（SIMPLIFIED_TASK_ITEMS 变更）时递增。
+ * 定时任务里保存的 simplifiedDailyItems 是数组快照，老任务不会自动包含新增项；
+ * 加载/执行时若检测到任务的 simplifiedDailySchemaVersion 落后于本值，
+ * 会补齐新增项并写回新版本；之后一律以用户勾选为准（主动取消的项不会被补回）。
+ */
+export const SIMPLIFIED_TASK_SCHEMA_VERSION = 2;
+
+/**
+ * 归一化「日常精简补齐」勾选项（供定时任务加载 / 保存 / 执行三处共用）
+ * @param {Object} task 定时任务对象（含 simplifiedDailyItems / simplifiedDailySchemaVersion）
+ * @returns {{ items: string[], schemaVersion: number }}
+ */
+export function normalizeSimplifiedDailyItems(task) {
+  const validKeys = SIMPLIFIED_TASK_ITEMS.map((item) => item.key);
+  const validSet = new Set(validKeys);
+  const saved = Array.isArray(task?.simplifiedDailyItems) ? task.simplifiedDailyItems : [];
+  const schemaVersion = Number(task?.simplifiedDailySchemaVersion) || 1;
+
+  // 未配置过：默认全选
+  if (saved.length === 0) {
+    return { items: [...validKeys], schemaVersion: SIMPLIFIED_TASK_SCHEMA_VERSION };
+  }
+
+  // 过滤已下线的任务项（如已移除的 rodFish）
+  const kept = saved.filter((key) => validSet.has(key));
+
+  // 已是最新版本：严格按用户勾选，不补任何项
+  if (schemaVersion >= SIMPLIFIED_TASK_SCHEMA_VERSION) {
+    return { items: kept, schemaVersion };
+  }
+
+  // 旧版本配置：保留原勾选并补齐新增项
+  const items = [...kept, ...validKeys.filter((key) => !kept.includes(key))];
+  return { items, schemaVersion: SIMPLIFIED_TASK_SCHEMA_VERSION };
+}
 
 // 题库预加载缓存（多账号共用同一个模块，避免每个账号重复解析题库 JSON）
 let studyQuestionsPromise = null;
@@ -950,7 +989,7 @@ export class DailyTaskRunner {
   buildBossTasks(statistics, statisticsTime) {
     const tasks = [];
 
-    // 军团BOSS
+    // 俱乐部BOSS（legion = 俱乐部/公会，命令 fight_startlegionboss）
     let legionBossCount = statistics['legion:boss'] ?? 0;
     if (isToday(statisticsTime['legion:boss'])) legionBossCount = 0;
     
@@ -965,7 +1004,7 @@ export class DailyTaskRunner {
 
       for (let i = 0; i < remaining; i++) {
         tasks.push(() => this.sendCommandSafe('fight_startlegionboss', {}, 
-          { description: `军团BOSS ${i + 1}/${remaining}` }));
+          { description: `俱乐部BOSS ${i + 1}/${remaining}` }));
       }
 
       tasks.push(async () => {
@@ -973,7 +1012,7 @@ export class DailyTaskRunner {
       });
     }
 
-    // 俱乐部BOSS
+    // 今日BOSS（每日BOSS，命令 fight_startboss）
     let dailyBossCount = statistics['boss'] ?? 0;
     if (isToday(statisticsTime['boss'])) dailyBossCount = 0;
 
@@ -988,7 +1027,7 @@ export class DailyTaskRunner {
       });
       for (let i = 0; i < dailyBossRemaining; i++) {
         tasks.push(() => this.sendCommandSafe('fight_startboss', 
-          { bossId: getTodayBossId() }, { description: `俱乐部BOSS ${i + 1}/${dailyBossRemaining}` }));
+          { bossId: getTodayBossId() }, { description: `今日BOSS ${i + 1}/${dailyBossRemaining}` }));
       }
 
       tasks.push(async () => {
@@ -1113,11 +1152,25 @@ export class DailyTaskRunner {
   }
 
   /**
-   * 免费钓鱼任务（独立方法，供活动任务/精简模式/精简补齐复用）
+   * 每日签到（独立方法，用于日常精简补齐）
+   * 命令与完整日常流程 buildFixedRewardTasks 里的「福利签到」一致（system_signinreward）；
+   * 精简补齐口径：不判断今日是否已签到，直接请求，
+   * 已签到由服务端错误码（2300190 / 400190）静默兜底。
    */
-  buildFreeFishTasks(statistics) {
+  buildDailySigninTask() {
+    return [() => this.sendCommandSafe('system_signinreward', {}, { description: '每日签到' })];
+  }
+
+  /**
+   * 免费钓鱼任务（独立方法，供活动任务/精简模式/精简补齐复用）
+   * 只在「今日尚未抽过鱼」时执行：免费次数每天 3 次，
+   * 上次抽奖时间（statisticsTime['artifact:normal:lottery:time']）不是今天即视为仍免费可用。
+   * 注意：该字段在 statisticsTime 里，不要从 statistics 读取（那里没有，会导致判断恒为 true）。
+   */
+  buildFreeFishTasks(statisticsTime = {}) {
     const tasks = [];
-    if (isToday(statistics['artifact:normal:lottery:time'])) {
+    const lastLotteryTime = Number(statisticsTime['artifact:normal:lottery:time'] || 0);
+    if (isToday(lastLotteryTime)) {
       for (let i = 0; i < FREE_FISH_COUNT; i++) {
         tasks.push(() => this.sendCommandSafe('artifact_lottery', 
           { lotteryNumber: 1, newFree: true, type: 1 }, 
@@ -1127,20 +1180,6 @@ export class DailyTaskRunner {
     return tasks;
   }
 
-  /**
-   * 普通鱼竿钓鱼（一键精简补齐）
-   * 使用普通鱼竿 / 免费次数（type=1），每次 1 抽，共 times 次
-   * 说明：artifact_lottery 的 newFree=true 会优先消耗免费次数，无免费次数时消耗普通鱼竿道具(1011)
-   */
-  buildRodFishTask(times = 3) {
-    const tasks = [];
-    for (let i = 1; i <= times; i++) {
-      tasks.push(() => this.sendCommandSafe('artifact_lottery',
-        { lotteryNumber: 1, newFree: true, type: 1 },
-        { description: `普通鱼竿钓鱼 ${i}/${times}` }));
-    }
-    return tasks;
-  }
 
   /**
    * 开木质宝箱（一键精简补齐）
@@ -1159,8 +1198,8 @@ export class DailyTaskRunner {
   buildActivityTasks(statistics, statisticsTime) {
     const tasks = [];
 
-    // 免费钓鱼（复用独立方法）
-    tasks.push(...this.buildFreeFishTasks(statistics));
+    // 免费钓鱼（复用独立方法，今日免费次数未用才执行）
+    tasks.push(...this.buildFreeFishTasks(statisticsTime));
 
     // 灯神扫荡（每次间隔3-5秒防限流）
     const kingdoms = ['魏国', '蜀国', '吴国', '群雄'];
@@ -1396,6 +1435,45 @@ export class DailyTaskRunner {
     for (let i = 0; i < remaining; i++) {
       tasks.push(() => this.sendCommandSafe('fight_startboss',
         { bossId }, { description: `今日BOSS ${i + 1}/${remaining}` }));
+    }
+
+    tasks.push(async () => {
+      if (switched) await this.restoreFormation();
+    });
+
+    return tasks;
+  }
+
+  /**
+   * 俱乐部BOSS（独立方法，用于日常精简补齐）
+   * 与「今日BOSS」是两个不同玩法：
+   *   - 今日BOSS：fight_startboss + bossId（按星期取当日BOSS）+ statistics['boss'] + settings.dailyBossTimes
+   *   - 俱乐部BOSS：fight_startlegionboss（legion = 俱乐部/公会）+ statistics['legion:boss'] + settings.bossTimes
+   * 按统计里的今日已打次数补足到 bossTimes 次（差额执行），与完整流程 buildBossTasks 口径一致。
+   * @param {Object} statistics 角色统计（statistics['legion:boss'] = 今日已打次数）
+   * @param {Object} statisticsTime 统计时间（判断今日是否已重置）
+   */
+  buildClubBossTask(statistics = {}, statisticsTime = {}) {
+    let done = statistics['legion:boss'] ?? 0;
+    if (isToday(statisticsTime['legion:boss'])) done = 0;
+
+    const max = this.settings.bossTimes ?? 2;
+    const remaining = Math.max(max - done, 0);
+
+    if (remaining <= 0) {
+      return [() => this.info(`俱乐部BOSS已完成（${done}/${max}），跳过`)];
+    }
+
+    const tasks = [];
+    let switched = false;
+
+    tasks.push(async () => {
+      switched = await this.switchFormationIfNeeded(this.settings.bossFormation, 'BOSS阵容');
+    });
+
+    for (let i = 0; i < remaining; i++) {
+      tasks.push(() => this.sendCommandSafe('fight_startlegionboss',
+        {}, { description: `俱乐部BOSS ${i + 1}/${remaining}` }));
     }
 
     tasks.push(async () => {
@@ -1697,7 +1775,7 @@ export class DailyTaskRunner {
     
     // ✅ 活跃度 >= 90 时，标记为满活跃度状态（精简模式，只执行特定任务）
     if (activity >= 90) {
-      this.info(`活跃度已达${activity}，将只执行：竞技场战斗、灯神扫荡、免费扫荡卷、免费点金、任务奖励领取`);
+      this.info(`活跃度已达${activity}，将只执行：竞技场战斗、深海灯神扫荡、免费钓鱼、免费扫荡卷、免费点金、任务奖励领取`);
       return { shouldSkip: false, activityPoints: activity, isFullActivity: true };
     }
     
@@ -1767,13 +1845,13 @@ export class DailyTaskRunner {
     };
 
     if (activityResult.isFullActivity) {
-      // 活跃度>=90时，只执行5个特定任务
+      // 活跃度 >= 90 且 < 105：精简模式，只执行有限的几类任务
       this.info('🎯 活跃度>=90，执行精简任务模式');
       
       const limitedTaskBuilders = [
         { build: () => this.buildArenaTask(), module: 'arena' },
         { build: () => this.buildDeepSeaLampTask(statisticsTime), module: 'treasure' },
-        { build: () => this.buildFreeFishTasks(statistics), module: 'activity' },
+        { build: () => this.buildFreeFishTasks(statisticsTime), module: 'activity' },
         { build: () => this.buildFreeSweepTickets(), module: 'activity' },
         { build: () => this.buildGoldTask(statisticsTime), module: 'daily' },
         { build: () => this.buildRewardTasks(), module: 'daily' },
@@ -1906,15 +1984,16 @@ export class DailyTaskRunner {
     // 精简补齐任务构建器映射（与活跃度>=90精简模式一致）
     const builderMap = {
       deepSeaLamp: { build: () => this.buildDeepSeaLampTask(statisticsTime, true), module: 'treasure' },
-      freeFish: { build: () => this.buildFreeFishTasks(statistics), module: 'activity' },
+      freeFish: { build: () => this.buildFreeFishTasks(statisticsTime), module: 'activity' },
       freeSweep: { build: () => this.buildFreeSweepTickets(), module: 'activity' },
       gold: { build: () => this.buildGoldTask(statisticsTime), module: 'daily' },
+      dailySignin: { build: () => this.buildDailySigninTask(), module: 'daily' },
       reward: { build: () => this.buildRewardTasks(), module: 'daily' },
       paidRecruit: { build: () => this.buildPaidRecruitTask(), module: 'daily' },
       todayBoss: { build: () => this.buildTodayBossTask(statistics, statisticsTime), module: 'treasure' },
+      clubBoss: { build: () => this.buildClubBossTask(statistics, statisticsTime), module: 'club' },
       study: { build: () => this.buildStudyTask(), module: 'daily' },
       arena: { build: () => this.buildArenaTask(true, 3), module: 'arena' },
-      rodFish: { build: () => this.buildRodFishTask(3), module: 'activity' },
       woodBox: { build: () => this.buildWoodBoxTask(), module: 'activity' },
     };
 

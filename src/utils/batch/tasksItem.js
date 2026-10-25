@@ -1777,20 +1777,21 @@ export function createTasksItem(deps) {
         tokenStatus.value[id] = "waiting";
       });
 
-      // 碎片礼包配置：itemId -> 名称
+      // 碎片礼包配置：itemId -> 名称（maxPerOpen：单次可开启上限）
+      // 所有礼包（随机碎片 / 福袋 / 礼盒）单次最多可开 999 个
       const fragmentPacks = [
-        { itemId: 3007, name: "随机红将碎片" },
-        { itemId: 3005, name: "随机紫将碎片" }, // 修正：应该是 3005 而不是 2005
-        { itemId: 3006, name: "随机橙将碎片" },
-        { itemId: 3008, name: "精铁福袋" },
-        { itemId: 3009, name: "进阶石福袋" },
-        { itemId: 3011, name: "白玉福袋" },
-        { itemId: 3012, name: "扳手福袋" },
-        { itemId: 35011, name: "赛车改装礼盒" },
-        { itemId: 3001, name: "金币礼包" },
-        { itemId: 3002, name: "金砖礼包" },
-        { itemId: 3010, name: "晶石福袋" },
-        { itemId: 37005, name: "怪异礼包" },
+        { itemId: 3007, name: "随机红将碎片", maxPerOpen: 999 },
+        { itemId: 3005, name: "随机紫将碎片", maxPerOpen: 999 }, // 修正：应该是 3005 而不是 2005
+        { itemId: 3006, name: "随机橙将碎片", maxPerOpen: 999 },
+        { itemId: 3008, name: "精铁福袋", maxPerOpen: 999 },
+        { itemId: 3009, name: "进阶石福袋", maxPerOpen: 999 },
+        { itemId: 3011, name: "白玉福袋", maxPerOpen: 999 },
+        { itemId: 3012, name: "扳手福袋", maxPerOpen: 999 },
+        { itemId: 35011, name: "赛车改装礼盒", maxPerOpen: 999 },
+        { itemId: 3001, name: "金币礼包", maxPerOpen: 999 },
+        { itemId: 3002, name: "金砖礼包", maxPerOpen: 999 },
+        { itemId: 3010, name: "晶石福袋", maxPerOpen: 999 },
+        { itemId: 37005, name: "怪异礼包", maxPerOpen: 999 },
       ];
 
       // 遍历所有类型的礼包（按 selectedItems 过滤，未传参时全量执行）
@@ -1840,12 +1841,13 @@ export function createTasksItem(deps) {
                 type: "info",
               });
 
-              // 每次最多开启10个（服务端限制：item_openbox 单次最大10），循环开启
+              // 按礼包单次上限循环开启：所有礼包 999 个/次
+              const maxPerOpen = pack.maxPerOpen || 999;
               let remaining = quantity;
               let openedCount = 0;
 
               while (remaining > 0 && !shouldStop.value) {
-                const openNumber = Math.min(remaining, 10);
+                const openNumber = Math.min(remaining, maxPerOpen);
 
                 try {
                   // 开启礼包

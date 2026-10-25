@@ -55,6 +55,8 @@ declare interface WebSocketConnection {
   createdAt: string;
   connectedAt: string | null;
   lastMessageAt: string | null;
+  /** 连接来源：manual=手动/页面入口建立；batch=批量/定时任务建立（上号优先模式据此判断是否需断开重连） */
+  origin?: "manual" | "batch";
   randomSeedSynced?: boolean;
   lastRandomSeedSource?: number | null;
   lastRandomSeed?: number | null;
@@ -102,6 +104,12 @@ export const useTokenStore = defineStore("tokens", () => {
   const wsConnections = ref<WebCtx>({}); // WebSocket 连接状态
   const connectionLocks = ref<LockCtx>({}); // 连接操作锁，防止竞态条件
   const intentionallyDisconnected = new Set<string>(); // 主动断开的连接，禁止自动重连
+  /**
+   * 最近一次「被顶号」时间戳（tokenId → Date.now()）
+   * 服务端以 other login 拒绝连接后会立即删掉连接对象（wsConnections），
+   * lastError 随之丢失，这里单独留一份，供批量页判断该账号是否属于顶号类失败。
+   */
+  const accountConflictAt = new Map<string, number>();
   /** 代理建连失败后的换代理重试次数（tokenId → 已重试次数），连接成功即清零 */
   const proxySwitchCount = new Map<string, number>();
   /** 单个账号最多换几次代理（用尽后回退直连 / 走原失败逻辑） */
@@ -678,7 +686,7 @@ export const useTokenStore = defineStore("tokens", () => {
         // 连接成功后刷新游戏数据
         wsLogger.info(`连接成功，开始刷新游戏数据 [${tokenId}]`);
         refreshGameData(tokenId);
-      });
+      }, { origin: "manual" });
     } else {
       if (isConnected) {
         wsLogger.debug(`Token已连接，跳过连接创建: ${tokenId}`);
@@ -1481,12 +1489,33 @@ export const useTokenStore = defineStore("tokens", () => {
   };
 
   // WebSocket连接管理（重构版 - 防重连）
+  /**
+   * 读取「防止顶号」模式（与批量页共用同一份 localStorage 配置 batchSettings）
+   * @returns {boolean} true=上号优先（不抢号）；false=任务优先
+   */
+  const isAccountPriorityMode = (): boolean => {
+    try {
+      const raw = localStorage.getItem("batchSettings");
+      if (!raw) return false;
+      return JSON.parse(raw)?.connectionPriorityMode === "account";
+    } catch (_e) {
+      return false;
+    }
+  };
+
+  // 连接来源记录：manual=手动入口（选中账号/卡片按钮）；batch=批量/定时任务。
+  // 内部重连（自动重连、Token 刷新等）不显式传 origin，沿用上一次的来源，避免任务中的连接被误判成手动连接。
+  const connectionOrigins = new Map<string, "manual" | "batch">();
+
   const createWebSocketConnection = async (
     tokenId: string,
     base64Token: string,
     customWsUrl = null,
     onConnect?: () => void,
+    options?: { origin?: "manual" | "batch" },
   ) => {
+    if (options?.origin) connectionOrigins.set(tokenId, options.origin);
+    const origin = connectionOrigins.get(tokenId) || "manual";
     wsLogger.info(`开始创建连接: ${tokenId}`);
 
     // 清除主动断开标记，允许后续自动重连
@@ -1569,6 +1598,7 @@ export const useTokenStore = defineStore("tokens", () => {
         tokenId,
         wsUrl,
         actualToken,
+        origin,
         sessionId: currentSessionId,
         connectedAt: null,
         lastMessage: null,
@@ -1584,6 +1614,7 @@ export const useTokenStore = defineStore("tokens", () => {
         wsLogger.wsConnect(tokenId);
         // 建连成功：清零换代理重试计数与该代理的失败累计
         proxySwitchCount.delete(tokenId);
+        accountConflictAt.delete(tokenId); // 已连上 → 清除「被顶号」标记
         try {
           markProxySuccess(tokenId);
         } catch (_e) { /* 代理池未启用时忽略 */ }
@@ -1675,9 +1706,34 @@ export const useTokenStore = defineStore("tokens", () => {
           if (proxyRetried) {
             // 已触发换代理重试，本次不再刷新 Token（账号本身可能正常，是代理的问题）
           } else if (client?.fatalError && canRefresh) {
-            disconnectRefreshCount.value[tokenId] = refreshCount + 1;
-            wsLogger.warn(`[WS] 服务端拒绝连接(_sys/fatal): ${client.fatalReason || '未知原因'}，触发Token刷新 (${refreshCount + 1}/${MAX_DISCONNECT_REFRESH}) [${tokenId}]`);
-            await attemptTokenRefresh(tokenId, true);
+            const fatalReason = String(client.fatalReason || "");
+            // ✅ 上号优先：服务端返回 other login（账号在其它地方登录 / 被顶号）时，
+            //    刷新 Token 再重连只会继续被拒绝（日志刷屏、反复争夺登录态），
+            //    直接标记为主动断开并停止自动重连，交由用户或补跑队列处理。
+            const isOtherLogin = /other\s*login/i.test(fatalReason);
+            // 不管哪种模式都记录「被顶号」时间：批量任务据此区分「顶号」与「普通超时」
+            if (isOtherLogin) accountConflictAt.set(tokenId, Date.now());
+            if (isOtherLogin && isAccountPriorityMode()) {
+              wsLogger.warn(
+                `[WS] 上号优先：服务端拒绝连接（${fatalReason}），账号在其它地方登录，停止自动重连 [${tokenId}]`,
+              );
+              const alreadyClosed = intentionallyDisconnected.has(tokenId);
+              intentionallyDisconnected.add(tokenId);
+              const cur = wsConnections.value[tokenId];
+              if (cur) {
+                cur.status = "error";
+                cur.lastError = {
+                  timestamp: new Date().toISOString(),
+                  error: "账号在其它地方登录（other login），已按「上号优先」自动断开",
+                };
+              }
+              // 只在首次进入时主动关闭，避免关闭动作再次触发 onDisconnect 造成递归
+              if (!alreadyClosed) closeWebSocketConnection(tokenId);
+            } else {
+              disconnectRefreshCount.value[tokenId] = refreshCount + 1;
+              wsLogger.warn(`[WS] 服务端拒绝连接(_sys/fatal): ${client.fatalReason || '未知原因'}，触发Token刷新 (${refreshCount + 1}/${MAX_DISCONNECT_REFRESH}) [${tokenId}]`);
+              await attemptTokenRefresh(tokenId, true);
+            }
           }
           // 情况B: 连接成功后极短时间内异常断开（<5秒，可能是Token无效）
           else if (event.code === 1006 && conn.connectedAt && canRefresh) {
@@ -1803,6 +1859,25 @@ export const useTokenStore = defineStore("tokens", () => {
   // 主动断开连接标记（供批量任务调用，禁止自动重连）
   const markIntentionalDisconnect = (tokenId: string) => {
     intentionallyDisconnected.add(tokenId);
+  };
+
+  /**
+   * 该账号最近是否被服务端以 other login 拒绝（被顶号）
+   * @param {number} withinMs 只认该时间窗口内的记录，默认 5 分钟
+   */
+  const isAccountConflict = (tokenId: string, withinMs = 30 * 60 * 1000) => {
+    const at = accountConflictAt.get(tokenId);
+    if (!at) return false;
+    if (Date.now() - at > withinMs) {
+      accountConflictAt.delete(tokenId);
+      return false;
+    }
+    return true;
+  };
+
+  /** 清除「被顶号」标记（账号重新连上后调用） */
+  const clearAccountConflict = (tokenId: string) => {
+    accountConflictAt.delete(tokenId);
   };
 
   // 获取WebSocket客户端
@@ -2888,6 +2963,8 @@ export const useTokenStore = defineStore("tokens", () => {
     closeWebSocketConnection,
     closeWebSocketConnectionAsync, // ★ 可等待的异步关闭：批量任务结束确保连接真正断开后再继续
     markIntentionalDisconnect,
+    isAccountConflict, // ✅ 该账号最近是否被服务端以 other login 拒绝（上号优先据此延长等待）
+    clearAccountConflict,
     getWebSocketStatus,
     getWebSocketClient,
     sendMessage,

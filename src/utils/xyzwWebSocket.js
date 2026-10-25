@@ -428,6 +428,10 @@ export function registerDefaultCommands(reg) {
     .register("pearl_replaceskill")
     .register("pearl_exchangeskill")
     .register("pearl_unloadskill")
+    // 灵贝（鱼珠）洗练：随机词条 / 装配待选 / 确认放弃
+    .register("pearl_quench")
+    .register("pearl_replace")
+    .register("pearl_confirm")
 
     // 武将升级相关
     .register("hero_heroupgradelevel") // 武将升级
@@ -472,6 +476,7 @@ export function registerDefaultCommands(reg) {
     .register("nightmare_claimweekreward")
     .register("nightmare_claimturnrewardtimes")
     .register("nightmare_claimbook")
+    .register("nightmare_takekillaward", { monsterId: 0 })
     .register("activity_battlepassrewardclaim")
     .register("nmext_getinfo")
     .register("nmext_drawturntable", { itemId: 36997 })
@@ -1561,6 +1566,9 @@ export class XyzwWebSocketClient {
       pearl_replaceskillresp: "pearl_replaceskill",
       pearl_exchangeskillresp: "pearl_exchangeskill",
       pearl_unloadskillresp: "pearl_unloadskill",
+      pearl_quenchresp: "pearl_quench",
+      pearl_replaceresp: "pearl_replace",
+      pearl_confirmresp: "pearl_confirm",
       equipment_changequenchresp: "equipment_changequench",
       equipment_cancelenchantresp: "equipment_cancelenchant",
       equipment_enchantresp: "equipment_enchant",

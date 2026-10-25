@@ -55,6 +55,7 @@ export const ENHANCEMENTS = [
   { key: 'heroLevelUp', name: '武将升级', desc: '目标等级/速度智能升级', file: 'enhance-scripts/hero_level_up.js', group: '升级' },
   { key: 'quenchAccel', name: '洗炼加速', desc: '淬炼动画2.34x加速', file: 'enhance-scripts/quench_accel.js', group: '洗炼' },
   { key: 'quenchPanel', name: '洗炼面板', desc: '洗炼增强面板功能', file: 'enhance-scripts/quench_panel.js', group: '洗炼' },
+  { key: 'pearlAutoQuench', name: '灵贝洗练', desc: '自动金鱼灵贝洗练：目标词条、灵贝数量、活动轮次限制', file: 'enhance-scripts/pearl_auto_quench.js', group: '洗炼' },
   { key: 'saltedFishAnalysis', name: '咸鱼分析', desc: '数据分析与统计工具', file: 'enhance-scripts/salted_fish.js', group: '辅助' },
   { key: 'saltFieldZoom', name: '盐场视距', desc: '盐场无限视距缩放', file: 'enhance-scripts/salt_field_zoom.js', group: '辅助' },
   { key: 'gameEnhancePanel', name: '增强面板', desc: '游戏内增强浮动面板', file: 'enhance-scripts/game_enhance_panel.js', group: '辅助' },

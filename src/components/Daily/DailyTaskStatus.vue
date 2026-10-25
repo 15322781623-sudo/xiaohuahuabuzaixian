@@ -115,11 +115,11 @@
           <div class="st-section-title"><span class="st-section-icon">⚔️</span>战斗次数</div>
           <div class="st-section-grid st-grid-2">
             <div class="st-field">
-              <label class="st-label">BOSS次数</label>
+              <label class="st-label">俱乐部BOSS</label>
               <n-select size="small" v-model:value="settings.bossTimes" :options="bossTimesOptions" />
             </div>
             <div class="st-field">
-              <label class="st-label">俱乐部BOSS</label>
+              <label class="st-label">每日BOSS</label>
               <n-select size="small" v-model:value="settings.dailyBossTimes" :options="dailyBossTimesOptions" />
             </div>
           </div>

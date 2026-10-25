@@ -348,18 +348,17 @@ async function listCloudCfgSnapshots(env, username) {
   if (env.CFG_BUCKET) {
     try {
       const page = await env.CFG_BUCKET.list({ prefix: CFG_SNAPSHOT_PREFIX(username) });
-      for (const obj of page.objects) {
+      // 并发处理对象元数据。旧快照缺失 customMetadata.updatedAt 时改用 R2 对象的
+      // uploaded 上传时间兜底（性能优化）：旧实现为取一个时间戳会 get() 下载完整
+      // 正文（快照最大 20MB）再解析 JSON，管理员后台列出全部用户时极其缓慢。
+      const metas = await Promise.all(page.objects.map(async (obj) => {
         let updatedAt = (obj.customMetadata && obj.customMetadata.updatedAt) || '';
-        // 兼容旧版 Worker：旧快照未写 customMetadata，需回源取对象并解析正文里的 updatedAt。
-        // 注意 list() 返回的 obj 没有 .text()/.arrayBuffer()，必须用 get() 重新取完整对象。
         if (!updatedAt) {
-          try {
-            const full = await env.CFG_BUCKET.get(obj.key);
-            if (full) updatedAt = JSON.parse(await full.text()).updatedAt || '';
-          } catch { /* ignore */ }
+          try { updatedAt = obj.uploaded ? new Date(obj.uploaded).toISOString() : ''; } catch { /* ignore */ }
         }
-        list.push({ name: obj.key.slice(CFG_SNAPSHOT_PREFIX(username).length), updatedAt, size: obj.size });
-      }
+        return { name: obj.key.slice(CFG_SNAPSHOT_PREFIX(username).length), updatedAt, size: obj.size };
+      }));
+      list.push(...metas);
     } catch { /* ignore */ }
   }
   // 旧版单配置兼容：作为「默认配置」快照展示
@@ -552,39 +551,65 @@ async function handleCloudApi(request, env, url, corsHeaders) {
       return cloudJsonResp({ error: '管理员密码错误' }, 403, corsHeaders);
     }
 
+    // 仅验证管理员密码（登录用，瞬时返回，不做任何 KV/R2 读取）
+    if (path === '/api/cloud/admin/verify' && request.method === 'GET') {
+      return cloudJsonResp({ ok: true }, 200, corsHeaders);
+    }
+
     // 账号列表 + 数据存入情况
+    // 性能优化：此前对每个用户串行执行 kv.get + R2 list + 旧版回源，用户多时
+    // 全部存储往返逐个排队，管理员登录要等几十秒。现改为：先分页列出用户名，
+    // 再用并发池（8 并发）统一拉取资料与配置统计，总耗时 ≈ 最慢一批而非所有用户之和。
     if (path === '/api/cloud/admin/users' && request.method === 'GET') {
-      const users = [];
+      // 1) 分页收集全部用户名
+      const usernames = [];
       let cursor;
       do {
         const page = await kv.list({ prefix: 'clouduser:', cursor });
-        for (const k of page.keys) {
-          const uname = k.name.slice('clouduser:'.length);
-          let user = {};
-          try { user = JSON.parse(await kv.get(k.name)) || {}; } catch { /* ignore */ }
-          let hasConfig = false;
-          let configUpdatedAt = null;
-          let configSize = 0;
-          let configKeys = 0;
-          try {
-            const cfgs = await listCloudCfgSnapshots(env, uname);
-            hasConfig = cfgs.length > 0;
-            configKeys = cfgs.length; // 快照（设备）数
-            configSize = cfgs.reduce((s, c) => s + (c.size || 0), 0);
-            configUpdatedAt = cfgs[0]?.updatedAt || null;
-          } catch { /* ignore */ }
-          users.push({
-            username: uname,
-            createdAt: user.createdAt || null,
-            approved: !!user.approved,
-            hasConfig,
-            configUpdatedAt,
-            configSize,
-            configKeys,
-          });
-        }
+        for (const k of page.keys) usernames.push(k.name.slice('clouduser:'.length));
         cursor = page.list_complete ? undefined : page.cursor;
       } while (cursor);
+
+      // 2) 限制并发数的 map（避免一次性打满子请求配额）
+      const mapLimit = async (items, limit, fn) => {
+        const results = new Array(items.length);
+        let next = 0;
+        const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+          while (next < items.length) {
+            const i = next++;
+            results[i] = await fn(items[i], i);
+          }
+        });
+        await Promise.all(workers);
+        return results;
+      };
+
+      // 3) 并发拉取每个用户的资料 + 配置统计
+      const users = await mapLimit(usernames, 8, async (uname) => {
+        let user = {};
+        try { user = JSON.parse(await kv.get(`clouduser:${uname}`)) || {}; } catch { /* ignore */ }
+        let hasConfig = false;
+        let configUpdatedAt = null;
+        let configSize = 0;
+        let configKeys = 0;
+        try {
+          const cfgs = await listCloudCfgSnapshots(env, uname);
+          hasConfig = cfgs.length > 0;
+          configKeys = cfgs.length; // 快照（设备）数
+          configSize = cfgs.reduce((s, c) => s + (c.size || 0), 0);
+          configUpdatedAt = cfgs[0]?.updatedAt || null;
+        } catch { /* ignore */ }
+        return {
+          username: uname,
+          createdAt: user.createdAt || null,
+          approved: !!user.approved,
+          hasConfig,
+          configUpdatedAt,
+          configSize,
+          configKeys,
+        };
+      });
+
       users.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
       return cloudJsonResp({ users }, 200, corsHeaders);
     }
@@ -638,6 +663,116 @@ async function handleCloudApi(request, env, url, corsHeaders) {
       user.hash = await sha256Hex(user.salt + newPassword);
       await kv.put(`clouduser:${uname}`, JSON.stringify(user));
       return cloudJsonResp({ ok: true, newPassword }, 200, corsHeaders);
+    }
+
+    // 批量清理未授权账号（含云端配置、设备快照与凭据索引）
+    if (path === '/api/cloud/admin/cleanup-unapproved' && request.method === 'POST') {
+      // 1) 分页收集所有未授权用户名（记录损坏/解析失败的保守跳过，不删）
+      const unapproved = [];
+      let cuCursor;
+      do {
+        const page = await kv.list({ prefix: 'clouduser:', cursor: cuCursor });
+        for (const k of page.keys) {
+          try {
+            const u = JSON.parse(await kv.get(k.name));
+            if (!u || !u.approved) unapproved.push(k.name.slice('clouduser:'.length));
+          } catch { /* 数据损坏：跳过，不删除 */ }
+        }
+        cuCursor = page.list_complete ? undefined : page.cursor;
+      } while (cuCursor);
+
+      // 2) 并发池删除（避免一次性打满子请求配额）
+      const delResults = new Array(unapproved.length);
+      let delNext = 0;
+      const delWorkers = Array.from({ length: Math.min(8, unapproved.length) }, async () => {
+        while (delNext < unapproved.length) {
+          const i = delNext++;
+          const uname = unapproved[i];
+          try {
+            const raw = await kv.get(`clouduser:${uname}`);
+            if (raw) {
+              try {
+                const user = JSON.parse(raw);
+                if (user.apiToken) await kv.delete(`cloudauthtoken:${user.apiToken}`);
+              } catch { /* ignore */ }
+            }
+            await kv.delete(`clouduser:${uname}`);
+            // 设备快照逐个删除（默认配置别名走主配置删除）
+            try {
+              const cfgs = await listCloudCfgSnapshots(env, uname);
+              for (const c of cfgs) await deleteCloudCfgSnapshot(env, uname, c.name);
+            } catch { /* ignore */ }
+            await deleteCloudCfg(env, uname);
+            delResults[i] = null; // 成功
+          } catch (e) {
+            delResults[i] = uname; // 失败：记录用户名
+          }
+        }
+      });
+      await Promise.all(delWorkers);
+      const failedUsers = delResults.filter(Boolean);
+
+      return cloudJsonResp({ ok: true, total: unapproved.length, deleted: unapproved.length - failedUsers.length, failed: failedUsers }, 200, corsHeaders);
+    }
+
+    // 导出全部云端配置备份（账号记录 + 主配置 + 设备快照）
+    // 注意：配置原文即客户端加密后的密文 blob，备份文件同样不泄露明文
+    if (path === '/api/cloud/admin/export' && request.method === 'GET') {
+      const users = [];
+      let exCursor;
+      do {
+        const page = await kv.list({ prefix: 'clouduser:', cursor: exCursor });
+        const batch = await Promise.all(page.keys.map(async (k) => {
+          const uname = k.name.slice('clouduser:'.length);
+          let record = null;
+          try { record = JSON.parse(await kv.get(k.name)); } catch { /* ignore */ }
+          const configs = {};
+          try { const main = await getCloudCfgRaw(env, uname); if (main) configs['__main__'] = main; } catch { /* ignore */ }
+          try {
+            const cfgs = await listCloudCfgSnapshots(env, uname);
+            await Promise.all(cfgs.map(async (c) => {
+              try { const raw = await getCloudCfgSnapshot(env, uname, c.name); if (raw) configs[c.name] = raw; } catch { /* ignore */ }
+            }));
+          } catch { /* ignore */ }
+          return { username: uname, record, configs };
+        }));
+        users.push(...batch);
+        exCursor = page.list_complete ? undefined : page.cursor;
+      } while (exCursor);
+      const bundle = { version: 1, exportedAt: new Date().toISOString(), users };
+      return new Response(JSON.stringify(bundle), {
+        status: 200,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
+
+    // 导入云端配置备份（覆盖同名账号的记录与配置）
+    if (path === '/api/cloud/admin/import' && request.method === 'POST') {
+      let body;
+      try { body = await request.json(); } catch { return cloudJsonResp({ error: '请求体格式错误' }, 400, corsHeaders); }
+      if (!body || !Array.isArray(body.users)) return cloudJsonResp({ error: '备份数据缺少 users 数组' }, 400, corsHeaders);
+      let imported = 0;
+      for (const u of body.users) {
+        const uname = String(u.username || '').trim();
+        if (!uname) continue;
+        try {
+          if (u.record) {
+            await kv.put(`clouduser:${uname}`, JSON.stringify(u.record));
+            if (u.record.apiToken) await kv.put(`cloudauthtoken:${u.record.apiToken}`, uname);
+          }
+          const configs = u.configs || {};
+          for (const dev of Object.keys(configs)) {
+            const raw = configs[dev];
+            if (!raw) continue;
+            try {
+              if (dev === '__main__') await putCloudCfgRaw(env, uname, raw);
+              else await putCloudCfgSnapshot(env, uname, dev, raw, '');
+            } catch { /* ignore 单配置写入失败 */ }
+          }
+          imported++;
+        } catch { /* ignore 单账号失败 */ }
+      }
+      return cloudJsonResp({ ok: true, imported }, 200, corsHeaders);
     }
 
     // 删除账号（含配置与凭据索引）

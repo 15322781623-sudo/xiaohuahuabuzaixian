@@ -397,6 +397,8 @@ const toggleWebSocket = (roleId, tokenData) => {
         roleId,
         tokenData.token,
         tokenData.wsUrl,
+        undefined,
+        { origin: "manual" },
       );
       message.success("正在建立WebSocket连接...");
     } catch (error) {
@@ -489,6 +491,8 @@ const regenerateToken = (roleId) => {
               roleId,
               data.token,
               oldTokenData.wsUrl,
+              undefined,
+              { origin: "manual" },
             );
           }, 500);
         }

@@ -149,6 +149,7 @@ const {
   isLegacyRestricted,
   isRunning,
   isWarGuessActivityOpen,
+  warGuessActivityTip,
   isWeirdTowerActivityOpen,
   isarenaActivityOpen,
   legionStoreBuySkinCoins,

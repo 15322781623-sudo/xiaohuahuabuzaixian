@@ -24,6 +24,13 @@
                 </n-button>
                 <n-button
                   size="small"
+                  @click="executeManualTaskWithRecord('nightmare_take_kill_award', '十殿通关奖励领取', nightmare_take_kill_award)"
+                  :disabled="isRunning || selectedTokens.length === 0"
+                >
+                  十殿通关奖励领取
+                </n-button>
+                <n-button
+                  size="small"
                   @click="executeManualTaskWithRecord('star_drawturntable', '星级抽奖', star_drawturntable)"
                   :disabled="isRunning || selectedTokens.length === 0"
                 >
@@ -143,6 +150,7 @@ const {
   newSkinChallenge,
   newSkinTreasure,
   nightmare_claim_book_reward,
+  nightmare_take_kill_award,
   nightmare_draw_lottery,
   openActivityExchangeModal,
   openAnniversaryModal,

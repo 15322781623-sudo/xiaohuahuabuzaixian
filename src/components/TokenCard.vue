@@ -2854,12 +2854,38 @@ const handleLegacyClaim = async () => {
       type: "info",
     });
 
-    const result = await tokenStore.sendMessageWithPromise(
+    // 领取残卷（供首次执行与「自动开启挂机后重试」复用）
+    const claimLegacyHangup = () => tokenStore.sendMessageWithPromise(
       props.token.id,
       "legacy_claimhangup",
       {},
       10000,
     );
+
+    let result;
+    try {
+      result = await claimLegacyHangup();
+    } catch (claimError) {
+      const claimErrMsg = claimError.message || "";
+      // 错误码 12400160 / 200020：功法模块未开启（残卷挂机未开启）
+      const moduleNotOpen = claimErrMsg.includes("12400160") || claimErrMsg.includes("200020");
+      if (!moduleNotOpen) throw claimError;
+
+      addLog({
+        time: new Date().toLocaleTimeString(),
+        message: `模块未开启，正在自动开启残卷挂机后重试`,
+        type: "warning",
+      });
+      await tokenStore.sendMessageWithPromise(props.token.id, "legacy_getinfo", {}, 10000);
+      await tokenStore.sendMessageWithPromise(props.token.id, "legacy_beginhangup", {}, 10000);
+      addLog({
+        time: new Date().toLocaleTimeString(),
+        message: `残卷挂机已开启，重新领取功法残卷`,
+        type: "info",
+      });
+
+      result = await claimLegacyHangup();
+    }
 
     // 更新残卷状态
     if (result.reward && result.reward.length > 0) {

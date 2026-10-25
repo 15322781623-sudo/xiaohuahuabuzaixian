@@ -150,6 +150,7 @@ const {
   isRunning,
   isWarGuessActivityOpen,
   isWeirdTowerActivityOpen,
+  isWeirdTowerItemOpsOpen,
   isarenaActivityOpen,
   legionStoreBuySkinCoins,
   legion_buy_red_jade,

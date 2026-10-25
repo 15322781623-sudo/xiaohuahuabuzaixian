@@ -63,6 +63,19 @@
               <template #icon><n-icon><RefreshOutline /></n-icon></template>
               刷新
             </n-button>
+            <n-button size="small" type="warning" :loading="cleaningUp" @click="cleanupUnapproved">
+              <template #icon><n-icon><TrashOutline /></n-icon></template>
+              清理无授权
+            </n-button>
+            <n-button size="small" :loading="exporting" @click="exportData">
+              <template #icon><n-icon><DownloadOutline /></n-icon></template>
+              导出数据
+            </n-button>
+            <n-button size="small" @click="triggerImport">
+              <template #icon><n-icon><CloudUploadOutline /></n-icon></template>
+              导入数据
+            </n-button>
+            <input ref="importInput" type="file" accept="application/json,.json" style="display: none" @change="onImportFile" />
             <n-button size="small" quaternary @click="exitAdmin">退出后台</n-button>
           </div>
         </div>
@@ -157,7 +170,7 @@
 <script setup>
 import { h, ref, computed, onMounted } from "vue";
 import { NButton, NTag, NSwitch, useDialog, useMessage } from "naive-ui";
-import { CloudOutline, SearchOutline, RefreshOutline } from "@vicons/ionicons5";
+import { CloudOutline, SearchOutline, RefreshOutline, TrashOutline, DownloadOutline, CloudUploadOutline } from "@vicons/ionicons5";
 import { CLOUD_API_BASE } from "@/utils/cloudSync";
 import { downloadFile } from "@/utils/imageExport";
 
@@ -216,14 +229,25 @@ const enterAdmin = async () => {
   }
   checking.value = true;
   try {
-    // ✅ 验证密码并获取数据（一次 API 调用完成）
-    const data = await adminFetch("/api/cloud/admin/users");
-    users.value = data.users || [];
-    
-    // ✅ 密码正确后保存并进入后台
+    let usersLoaded = false;
+    try {
+      // 登录只验证密码（轻量接口 /api/cloud/admin/verify，瞬时返回，不做账号列表读取）
+      await adminFetch("/api/cloud/admin/verify");
+    } catch {
+      // 兼容旧版 Worker（尚未部署 verify 端点，返回 404）：
+      // 回退用 /api/cloud/admin/users 验证密码并顺带取回账号列表
+      const data = await adminFetch("/api/cloud/admin/users");
+      users.value = data.users || [];
+      usersLoaded = true;
+    }
+
+    // 密码正确后保存并进入后台
     sessionStorage.setItem("cloudAdminPassword", adminPassword.value);
     authed.value = true;
     message.success("已进入后台");
+
+    // 进入后台后再异步加载账号列表 + 配置统计（不阻塞登录，loading 状态由 loadUsers 控制）
+    if (!usersLoaded) loadUsers();
   } catch (e) {
     message.error(e.message || "管理员密码错误");
   } finally {
@@ -274,6 +298,40 @@ const viewConfig = async (username) => {
   }
 };
 
+const cleaningUp = ref(false);
+
+// 批量清理未授权账号（删除所有未勾选授权的账号及其云端数据）
+const cleanupUnapproved = () => {
+  const count = users.value.filter((u) => !u.approved).length;
+  if (!count) {
+    message.info("当前没有未授权账号");
+    return;
+  }
+  dialog.warning({
+    title: "确认清理无授权账号",
+    content: `将删除 ${count} 个未授权账号及其云端配置数据，不可恢复。是否继续？`,
+    positiveText: "清理",
+    negativeText: "取消",
+    onPositiveClick: async () => {
+      cleaningUp.value = true;
+      try {
+        const res = await adminFetch("/api/cloud/admin/cleanup-unapproved", { method: "POST" });
+        const failCount = (res.failed || []).length;
+        message.success(
+          failCount
+            ? `已清理 ${res.deleted} 个账号，${failCount} 个失败：${res.failed.slice(0, 5).join("、")}${failCount > 5 ? "…" : ""}`
+            : `已清理 ${res.deleted} 个未授权账号`
+        );
+        await loadUsers();
+      } catch (e) {
+        message.error(e.message || "清理失败");
+      } finally {
+        cleaningUp.value = false;
+      }
+    },
+  });
+};
+
 const deleteUser = (username) => {
   dialog.warning({
     title: "确认删除账号",
@@ -290,6 +348,73 @@ const deleteUser = (username) => {
       }
     },
   });
+};
+
+const exporting = ref(false);
+const importInput = ref(null);
+
+// 导出全部云端配置备份为 JSON 文件（内容为客户端加密态，不泄露明文）
+const exportData = async () => {
+  exporting.value = true;
+  try {
+    const bundle = await adminFetch("/api/cloud/admin/export");
+    const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `cloud-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    message.success("已导出云端配置备份");
+  } catch (e) {
+    message.error(e.message || "导出失败");
+  } finally {
+    exporting.value = false;
+  }
+};
+
+// 触发文件选择
+const triggerImport = () => {
+  importInput.value?.click();
+};
+
+// 读取备份文件并导入（覆盖同名账号的记录与配置）
+const onImportFile = async (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  try {
+    const text = await file.text();
+    const json = JSON.parse(text);
+    dialog.warning({
+      title: "确认导入备份",
+      content: `导入将覆盖同名账号的云端配置数据（共 ${Array.isArray(json.users) ? json.users.length : 0} 个账号），是否继续？`,
+      positiveText: "导入",
+      negativeText: "取消",
+      onPositiveClick: async () => {
+        try {
+          const res = await adminFetch("/api/cloud/admin/import", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(json),
+          });
+          message.success(`已导入 ${res.imported} 个账号`);
+          await loadUsers();
+        } catch (err) {
+          message.error(err.message || "导入失败");
+        } finally {
+          e.target.value = "";
+        }
+      },
+      onNegativeClick: () => {
+        e.target.value = "";
+      },
+    });
+  } catch {
+    message.error("文件解析失败，请选择有效的备份 JSON");
+    e.target.value = "";
+  }
 };
 
 const toggleApprove = async (row, on) => {

@@ -46,13 +46,13 @@ export const formationOptions = [1, 2, 3, 4, 5, 6].map((v) => ({
   value: v,
 }));
 
-// BOSS次数选项
+// 俱乐部BOSS次数选项（fight_startlegionboss）
 export const bossTimesOptions = [0, 1, 2, 3, 4].map((v) => ({
   label: `${v}次`,
   value: v,
 }));
 
-// 俱乐部BOSS次数选项
+// 每日BOSS（今日BOSS）次数选项（fight_startboss）
 export const dailyBossTimesOptions = [0, 1, 2, 3, 4, 5].map((v) => ({
   label: `${v}次`,
   value: v,
@@ -140,6 +140,7 @@ export const availableTasks = [
   { label: "十殿阎罗挑战", value: "batchNightmareChallengePresets" },
   { label: "十殿抽奖", value: "nightmare_draw_lottery" },
   { label: "十殿抽奖达标奖励", value: "nightmare_claim_book_reward" },
+  { label: "十殿通关奖励领取", value: "nightmare_take_kill_award" },
   { label: "星级抽奖", value: "star_drawturntable" },
   { label: "十殿星级挑战", value: "batch_star_challenge" },
   { label: "预约直播", value: "pkroom_appoint" },

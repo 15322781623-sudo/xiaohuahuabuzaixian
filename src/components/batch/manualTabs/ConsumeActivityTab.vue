@@ -19,6 +19,15 @@
                 </n-button>
                 <n-button
                   size="small"
+                  @click="openPearlQuenchModal"
+                  :disabled="isRunning"
+                  type="info"
+                  ghost
+                >
+                  🐚 灵贝自动洗练
+                </n-button>
+                <n-button
+                  size="small"
                   @click="executeManualTaskWithRecord('batchClaimConsumeRewards', '领取消耗活动道具', batchClaimConsumeRewards)"
                   :disabled="isRunning || selectedTokens.length === 0"
                 >
@@ -199,6 +208,7 @@ const {
   openHeroFourSaintsModal,
   openLegionStoreModal,
   openManualBuyModal,
+  openPearlQuenchModal,
   openSaltCrystalShopModal,
   openSaltCupBetModal,
   openSaltIngotShopModal,

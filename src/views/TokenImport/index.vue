@@ -115,41 +115,54 @@
           </n-radio-group>
         </div>
         <div class="card-body">
+          <div v-if="importGroupOptions.length > 0" class="import-group-row">
+            <span class="import-group-label">导入后加入分组</span>
+            <n-select
+              v-model:value="importGroupIds"
+              class="import-group-select"
+              multiple
+              clearable
+              size="small"
+              max-tag-count="responsive"
+              :options="importGroupOptions"
+              placeholder="可选：勾选后，本次导入的账号会自动加入这些分组"
+            />
+          </div>
           <ManualTokenForm
             v-if="importMethod === 'manual'"
             @cancel="() => (showImportForm = false)"
-            @ok="() => (showImportForm = false)"
+            @ok="handleImportOk"
           ></ManualTokenForm>
           <UrlTokenForm
             v-if="importMethod === 'url'"
             @cancel="() => (showImportForm = false)"
-            @ok="() => (showImportForm = false)"
+            @ok="handleImportOk"
           ></UrlTokenForm>
           <WxQrcodeForm
             v-if="importMethod === 'wxQrcode'"
             @cancel="() => (showImportForm = false)"
-            @ok="() => (showImportForm = false)"
+            @ok="handleImportOk"
           ></WxQrcodeForm>
           <PhoneTokenForm
             v-if="importMethod === 'phone'"
             @cancel="() => (showImportForm = false)"
-            @ok="() => (showImportForm = false)"
+            @ok="handleImportOk"
           ></PhoneTokenForm>
           <YybQrcodeForm
             v-if="importMethod === 'yybQrcode'"
             @cancel="() => (showImportForm = false)"
-            @ok="() => (showImportForm = false)"
+            @ok="handleImportOk"
             @switch-wx="() => (importMethod = 'wxQrcode')"
           ></YybQrcodeForm>
           <BinTokenForm
             v-if="importMethod === 'bin'"
             @cancel="() => (showImportForm = false)"
-            @ok="() => (showImportForm = false)"
+            @ok="handleImportOk"
           ></BinTokenForm>
           <single-bin-token-form
             v-if="importMethod === 'singlebin'"
             @cancel="() => (showImportForm = false)"
-            @ok="() => (showImportForm = false)"
+            @ok="handleImportOk"
           ></single-bin-token-form>
         </div>
       </n-modal>
@@ -669,7 +682,7 @@ import WxQrcodeForm from "./wxqrcode.vue";
 import YybQrcodeForm from "./yybqrcode.vue";
 import PhoneTokenForm from "./phone.vue";
 
-import { selectedTokenId, useTokenStore } from "@/stores/tokenStore";
+import { selectedTokenId, tokenGroups, useTokenStore } from "@/stores/tokenStore";
 import {
   Add,
   Copy,
@@ -687,7 +700,7 @@ import {
   CloudOutline,
 } from "@vicons/ionicons5";
 import { NIcon, useDialog, useMessage } from "naive-ui";
-import { h, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { computed, h, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { transformToken } from "@/utils/token";
 import useIndexedDB from "@/hooks/useIndexedDB";
@@ -721,6 +734,56 @@ const urlFormRef = ref(null);
 const editFormRef = ref(null);
 const editingToken = ref(null);
 const importMethod = ref("singlebin");
+
+// ===== 导入时选择分组：导入成功后自动把本次新增的账号加入所选分组 =====
+const importGroupIds = ref([]);
+const importSnapshotIds = ref(new Set());
+const importGroupOptions = computed(() =>
+  (tokenGroups.value || []).map((group) => ({
+    label: `${group.name} (${tokenStore.getValidGroupTokenIds(group.id).length})`,
+    value: group.id,
+  })),
+);
+
+/** 导入成功：把本次新增（导入前不存在的）账号加入所选分组 */
+const applyGroupsToImportedTokens = () => {
+  const groupIds = [...(importGroupIds.value || [])];
+  const before = importSnapshotIds.value || new Set();
+  const addedTokens = (tokenStore.gameTokens || []).filter(
+    (token) => !before.has(token.id),
+  );
+  importSnapshotIds.value = new Set();
+  importGroupIds.value = [];
+  if (groupIds.length === 0 || addedTokens.length === 0) return;
+
+  groupIds.forEach((groupId) => {
+    addedTokens.forEach((token) => tokenStore.addTokenToGroup(groupId, token.id));
+  });
+  const names = groupIds
+    .map((id) => (tokenGroups.value || []).find((group) => group.id === id)?.name)
+    .filter(Boolean)
+    .join("、");
+  message.success(`已将 ${addedTokens.length} 个新账号加入分组：${names}`);
+};
+
+/** 各导入方式成功后的统一回调（原来只是关闭弹窗） */
+const handleImportOk = () => {
+  applyGroupsToImportedTokens();
+  showImportForm.value = false;
+};
+
+// 打开导入弹窗时记录当前账号快照，用于识别本次新增的账号
+watch(showImportForm, (visible) => {
+  if (visible) {
+    importSnapshotIds.value = new Set(
+      (tokenStore.gameTokens || []).map((token) => token.id),
+    );
+    return;
+  }
+  importGroupIds.value = [];
+  importSnapshotIds.value = new Set();
+});
+
 const refreshingTokens = ref(new Set());
 const connectingTokens = ref(new Set());
 // 多选状态管理
@@ -2703,6 +2766,29 @@ onMounted(async () => {
 
 .card-body {
   margin-bottom: var(--spacing-md);
+}
+
+/* 导入时选择分组 */
+.import-group-row {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  flex-wrap: wrap;
+  padding: var(--spacing-sm) var(--spacing-md);
+  margin-bottom: var(--spacing-md);
+  background: var(--bg-tertiary);
+  border-radius: var(--border-radius-small);
+}
+
+.import-group-label {
+  font-size: var(--font-size-sm);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.import-group-select {
+  flex: 1 1 260px;
+  min-width: 220px;
 }
 
 .token-display {
