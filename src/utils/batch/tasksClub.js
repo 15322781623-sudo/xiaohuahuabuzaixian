@@ -1741,13 +1741,13 @@ export function createTasksClub(deps) {
           const tokenSettings = loadSettings ? loadSettings(tokenId) || {} : {};
           const isPeach = settings.formation === "peach";
           const raw = isPeach
-            ? Number(tokenSettings?.saltFieldPeachFormation || 0)
-            : Number(tokenSettings?.arenaFormation || 1);
-          if (isPeach && raw < 1) {
-            // 盐场蟠桃预设 0 = 跟随当前出战阵容，无需切换
+            ? Number(tokenSettings?.saltFieldPeachFormation ?? 0)
+            : Number(tokenSettings?.arenaFormation ?? 1);
+          if (raw < 1) {
+            // 0 = 跟随当前出战阵容，无需切换（盐场蟠桃默认 0；竞技场阵容亦可选 0）
             addLog({
               time: new Date().toLocaleTimeString(),
-              message: `${token.name} 盐场蟠桃预设配置为跟随当前出战阵容（0），不切换阵容`,
+              message: `${token.name} ${isPeach ? "盐场蟠桃预设" : "竞技场阵容"}配置为跟随当前出战阵容（0），不切换阵容`,
               type: "info",
             });
           } else {

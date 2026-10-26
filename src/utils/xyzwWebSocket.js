@@ -1349,25 +1349,19 @@ export class XyzwWebSocketClient {
     // 设置定期心跳
     this.heartbeatTimer = setInterval(() => {
       if (this.connected && this.socket?.readyState === WebSocket.OPEN) {
-        // 检查上一次心跳是否有响应（超过 30 秒无任何消息算丢失）
-        const timeSinceLastAck = Date.now() - this.lastHeartbeatAck;
-        if (timeSinceLastAck > 30000) {
-          this.heartbeatMissCount++;
-          wsLogger.warn(`心跳超时: ${timeSinceLastAck}ms 未收到任何消息, 连续丢失 ${this.heartbeatMissCount} 次`);
-
-          if (this.heartbeatMissCount >= 6) {
-            wsLogger.error(`连续 ${this.heartbeatMissCount} 次心跳无响应，判定连接已死，主动断开`);
-            this.heartbeatMissCount = 0;
-            this.disconnect();
-            // 重连由 tokenStore onDisconnect 回调或 pushMapRunner 循环统一处理
-            return;
-          }
-        } else {
-          // 收到响应，重置计数
-          this.heartbeatMissCount = 0;
-        }
-
+        // ✅ 仅发送心跳，维持长连接不被服务端回收（告知本端存活）。
+        //    不再依据「一段时间无入站消息」主动 disconnect：
+        //    服务端自身会下发 heart_beat，而十殿卡点等待 / 回合冷却 / 后台挂机等
+        //    长空闲的沉默窗口常常远大于 30s，原 30s×6 的判定会把【活着但空闲】的连接
+        //    误判为死亡并主动断开，随后被上层重连 → 表现为「重复连接 / 心跳时间对不上」。
+        //    真实断连由浏览器 onclose 触发；僵死连接的回收交由上层（send 超时 / 重连逻辑）处理。
         this.sendHeartbeat();
+
+        // 仅做诊断：长时间（5 分钟）无任何入站消息才记一条告警，不主动断开
+        const timeSinceLastAck = Date.now() - this.lastHeartbeatAck;
+        if (timeSinceLastAck > 5 * 60 * 1000) {
+          wsLogger.warn(`心跳长时间无响应（${Math.round(timeSinceLastAck / 1000)}s），可能为僵死连接，等待上层重连处理`);
+        }
       } else {
         wsLogger.warn("心跳检查失败: 连接状态异常");
       }

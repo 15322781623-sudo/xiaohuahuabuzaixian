@@ -175,20 +175,40 @@ export function parseProxyText(text) {
 // ────────────────────────── 隧道服务 ──────────────────────────
 
 /**
- * APK 内置隧道：通过原生插件 ProxyTunnel 拉起随包分发的 libproxytunnel.so。
- * 非原生环境（Web / 桌面版）直接返回 false。
+ * 内置隧道拉起（三端）：
+ * 1. APK：通过原生插件 ProxyTunnel 拉起随包分发的 libproxytunnel.so。
+ * 2. EXE（Tauri 桌面）：通过 invoke('start_proxy_tunnel_cmd') 让 Rust 侧拉起随包分发的
+ *    xyzw-proxy-tunnel.exe（监听 127.0.0.1:1810）。
+ * 3. 网页版：无内置服务，返回 false（需用户自行运行本地隧道）。
  */
 export async function startBuiltinTunnel() {
+  // ① APK 原生环境
   try {
     const mod = await import("@capacitor/core");
     const Cap = mod?.Capacitor;
-    if (!Cap || typeof Cap.isNativePlatform !== "function" || !Cap.isNativePlatform()) return false;
-    const ProxyTunnel = Cap.registerPlugin("ProxyTunnel");
-    const r = await ProxyTunnel.start();
-    return !!(r && r.running);
+    if (Cap && typeof Cap.isNativePlatform === "function" && Cap.isNativePlatform()) {
+      const ProxyTunnel = Cap.registerPlugin("ProxyTunnel");
+      const r = await ProxyTunnel.start();
+      return !!(r && r.running);
+    }
   } catch (e) {
-    return false;
+    /* 继续尝试桌面端 */
   }
+
+  // ② EXE（Tauri）桌面环境
+  try {
+    const inv = window.__TAURI_INTERNALS__?.invoke;
+    if (typeof inv === "function") {
+      const r = await inv("start_proxy_tunnel_cmd");
+      // started=本次拉起；already-running=服务已在运行；not-found=未随包分发
+      return r === "started" || r === "already-running";
+    }
+  } catch (e) {
+    /* 桌面端拉起失败，回退 false */
+  }
+
+  // ③ 网页版：无内置服务
+  return false;
 }
 
 /** 隧道服务健康检查（结果缓存 30s）；APK 内未就绪时自动拉起内置服务 */

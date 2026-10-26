@@ -1,4 +1,6 @@
 use tauri::{Emitter, Manager, WebviewWindowBuilder};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::menu::{Menu, MenuItem};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::collections::HashMap;
@@ -13,11 +15,19 @@ use futures_util::{SinkExt, StreamExt};
 // 应用宝协议服务子进程（随主程序生命周期管理）
 static YYB_CHILD: Mutex<Option<Child>> = Mutex::new(None);
 
+// 代理隧道服务子进程（xyzw-proxy-tunnel，监听 127.0.0.1:1810，随主程序生命周期管理）
+static PROXY_TUNNEL_CHILD: Mutex<Option<Child>> = Mutex::new(None);
+
 // 全局状态: 是否正在阻止休眠
 static PREVENTING_SLEEP: AtomicBool = AtomicBool::new(false);
 
 // 开发者模式（DevTools）运行时开关，默认关闭；开启后所有窗口（含后续新建的游戏窗口）自动弹出 DevTools
 static DEVTOOLS_ENABLED: AtomicBool = AtomicBool::new(false);
+
+// 关闭控制：是否放行本次退出。Rust 默认拦截窗口关闭（收进托盘），仅当用户选择「退出程序」时由前端经 request_exit 置位一次性放行
+struct CloseConfig {
+  force_exit: Mutex<bool>,
+}
 
 // 游戏窗口 UA：必须与以下位置同值（同一台"设备"身份，版本不一致反而更容易被风控命中）：
 //   - tauri.conf.json → app.windows[0].userAgent
@@ -601,6 +611,147 @@ fn stop_yyb_service() {
   }
 }
 
+// ────────────────────────── 代理隧道服务 (xyzw-proxy-tunnel) ──────────────────────────
+// 与 yyb-go 完全同构：EXE 随包分发 xyzw-proxy-tunnel.exe，由本侧拉起并管理生命周期。
+// 服务监听 127.0.0.1:1810，前端 proxyPool.js 的代理验证 / 订阅抓取 / WS 隧道透传都依赖它。
+// 网页版需要用户另跑一个进程；EXE 内置后用户无需任何额外操作。
+
+/// 检测代理隧道服务端口（1810）是否已被占用（服务已运行）
+fn proxy_tunnel_port_in_use() -> bool {
+  use std::net::TcpStream;
+  use std::time::Duration;
+  "127.0.0.1:1810"
+    .parse()
+    .ok()
+    .map(|addr| TcpStream::connect_timeout(&addr, Duration::from_millis(500)).is_ok())
+    .unwrap_or(false)
+}
+
+/// 代理隧道服务子进程是否存活（仅本程序拉起的服务）
+fn proxy_tunnel_child_alive() -> bool {
+  if let Ok(mut guard) = PROXY_TUNNEL_CHILD.lock() {
+    if let Some(child) = guard.as_mut() {
+      return matches!(child.try_wait(), Ok(None));
+    }
+  }
+  false
+}
+
+/// 启动代理隧道服务：
+/// 优先使用主程序同目录的 xyzw-proxy-tunnel.exe（安装包分发）。
+/// 返回 "started" / "already-running" / "not-found" / "error"
+fn do_start_proxy_tunnel<M: tauri::Manager<tauri::Wry>>(mgr: &M) -> &'static str {
+  if proxy_tunnel_port_in_use() {
+    log::info!("代理隧道服务已在运行 (127.0.0.1:1810)，跳过启动");
+    return "already-running";
+  }
+
+  let exe_dir = match std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())) {
+    Some(d) => d,
+    None => {
+      log::warn!("无法获取主程序目录，无法启动代理隧道服务");
+      return "error";
+    }
+  };
+
+  let mut exe_path = exe_dir.join("xyzw-proxy-tunnel.exe");
+  if !exe_path.exists() {
+    // 兼容不同打包布局：安装目录平铺/子目录、Tauri resource_dir 平铺/子目录
+    let mut candidates: Vec<std::path::PathBuf> = vec![exe_dir.join("proxy-tunnel-go").join("xyzw-proxy-tunnel.exe")];
+    if let Ok(rd) = mgr.path().resource_dir() {
+      candidates.push(rd.join("xyzw-proxy-tunnel.exe"));
+      candidates.push(rd.join("proxy-tunnel-go").join("xyzw-proxy-tunnel.exe"));
+    }
+    for c in candidates {
+      if c.exists() {
+        exe_path = c;
+        break;
+      }
+    }
+  }
+  if !exe_path.exists() {
+    // 开发调试可用环境变量指定路径
+    if let Ok(custom) = std::env::var("PROXY_TUNNEL_EXE") {
+      let p = std::path::PathBuf::from(custom);
+      if p.exists() {
+        exe_path = p;
+      }
+    }
+  }
+  if !exe_path.exists() {
+    log::info!("未找到 xyzw-proxy-tunnel.exe，代理隧道服务未随包分发，无法启动");
+    return "not-found";
+  }
+
+  let mut cmd = std::process::Command::new(&exe_path);
+  cmd
+    .arg("-host").arg("127.0.0.1")
+    .arg("-port").arg("1810")
+    .current_dir(&exe_dir)
+    .stdin(std::process::Stdio::null())
+    .stdout(std::process::Stdio::null())
+    .stderr(std::process::Stdio::null());
+  #[cfg(windows)]
+  {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    cmd.creation_flags(CREATE_NO_WINDOW);
+  }
+
+  match cmd.spawn() {
+    Ok(child) => {
+      log::info!("代理隧道服务已启动 (pid {}): {}", child.id(), exe_path.display());
+      if let Ok(mut guard) = PROXY_TUNNEL_CHILD.lock() {
+        *guard = Some(child);
+      }
+      "started"
+    }
+    Err(e) => {
+      log::warn!("代理隧道服务启动失败: {}", e);
+      "error"
+    }
+  }
+}
+
+/// 停止代理隧道服务（仅能停止本程序拉起的子进程；退出时也会调用）
+fn stop_proxy_tunnel_service() {
+  if let Ok(mut guard) = PROXY_TUNNEL_CHILD.lock() {
+    if let Some(mut child) = guard.take() {
+      let _ = child.kill();
+      let _ = child.wait();
+      log::info!("代理隧道服务已停止");
+    }
+  }
+}
+
+/// 手动启动代理隧道服务（前端开关控制）
+#[tauri::command]
+fn start_proxy_tunnel_cmd(app: tauri::AppHandle) -> Result<String, String> {
+  let r = do_start_proxy_tunnel(&app);
+  if r == "error" {
+    Err("代理隧道服务启动失败".to_string())
+  } else {
+    Ok(r.to_string())
+  }
+}
+
+/// 停止代理隧道服务（仅本程序拉起的实例）
+#[tauri::command]
+fn stop_proxy_tunnel_cmd() -> Result<String, String> {
+  let managed = proxy_tunnel_child_alive();
+  stop_proxy_tunnel_service();
+  Ok(if managed { "stopped".to_string() } else { "not-managed".to_string() })
+}
+
+/// 代理隧道服务状态：running=端口可达；managed=本程序拉起的子进程存活
+#[tauri::command]
+fn proxy_tunnel_status() -> std::collections::HashMap<String, bool> {
+  let mut m = std::collections::HashMap::new();
+  m.insert("running".to_string(), proxy_tunnel_port_in_use());
+  m.insert("managed".to_string(), proxy_tunnel_child_alive());
+  m
+}
+
 /// 手动启动应用宝协议服务（前端开关控制）
 #[tauri::command]
 fn start_yyb_service_cmd(app: tauri::AppHandle) -> Result<String, String> {
@@ -859,6 +1010,36 @@ fn restore_main_window_state(app: &tauri::AppHandle) {
   }
 }
 
+/// 显示并聚焦主窗口（从托盘恢复）
+fn show_main(app: &tauri::AppHandle) {
+  if let Some(win) = app.get_webview_window("main") {
+    let _ = win.unminimize();
+    let _ = win.show();
+    let _ = win.set_focus();
+  }
+}
+
+/// 左键点击托盘图标：窗口可见且未最小化则隐藏到托盘；否则（已隐藏 / 已最小化到任务栏）恢复并聚焦
+fn toggle_main(app: &tauri::AppHandle) {
+  if let Some(win) = app.get_webview_window("main") {
+    let visible = win.is_visible().unwrap_or(false);
+    let minimized = win.is_minimized().unwrap_or(false);
+    if visible && !minimized {
+      let _ = win.hide();
+    } else {
+      let _ = win.unminimize();
+      let _ = win.show();
+      let _ = win.set_focus();
+    }
+  }
+}
+
+// 前端选择「退出程序」时调用：置位 force_exit，使下一次 CloseRequested 放行真正的退出
+#[tauri::command]
+fn request_exit(state: tauri::State<CloseConfig>) {
+  *state.force_exit.lock().unwrap() = true;
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
   let app = tauri::Builder::default()
@@ -884,25 +1065,79 @@ pub fn run() {
         log::info!("应用宝服务自启动已关闭，跳过自动启动");
       }
 
+      // 代理隧道服务：随主程序自动拉起（代理功能开启时前端还会经 start_proxy_tunnel_cmd 兜底拉起）
+      // 这里先尝试一次，端口已被占用（服务已在运行）时会自动跳过。
+      do_start_proxy_tunnel(app.handle());
+
+      // 关闭控制状态：默认 force_exit=false（Rust 拦截关闭、收进托盘）
+      app.manage(CloseConfig { force_exit: Mutex::new(false) });
+
       // ── 主窗口几何记忆：恢复上次关闭时的位置/大小/最大化 ──
       restore_main_window_state(app.handle());
       if let Some(main_win) = app.get_webview_window("main") {
         let main_win_clone = main_win.clone();
+        let main_app_handle = app.handle().clone();
         main_win.on_window_event(move |event| {
           match event {
-            tauri::WindowEvent::Moved(_)
-            | tauri::WindowEvent::Resized(_)
-            | tauri::WindowEvent::CloseRequested { .. } => {
+            tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => {
               save_main_window_state(&main_win_clone);
+            }
+            // 关闭由 Rust 原生拦截（可靠）：默认阻止关闭、窗口收进托盘；仅当 force_exit 被 request_exit 置位时放行退出
+            tauri::WindowEvent::CloseRequested { api, .. } => {
+              save_main_window_state(&main_win_clone);
+              let cfg = main_app_handle.state::<CloseConfig>();
+              if *cfg.force_exit.lock().unwrap() {
+                *cfg.force_exit.lock().unwrap() = false; // 一次性放行，复位
+              } else {
+                api.prevent_close(); // 默认阻止关闭，留在托盘
+              }
             }
             _ => {}
           }
         });
       }
 
+      // ── 系统托盘：始终显示托盘小图标；右键菜单含「显示窗口 / 最小化到托盘 / 退出」 ──
+      if let Some(tray_icon) = app.default_window_icon().cloned() {
+        let tray_menu = Menu::with_items(app, &[
+          &MenuItem::with_id(app, "show", "显示窗口", true, None::<&str>).unwrap(),
+          &MenuItem::with_id(app, "minimize", "最小化到托盘", true, None::<&str>).unwrap(),
+          &MenuItem::with_id(app, "quit", "退出", true, None::<&str>).unwrap(),
+        ])
+        .unwrap();
+
+        let _ = TrayIconBuilder::new()
+          .icon(tray_icon)
+          .tooltip("肝王之王")
+          .menu(&tray_menu)
+          .show_menu_on_left_click(false)
+          .on_menu_event(|app, event| match event.id.as_ref() {
+            "quit" => {
+              app.exit(0);
+            }
+            "show" => {
+              show_main(app);
+            }
+            "minimize" => {
+              if let Some(w) = app.get_webview_window("main") {
+                let _ = w.hide();
+              }
+            }
+            _ => {}
+          })
+          .on_tray_icon_event(|tray, event| {
+            // 仅左键「抬起」时切换窗口；右键由系统在 on_menu_event 弹出菜单，避免两者互相打架导致菜单打不开 / 窗口闪烁
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+              toggle_main(tray.app_handle());
+            }
+          })
+          .build(app);
+      }
+
       Ok(())
     })
     .invoke_handler(tauri::generate_handler![
+      request_exit,
       prevent_sleep,
       allow_sleep,
       start_yyb_service_cmd,
@@ -910,6 +1145,9 @@ pub fn run() {
       yyb_service_status,
       set_yyb_autostart,
       get_yyb_autostart,
+      start_proxy_tunnel_cmd,
+      stop_proxy_tunnel_cmd,
+      proxy_tunnel_status,
       set_devtools_enabled,
       get_devtools_enabled,
       open_game_window,
@@ -931,6 +1169,7 @@ pub fn run() {
   app.run(|_app_handle, event| {
     if let tauri::RunEvent::Exit = event {
       stop_yyb_service();
+      stop_proxy_tunnel_service();
     }
   });
 }

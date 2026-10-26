@@ -558,7 +558,10 @@ export function createTasksDungeon(deps) {
       message.warning("灯神挑战：请至少选择一个势力（魏/蜀/吴/群/深海）");
       return;
     }
-    const targetFormation = Number(formation) || 1;
+    // 0 = 跟随当前出战阵容（读取 presetteam_getinfo 的 useTeamId 对应预设）
+    const reqFormation = Math.floor(Number(formation));
+    const targetFormation = reqFormation >= 0 && reqFormation <= 6 ? reqFormation : 1;
+    const formationLabel = targetFormation > 0 ? `预设阵容${targetFormation}` : "当前出战阵容";
     const targetGenieNames = targetGenieIds.map((g) => GENIE_NAMES[g]).join("、");
 
     isRunning.value = true;
@@ -671,7 +674,10 @@ export function createTasksDungeon(deps) {
             || presetTeamRes?.presetTeamInfo
             || presetTeamRes?.presetTeamMap
             || {};
-          let teamData = presetInfo[String(targetFormation)] || presetInfo[targetFormation] || {};
+          // 0=跟随当前出战阵容：使用服务器标记的当前出战队伍（useTeamId）
+          const useTeamId = Number(presetTeamRes?.presetTeamInfo?.useTeamId) || 1;
+          const effTeamId = targetFormation > 0 ? targetFormation : useTeamId;
+          let teamData = presetInfo[String(effTeamId)] || presetInfo[effTeamId] || {};
           if (!teamData?.teamInfo || Object.keys(teamData.teamInfo).length === 0) {
             // 目标队伍为空时回退到第一个有阵容的队伍
             const firstValid = Object.entries(presetInfo).find(([, t]) => t?.teamInfo && Object.keys(t.teamInfo).length > 0);
@@ -679,7 +685,7 @@ export function createTasksDungeon(deps) {
               teamData = firstValid[1];
               addLog({
                 time: new Date().toLocaleTimeString(),
-                message: `⚠️ ${token.name} 预设阵容${targetFormation}为空，自动使用队伍${firstValid[0]}`,
+                message: `⚠️ ${token.name} 预设阵容${effTeamId}为空，自动使用队伍${firstValid[0]}`,
                 type: "warning",
               });
             }
@@ -758,7 +764,7 @@ export function createTasksDungeon(deps) {
         if (Object.keys(battleTeam).length === 0) {
           addLog({
             time: new Date().toLocaleTimeString(),
-            message: `⚠️ ${token.name} 未获取到有效上阵阵容（预设${targetFormation}），跳过灯神挑战`,
+            message: `⚠️ ${token.name} 未获取到有效上阵阵容（${formationLabel}），跳过灯神挑战`,
             type: "warning",
           });
           tokenStatus.value[tokenId] = "completed";
@@ -809,7 +815,7 @@ export function createTasksDungeon(deps) {
 
           addLog({
             time: new Date().toLocaleTimeString(),
-            message: `${token.name} 挑战${GENIE_NAMES[genieId]}灯神：当前进度第${startLayer}层，使用预设阵容${targetFormation}${usedTodayKnown ? `，${periodLabel}已挑战 ${usedToday}/${periodLimit} 次` : `（未能读取${periodLabel}已用次数，本地按≤${periodLimit}次控制，超限以服务器为准）`}`,
+            message: `${token.name} 挑战${GENIE_NAMES[genieId]}灯神：当前进度第${startLayer}层，使用${formationLabel}${usedTodayKnown ? `，${periodLabel}已挑战 ${usedToday}/${periodLimit} 次` : `（未能读取${periodLabel}已用次数，本地按≤${periodLimit}次控制，超限以服务器为准）`}`,
             type: "info",
           });
 

@@ -97,7 +97,9 @@ export class NightmareAutoBattleService {
     this._level8FirstEntry = false; // 卡点第 8 关标记
     this._cleanupDone = false;       // 清理标记，防止重复遣散
     this._preMidnightReconnectDone = false; // 23:59 重连标记，防止分钟内重复执行
-    this._reopenRetryCount = 0;      // 第 8 关房间重建重试次数，最多 1 次
+    this._reopenRetryCount = 0;      // 第 8 关房间重建重试次数（已重建次数）
+    // ✅ 第 8 关重建重试上限与「失败重试次数」配置项 nightmare-fail-retry-limit 一致（默认 1 次）
+    this._reopenRetryLimit = getNightmareFailRetryLimit();
     this._recoverUsed = 0;           // 本轮已使用的恢复次数（全队共享：开局 1 次，通关第 4/6殿各 +1）
     this._recoverCounts = {};        // { roleId: 恢复次数 } 用于 UI 展示恢复效果
     this._levelFailedAttempts = {};  // { [level]: count } 记录每关失败次数（第 1-7 关允许重试 1 次）
@@ -235,6 +237,11 @@ export class NightmareAutoBattleService {
       if (this._members.length > 0 && this._isAllMembersDead()) {
         this._onLog('重连后检测到全员阵亡，自动恢复中...', 'warning');
         for (const member of this._members) {
+          // ✅ 校验剩余恢复次数，用尽即停止，避免虚增计数
+          if (this.getRecoverInfo().left <= 0) {
+            this._onLog('恢复次数已用尽，停止批量恢复', 'warning');
+            break;
+          }
           try {
             await this._tokenStore.sendMessageWithPromise(
               this._captainTokenId, 'nightmare_restore',
@@ -245,7 +252,13 @@ export class NightmareAutoBattleService {
             this._persistRecoverState();
             this._onLog(`已恢复 ${member.name}`, 'success');
           } catch (e) {
-            this._onLog(`恢复 ${member.name} 失败: ${e.message || e}`, 'warning');
+            const em = e.message || String(e);
+            // ✅ 6100090 = 当前成员无需恢复，跳过不报错
+            if (em.includes('6100090')) {
+              this._onLog(`${member.name} 当前无需恢复（6100090），跳过`, 'info');
+            } else {
+              this._onLog(`恢复 ${member.name} 失败: ${em}`, 'warning');
+            }
           }
         }
         await sleep(1000);
@@ -284,6 +297,11 @@ export class NightmareAutoBattleService {
       if (this._members.length > 0 && this._isAllMembersDead()) {
         this._onLog('战斗开始前检测到全员阵亡，自动恢复中...', 'warning');
         for (const member of this._members) {
+          // ✅ 校验剩余恢复次数，用尽即停止，避免虚增计数
+          if (this.getRecoverInfo().left <= 0) {
+            this._onLog('恢复次数已用尽，停止批量恢复', 'warning');
+            break;
+          }
           try {
             await this._tokenStore.sendMessageWithPromise(
               this._captainTokenId, 'nightmare_restore',
@@ -294,7 +312,13 @@ export class NightmareAutoBattleService {
             this._persistRecoverState();
             this._onLog(`已恢复 ${member.name}`, 'success');
           } catch (e) {
-            this._onLog(`恢复 ${member.name} 失败: ${e.message || e}`, 'warning');
+            const em = e.message || String(e);
+            // ✅ 6100090 = 当前成员无需恢复，跳过不报错
+            if (em.includes('6100090')) {
+              this._onLog(`${member.name} 当前无需恢复（6100090），跳过`, 'info');
+            } else {
+              this._onLog(`恢复 ${member.name} 失败: ${em}`, 'warning');
+            }
           }
         }
         await sleep(1000);
@@ -442,8 +466,8 @@ export class NightmareAutoBattleService {
             this._onError({ message: '第8关全员阵亡', reason: 'level8_all_dead' });
             return;
           }
-          if (this._reopenRetryCount >= 2) {  // ✅ 修改为最多重试 2 次
-            this._onLog('第 8 关已重试 2 次仍未击杀 BOSS，结束挑战', 'error');
+          if (this._reopenRetryCount >= this._reopenRetryLimit) {
+            this._onLog(`第 8 关已重试 ${this._reopenRetryCount} 次仍未击杀 BOSS（上限 ${this._reopenRetryLimit} 次），结束挑战`, 'error');
             this._status = 'failed';
             this._onStatusChange({ status: 'failed', presetName: this._presetData?.name, reason: 'retry_limit_reached' });
             this._onError({ message: '第 8 关重试次数已达上限', reason: 'retry_limit_reached' });
@@ -474,7 +498,12 @@ export class NightmareAutoBattleService {
             return;
           }
           this._roomId = newRoomId8;
-          this._persistRecoverState(); // 房间重建后按新 roomId 续存恢复次数
+          // ✅ 修复：重建房间 = 重新开始战斗，恢复次数应重置为 0（新房间重新拥有开局 1 次恢复，
+          //    通关第 4/6 殿再各 +1），而非「续存」旧房间已用次数，否则 UI 恢复次数不跟着重置重新计算。
+          this._recoverUsed = 0;
+          this._recoverCounts = {};
+          this._clearRecoverState();     // 清除旧 roomId 的持久化记录
+          this._persistRecoverState();   // 按新 roomId 写入初始（0 次）恢复状态
           this._reopenRetryCount++;
           this._onLog(`重建房间成功，新 RoomId: ${newRoomId8}`, 'success');
           await sleep(3000);
@@ -695,9 +724,19 @@ export class NightmareAutoBattleService {
       return false;
     }
 
-    this._tokenStore.createWebSocketConnection(
-      this._captainTokenId, captainToken.token, captainToken.wsUrl || null
-    );
+    // ✅ await 等待建连流程启动完成（抢连接锁 → 关闭旧连接 → 状态置为 connecting），
+    // 避免旧连接状态短暂仍是 connected 时，下方轮询第一圈就「假成功」退出
+    let created = null;
+    try {
+      created = await this._tokenStore.createWebSocketConnection(
+        this._captainTokenId, captainToken.token, captainToken.wsUrl || null
+      );
+    } catch (err) {
+      this._onLog(`发起重连异常: ${err?.message || err}`, 'warning');
+    }
+    if (!created && this._tokenStore.getWebSocketStatus(this._captainTokenId) !== 'connected') {
+      this._onLog('建连未立即启动（连接锁被占用或其它标签页已连接），继续等待状态变化...', 'warning');
+    }
 
     // 等待连接就绪（最多30秒）
     let retries = 0;
@@ -754,10 +793,24 @@ export class NightmareAutoBattleService {
 
         this._onLog(`🔄 强制重连队长 (第${attempt}/${MAX_RETRIES}次)...`, 'info');
 
-        // 2. 创建新连接（createWebSocketConnection 内部自动关闭旧连接）
-        this._tokenStore.createWebSocketConnection(
-          this._captainTokenId, captainToken.token, captainToken.wsUrl || null
-        );
+        // 2. 创建新连接（await：抢连接锁 → 关闭旧连接 → 状态置为 connecting 后再轮询，
+        //    避免旧连接状态短暂仍是 connected 时立刻「假成功」）
+        let created = null;
+        try {
+          created = await this._tokenStore.createWebSocketConnection(
+            this._captainTokenId, captainToken.token, captainToken.wsUrl || null
+          );
+        } catch (err) {
+          this._onLog(`发起重连异常: ${err?.message || err}`, 'warning');
+        }
+        if (!created && this._tokenStore.getWebSocketStatus(this._captainTokenId) !== 'connected') {
+          this._onLog('建连未立即启动（连接锁被占用或其它标签页已连接）...', 'warning');
+          if (attempt < MAX_RETRIES) {
+            await sleep(5000);
+            if (this._stopped) return false;
+            continue;
+          }
+        }
 
         // 3. 轮询等待连接就绪（最多30秒）
         let retries = 0;
@@ -789,8 +842,9 @@ export class NightmareAutoBattleService {
     return false;
   }
 
-  // ====== 获取房间信息 ======
-  async _fetchRoomInfo() {
+  // ====== 获取房间信息（自愈：连接类失败自动重连队长后再取） ======
+  async _fetchRoomInfo(retryDepth = 0) {
+    const MAX_CONN_RETRY = 3;
     try {
       const resp = await this._tokenStore.sendMessageWithPromise(
         this._captainTokenId, 'nightmare_getroominfo',
@@ -812,7 +866,34 @@ export class NightmareAutoBattleService {
       this._parseRoomInfo(roomInfo, serverCaptainRoleId || this._captainRoleId);
       return true;
     } catch (err) {
-      this._onLog(`获取房间信息失败: ${err.message || err}`, 'error');
+      const msg = String(err?.message || err || '');
+      // 连接类失败（未连接/客户端丢失/发送失败/超时）：重连队长后重试，而不是直接放弃
+      const isConnError =
+        msg.includes('WebSocket未连接') ||
+        msg.includes('客户端不存在') ||
+        msg.includes('发送失败') ||
+        msg.includes('超时');
+      if (isConnError && retryDepth < MAX_CONN_RETRY && !this._stopped) {
+        this._onLog(`获取房间信息失败（${msg}），重连队长后重试 (${retryDepth + 1}/${MAX_CONN_RETRY})...`, 'warning');
+        await sleep(1000);
+        const status = this._tokenStore.getWebSocketStatus(this._captainTokenId);
+        if (status !== 'connected') {
+          // 状态确实断了：走常规重连，失败再强制重建
+          const ensured = await this._ensureCaptainConnection();
+          if (!ensured && !(await this._forceReconnectCaptain())) {
+            this._onLog('获取房间信息失败：重连队长失败', 'error');
+            return false;
+          }
+        } else {
+          // 状态显示已连接但请求仍失败（连接被顶/僵死）：强制重建连接
+          if (!(await this._forceReconnectCaptain())) {
+            this._onLog('获取房间信息失败：重连队长失败', 'error');
+            return false;
+          }
+        }
+        return this._fetchRoomInfo(retryDepth + 1);
+      }
+      this._onLog(`获取房间信息失败: ${msg || err}`, 'error');
       return false;
     }
   }
@@ -1120,6 +1201,13 @@ export class NightmareAutoBattleService {
 
   // ====== 恢复 ======
   async _memberRecover(member) {
+    // ✅ 恢复前校验全队共享剩余次数，避免超出服务器上限仍盲目下发恢复指令，
+    //    导致次数虚增、与服务器实际剩余对不上、UI「剩余恢复次数」显示错误
+    const info = this.getRecoverInfo();
+    if (info.left <= 0) {
+      this._onLog(`恢复次数已用尽（${info.used}/${info.total}），跳过恢复 ${member.name}`, 'warning');
+      return false;
+    }
     try {
       await this._tokenStore.sendMessageWithPromise(
         this._captainTokenId, 'nightmare_restore',
@@ -1142,7 +1230,15 @@ export class NightmareAutoBattleService {
       }
       return true;
     } catch (err) {
-      this._onLog(`恢复指令失败: ${err.message || err}`, 'warning');
+      const errMsg = err.message || String(err);
+      // ✅ 6100090 = 服务器端临时故障或数据同步异常（实际为「当前成员无需恢复」：
+      //    成员已复活 / 本就不需要恢复，服务器拒绝多余的恢复指令）。
+      //    视为「无需恢复」直接放行，不报错、不扣恢复次数。
+      if (errMsg.includes('6100090')) {
+        this._onLog(`${member.name} 当前无需恢复（6100090），跳过`, 'info');
+        return true;
+      }
+      this._onLog(`恢复指令失败: ${errMsg}`, 'warning');
       return false;
     }
   }
@@ -1210,7 +1306,7 @@ export class NightmareAutoBattleService {
       // ✅ matchteam_openteam 仅返回 teamId（不含战斗 battle roomId），需回退查询 nightmare_getroleinfo
       //    （与 BatchDailyTasks 正常开房流程一致：matchteam_openteam 拿不到 roomId 时改从 nightmare_getroleinfo 取）
       if (!roomId) {
-        this._onLog(`[debug] _reopenRoom: matchteam_openteam 未返回 roomId（仅 ${(openResp && JSON.stringify(openResp)) || '空'}），改从 nightmare_getroleinfo 获取...`, 'info');
+        this._onLog(`重建房间：matchteam_openteam 未返回 roomId，改从 nightmare_getroleinfo 获取...`, 'info');
         for (let attempt = 1; attempt <= 10; attempt++) {
           if (this._stopped) return null;
           try {
@@ -1228,7 +1324,7 @@ export class NightmareAutoBattleService {
         this._decrementPillowCache(); // 重建房间即全员再消耗 1 个枕头
         return Number(roomId);
       }
-      this._onLog(`[debug] _reopenRoom: 无法获取 roomId，原始响应：${JSON.stringify(openResp || null)}`, 'warning');
+      this._onLog(`重建房间失败：无法获取 roomId（openteam 响应：${JSON.stringify(openResp || null)}）`, 'warning');
 
       this._onLog('新 RoomId 尚未生成，结束挑战', 'error');
       return null;
@@ -1366,10 +1462,10 @@ export class NightmareAutoBattleService {
       // 非周日（周二~周六）且非周一00:01：不等待，直接继续
       if (day !== 0 && day !== 1) break;
 
-      // 计算距周一00:01剩余时间
+      // 计算距周一00:01剩余时间（秒位应为 0，勿写成 5）
       const target = day === 0
-        ? new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 1, 5)
-        : new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 1, 5);
+        ? new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 1, 0)
+        : new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 1, 0);
       const msToTarget = target - now;
       // 日志节流：剩余分钟每变化 ≥10 分钟才打一条，避免长时间等待刷爆日志与界面
       const remainMinutes = Math.max(0, Math.ceil(msToTarget / 60000));
@@ -1385,8 +1481,12 @@ export class NightmareAutoBattleService {
         this._onLog('⏰ 23:59 主动断开重连队长...', 'info');
         const reconnected = await this._forceReconnectCaptain();
         if (reconnected) {
-          await this._fetchRoomInfo();
-          this._onLog('✅ 23:59 重连完成，等待00:01执行', 'success');
+          const roomOk = await this._fetchRoomInfo();
+          if (roomOk) {
+            this._onLog('✅ 23:59 重连完成，房间信息已刷新，等待00:01执行', 'success');
+          } else {
+            this._onLog('⚠️ 23:59 重连完成，但房间信息获取失败（战斗循环会继续重试）', 'warning');
+          }
         }
         this._preMidnightReconnectDone = true;
       }
@@ -1407,7 +1507,14 @@ export class NightmareAutoBattleService {
             heartbeatFailStreak = 0;
             this._onLog('卡点等待心跳连续失败，尝试重连队长...', 'warning');
             const ok = await this._forceReconnectCaptain();
-            if (ok) await this._fetchRoomInfo();
+            if (ok) {
+              const roomOk = await this._fetchRoomInfo();
+              if (roomOk) {
+                this._onLog('✅ 重连后房间信息已刷新，继续等待执行', 'success');
+              } else {
+                this._onLog('⚠️ 重连后房间信息仍获取失败（下次心跳连续失败时将再次重连重试）', 'warning');
+              }
+            }
           }
         }
       }

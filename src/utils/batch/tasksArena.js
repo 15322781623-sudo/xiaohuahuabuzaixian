@@ -543,7 +543,14 @@ export function createTasksArena(deps) {
               type: "info",
             });
 
-            if (originalFormation === tokenSettings.arenaFormation) {
+            if (Number(tokenSettings.arenaFormation) < 1) {
+              // 0 = 跟随当前出战阵容，无需切换
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `竞技场阵容配置为跟随当前出战阵容（当前阵容${originalFormation}），无需切换`,
+                type: "info",
+              });
+            } else if (originalFormation === tokenSettings.arenaFormation) {
               addLog({
                 time: new Date().toLocaleTimeString(),
                 message: `当前已是阵容${tokenSettings.arenaFormation}，无需切换`,
@@ -1844,7 +1851,14 @@ export function createTasksArena(deps) {
             type: "info",
           });
 
-          if (originalFormation === tokenSettings.arenaFormation) {
+          if (Number(tokenSettings.arenaFormation) < 1) {
+            // 0 = 跟随当前出战阵容，无需切换
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `竞技场阵容配置为跟随当前出战阵容（当前阵容${originalFormation}），无需切换`,
+              type: "info",
+            });
+          } else if (originalFormation === tokenSettings.arenaFormation) {
             addLog({
               time: new Date().toLocaleTimeString(),
               message: `当前已是阵容${tokenSettings.arenaFormation}，无需切换`,

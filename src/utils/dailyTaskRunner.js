@@ -603,8 +603,15 @@ export class DailyTaskRunner {
   }
 
   async switchFormationIfNeeded(targetFormation, name = '') {
+    // 0 / 非法值 = 跟随当前出战阵容：不切换，直接用当前阵容出战
+    const tf = Math.floor(Number(targetFormation) || 0);
+    if (tf < 1 || tf > 6) {
+      this.info(`${name || '阵容'}配置为跟随当前出战阵容（${targetFormation}），不切换`);
+      return false;
+    }
+
     const current = await this.getCurrentFormation();
-    
+
     if (current === targetFormation) {
       this.info(`当前已是${name}${targetFormation}，无需切换`);
       return false;

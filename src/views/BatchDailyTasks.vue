@@ -781,9 +781,6 @@
                   <n-button size="small" quaternary :type="isTowerExpandedForAll ? 'primary' : 'default'" @click="isTowerExpandedForAll = !isTowerExpandedForAll">
                     {{ isTowerExpandedForAll ? '收起闯关' : '展开闯关' }}
                   </n-button>
-                  <n-button size="small" quaternary :type="isCarExpandedForAll ? 'primary' : 'default'" @click="isCarExpandedForAll = !isCarExpandedForAll">
-                    {{ isCarExpandedForAll ? '收起赛车' : '展开赛车' }}
-                  </n-button>
                   <n-button size="small" quaternary :type="isClimbTowerExpandedForAll ? 'primary' : 'default'" @click="isClimbTowerExpandedForAll = !isClimbTowerExpandedForAll">
                     {{ isClimbTowerExpandedForAll ? '收起爬塔' : '展开爬塔' }}
                   </n-button>
@@ -820,7 +817,6 @@
                       :token="token"
                       :is-selected="selectedTokens.includes(token.id)"
                       :is-tower-expanded="isTowerExpandedForAll"
-                      :is-car-expanded="isCarExpandedForAll"
                       :is-climb-tower-expanded="isClimbTowerExpandedForAll"
                       :is-weird-tower-expanded="isWeirdTowerExpandedForAll"
                       :show-status-tags="showStatusTags"
@@ -1162,31 +1158,31 @@
           <div v-show="!settingsSections.formation" class="st-section-grid">
             <div class="st-field">
               <label class="st-label">竞技场</label>
-              <n-select v-model:value="currentSettings.arenaFormation" :options="formationOptions" size="small" />
+              <n-select v-model:value="currentSettings.arenaFormation" :options="followFormationOptions" size="small" />
             </div>
             <div class="st-field">
               <label class="st-label">爬塔</label>
-              <n-select v-model:value="currentSettings.towerFormation" :options="formationOptions" size="small" />
+              <n-select v-model:value="currentSettings.towerFormation" :options="followFormationOptions" size="small" />
             </div>
             <div class="st-field">
               <label class="st-label">BOSS</label>
-              <n-select v-model:value="currentSettings.bossFormation" :options="formationOptions" size="small" />
+              <n-select v-model:value="currentSettings.bossFormation" :options="followFormationOptions" size="small" />
             </div>
             <div class="st-field">
               <label class="st-label">十殿</label>
-              <n-select v-model:value="currentSettings.nightmareFormation" :options="formationOptions" size="small" />
+              <n-select v-model:value="currentSettings.nightmareFormation" :options="followFormationOptions" size="small" />
             </div>
             <div class="st-field">
               <label class="st-label">盐场蟠桃</label>
-              <n-select v-model:value="currentSettings.saltFieldPeachFormation" :options="saltFieldFormationOptions" size="small" />
+              <n-select v-model:value="currentSettings.saltFieldPeachFormation" :options="followFormationOptions" size="small" />
             </div>
             <div class="st-field">
               <label class="st-label">灯神</label>
-              <n-select v-model:value="currentSettings.genieFormation" :options="genieFormationOptions" size="small" />
+              <n-select v-model:value="currentSettings.genieFormation" :options="followFormationOptions" size="small" />
             </div>
             <div class="st-field">
               <label class="st-label">深海</label>
-              <n-select v-model:value="currentSettings.deepSeaFormation" :options="genieFormationOptions" size="small" />
+              <n-select v-model:value="currentSettings.deepSeaFormation" :options="followFormationOptions" size="small" />
             </div>
           </div>
         </div>
@@ -1418,31 +1414,31 @@
           <div class="st-section-grid">
             <div class="st-field">
               <label class="st-label">竞技场</label>
-              <n-select v-model:value="currentTemplate.arenaFormation" :options="formationOptions" size="small" />
+              <n-select v-model:value="currentTemplate.arenaFormation" :options="followFormationOptions" size="small" />
             </div>
             <div class="st-field">
               <label class="st-label">爬塔</label>
-              <n-select v-model:value="currentTemplate.towerFormation" :options="formationOptions" size="small" />
+              <n-select v-model:value="currentTemplate.towerFormation" :options="followFormationOptions" size="small" />
             </div>
             <div class="st-field">
               <label class="st-label">BOSS</label>
-              <n-select v-model:value="currentTemplate.bossFormation" :options="formationOptions" size="small" />
+              <n-select v-model:value="currentTemplate.bossFormation" :options="followFormationOptions" size="small" />
             </div>
             <div class="st-field">
               <label class="st-label">十殿</label>
-              <n-select v-model:value="currentTemplate.nightmareFormation" :options="formationOptions" size="small" />
+              <n-select v-model:value="currentTemplate.nightmareFormation" :options="followFormationOptions" size="small" />
             </div>
             <div class="st-field">
               <label class="st-label">盐场蟠桃</label>
-              <n-select v-model:value="currentTemplate.saltFieldPeachFormation" :options="saltFieldFormationOptions" size="small" />
+              <n-select v-model:value="currentTemplate.saltFieldPeachFormation" :options="followFormationOptions" size="small" />
             </div>
             <div class="st-field">
               <label class="st-label">灯神</label>
-              <n-select v-model:value="currentTemplate.genieFormation" :options="genieFormationOptions" size="small" />
+              <n-select v-model:value="currentTemplate.genieFormation" :options="followFormationOptions" size="small" />
             </div>
             <div class="st-field">
               <label class="st-label">深海</label>
-              <n-select v-model:value="currentTemplate.deepSeaFormation" :options="genieFormationOptions" size="small" />
+              <n-select v-model:value="currentTemplate.deepSeaFormation" :options="followFormationOptions" size="small" />
             </div>
           </div>
         </div>
@@ -10733,11 +10729,11 @@ const genieIdOptions = [
 // 灯神阵容选项（1-6 手动指定预设队；已取消"0=自动按势力选同阵营队"）
 const normalizeGenieFormation = (v) => {
   const n = Math.floor(Number(v));
-  return n >= 1 && n <= 6 ? n : 1;
+  return n >= 0 && n <= 6 ? n : 1; // 0=跟随当前出战阵容
 };
 const genieFormationOptions = Array.from({ length: 6 }, (_, i) => ({ label: `阵容${i + 1}`, value: i + 1 }));
-// 盐场布阵阵容选项：0=跟随账号当前出战阵容（默认），1-6=指定预设队（复用通用阵容选项）
-const saltFieldFormationOptions = [
+// 通用阵容选项：0=跟随账号当前出战阵容，1-6=指定预设队——竞技场/爬塔/BOSS/十殿/盐场/灯神/深海各下拉通用
+const followFormationOptions = [
   { label: "跟随当前出战阵容", value: 0 },
   ...formationOptions,
 ];
@@ -10772,7 +10768,7 @@ const startDeepSeaChallengeModal = async () => {
   await executeManualTaskWithRecord(
     "batchDeepSeaChallenge",
     "深海挑战",
-    () => batchDeepSeaChallenge(normalizeGenieFormation(currentSettings.deepSeaFormation || 1), { weeklyLimit: deepSeaChallengeForm.weeklyLimit }),
+    () => batchDeepSeaChallenge(normalizeGenieFormation(currentSettings.deepSeaFormation), { weeklyLimit: deepSeaChallengeForm.weeklyLimit }),
   );
 };
 
@@ -17168,18 +17164,18 @@ const executeScheduledTask = async (task, options = {}) => {
               const genieLabel = genieIds.map(g => genieNamesMap[g] || g).join('、');
               addLog({
                 time: new Date().toLocaleTimeString(),
-                message: `🧞 灯神挑战：执行【${genieLabel}】（阵容${genieFormation}），每日上限${genieDailyLimit}次`,
+                message: `🧞 灯神挑战：执行【${genieLabel}】（${genieFormation > 0 ? `阵容${genieFormation}` : '跟随当前出战阵容'}），每日上限${genieDailyLimit}次`,
                 type: "info",
               });
               await taskFunction(genieIds, genieFormation, { dailyLimit: genieDailyLimit });
             } else if (taskName === 'batchDeepSeaChallenge') {
               // 深海挑战：固定挑战深海灯神（genieId=5），阵容按账号设置中单独配置的深海预设阵容（深海不限阵营）
               const dsConf = task.deepSeaChallenge || {};
-              const dsFormation = normalizeGenieFormation(currentSettings.deepSeaFormation || 1);
+              const dsFormation = normalizeGenieFormation(currentSettings.deepSeaFormation);
               const dsWeeklyLimit = dsConf.weeklyLimit || dsConf.dailyLimit || 10;
               addLog({
                 time: new Date().toLocaleTimeString(),
-                message: `🌊 深海挑战：执行深海灯神（阵容${dsFormation}），每周上限${dsWeeklyLimit}次（周一刷新）`,
+                message: `🌊 深海挑战：执行深海灯神（${dsFormation > 0 ? `阵容${dsFormation}` : '跟随当前出战阵容'}），每周上限${dsWeeklyLimit}次（周一刷新）`,
                 type: "info",
               });
               await taskFunction(dsFormation, { weeklyLimit: dsWeeklyLimit });
@@ -18354,11 +18350,11 @@ const openSettings = (token) => {
   if (currentSettings.saltFieldPeachFormation == null) {
     currentSettings.saltFieldPeachFormation = 0;
   }
-  if (currentSettings.genieFormation == null || currentSettings.genieFormation < 1 || currentSettings.genieFormation > 6) {
-    currentSettings.genieFormation = 1; // 灯神挑战阵容（1-6 指定预设队，兼容旧值 0/非法值回退阵容 1）
+  if (currentSettings.genieFormation == null || currentSettings.genieFormation < 0 || currentSettings.genieFormation > 6) {
+    currentSettings.genieFormation = 1; // 灯神挑战阵容（0=跟随当前出战阵容，1-6 指定预设队；非法值回退阵容 1）
   }
-  if (currentSettings.deepSeaFormation == null || currentSettings.deepSeaFormation < 1 || currentSettings.deepSeaFormation > 6) {
-    currentSettings.deepSeaFormation = 1; // 深海挑战阵容（1-6 指定预设队，旧账号无此字段时默认阵容 1）
+  if (currentSettings.deepSeaFormation == null || currentSettings.deepSeaFormation < 0 || currentSettings.deepSeaFormation > 6) {
+    currentSettings.deepSeaFormation = 1; // 深海挑战阵容（0=跟随当前出战阵容，1-6 指定预设队；非法值回退阵容 1）
   }
   if (currentSettings.starChallengeAttempts == null) {
     currentSettings.starChallengeAttempts = 3; // ✅ 星级挑战每关强制挑战次数（0=不启用强制），默认 3 次
@@ -19340,7 +19336,6 @@ const isBatchFunctionsExpanded = ref(_initExpand.functions); // 批量功能列�
 watch(isBatchFunctionsExpanded, saveExpandState);
 watch(isTokenListExpanded, saveExpandState);
 const isTowerExpandedForAll = ref(false);
-const isCarExpandedForAll = ref(false);
 const isClimbTowerExpandedForAll = ref(false);
 const isWeirdTowerExpandedForAll = ref(false);
 
@@ -19358,7 +19353,6 @@ const togglePerformanceMode = () => {
   localStorage.setItem('batchPerformanceMode', String(performanceMode.value));
   if (performanceMode.value) {
     isTowerExpandedForAll.value = false;
-    isCarExpandedForAll.value = false;
     isClimbTowerExpandedForAll.value = false;
     isWeirdTowerExpandedForAll.value = false;
     message.success('⚡ 性能模式已开启：卡片详情已隐藏，日志仅渲染最近200条');
@@ -23080,6 +23074,18 @@ const batchNightmareChallengePresets = async (silent, taskRecordIndex = -1) => {
     try {
 
     // 1. 确保队长连接
+    // ✅ 修复：状态为 connecting 时先等待其完成，不要立即再建一条连接——
+    //    否则会打断正在进行的握手，且清掉 intentionallyDisconnected 标记，表现为「队长连接2次」
+    const captainStatus = tokenStore.getWebSocketStatus(captainTokenId);
+    if (captainStatus === 'connecting') {
+      let waitRetries = 0;
+      while (waitRetries < 30) {
+        const s = tokenStore.getWebSocketStatus(captainTokenId);
+        if (s === 'connected' || s === 'disconnected' || s === 'error') break;
+        await delay(1000);
+        waitRetries++;
+      }
+    }
     if (tokenStore.getWebSocketStatus(captainTokenId) !== 'connected') {
       addLog({ time: new Date().toLocaleTimeString(), message: `连接队长 ${captainToken.name}...`, type: 'info' });
       await tokenStore.createWebSocketConnection(captainTokenId, captainToken.token, captainToken.wsUrl || null);
@@ -23306,14 +23312,52 @@ const batchNightmareChallengePresets = async (silent, taskRecordIndex = -1) => {
     const memberTokenIds = (preset.memberTokenIds || []).slice(0, 4)
       .filter(tid => tokenStore.gameTokens.some(t => t.id === tid));
 
+    // ✅ 入房后轮询登记状态：反复查「队长视角」队伍信息，直到该成员(roleId)确实出现在 fightRoleBase
+    //    才返回 true。从根上消除 7100110（入房登记未完成）——不再用固定 2 秒抢跑 prepare。
+    //    超时返回 false，交由上层 prepare 重试（含 7100110 重入房）兜底。
+    const waitForMemberRegistered = async (roleId, name, timeoutMs = 6000, intervalMs = 800) => {
+      if (!roleId || !captainTokenId || !teamId) return false;
+      const start = Date.now();
+      let attempt = 0;
+      while (Date.now() - start < timeoutMs) {
+        attempt++;
+        try {
+          const res = await tokenStore.sendMessageWithPromise(
+            captainTokenId, 'matchteam_getteaminfo', { teamId: Number(teamId) }, 8000
+          );
+          const base = res?.teamInfo?.fightRoleBase || [];
+          if (base.some((m) => String(m.roleId) === String(roleId))) {
+            addLog({ time: new Date().toLocaleTimeString(), message: `[${name}] 入房登记已确认 (轮询第${attempt}次)`, type: 'info' });
+            return true;
+          }
+          addLog({ time: new Date().toLocaleTimeString(), message: `[${name}] 入房登记未就绪，轮询中(${attempt})...`, type: 'warning' });
+        } catch (e) {
+          addLog({ time: new Date().toLocaleTimeString(), message: `[${name}] 轮询入房状态异常: ${e.message || e}`, type: 'warning' });
+        }
+        await delay(intervalMs);
+      }
+      return false;
+    };
+
     if (!hasActiveBattle && memberTokenIds.length > 0) {
       addLog({ time: new Date().toLocaleTimeString(), message: `队员加入并准备 (${memberTokenIds.length}人)...`, type: 'info' });
       const alreadyJoined = new Set();
 
+      const failedMemberNames = []; // ✅ 记录连接失败的成员，用于缺员检测
       for (const tid of memberTokenIds) {
         const token = tokenStore.gameTokens.find(t => t.id === tid);
         const name = token ? token.name : tid.slice(0, 8);
 
+        // ✅ 修复：状态为 connecting 时先等待其完成，不要立即再建一条连接（打断握手/清标记，表现为「连接2次」）
+        if (tokenStore.getWebSocketStatus(tid) === 'connecting') {
+          let waitRetries = 0;
+          while (waitRetries < 20) {
+            const s = tokenStore.getWebSocketStatus(tid);
+            if (s === 'connected' || s === 'disconnected' || s === 'error') break;
+            await delay(1000);
+            waitRetries++;
+          }
+        }
         if (tokenStore.getWebSocketStatus(tid) !== 'connected') {
           tokenStore.createWebSocketConnection(tid, token.token, token.wsUrl || null).catch(() => {});
           let retries = 0;
@@ -23324,6 +23368,7 @@ const batchNightmareChallengePresets = async (silent, taskRecordIndex = -1) => {
         }
         if (tokenStore.getWebSocketStatus(tid) !== 'connected') {
           addLog({ time: new Date().toLocaleTimeString(), message: `[${name}] 连接失败，跳过该成员`, type: 'warning' });
+          failedMemberNames.push(name);
           continue;
         }
 
@@ -23359,10 +23404,23 @@ const batchNightmareChallengePresets = async (silent, taskRecordIndex = -1) => {
               }
             }
           }
-          await delay(2000); // 入房后等待服务器完成登记，过早准备会报 7100110
+          // ✅ 修复：取消固定 2 秒等待，改为轮询「队长视角」确认该成员已入房登记（出现在 fightRoleBase）
+          //    再发准备指令，从根上消除 7100110（入房登记未完成就抢跑 prepare）
+          const memberRoleId = token?.roleId ? String(token.roleId) : null;
+          if (memberRoleId) {
+            addLog({ time: new Date().toLocaleTimeString(), message: `[${name}] 等待入房登记完成...`, type: 'info' });
+            await waitForMemberRegistered(memberRoleId, name);
+          } else {
+            addLog({ time: new Date().toLocaleTimeString(), message: `[${name}] 无法获取 roleId，回退等待2秒后准备`, type: 'warning' });
+            await delay(2000);
+          }
 
           // 准备指令偶发因入房登记未完成而失败，重试 3 次（每次间隔 2 秒）
-          // 7100054/7100150 表示已处于准备状态，视为成功
+          // 准备指令重试 3 次，按错误码语义处理：
+          // - 7100054 已处于准备状态 → 视为成功
+          // - 7100110 队员未准备/准备状态已失效 → 直接重发准备
+          // - 7100150 队员不在副本队伍中/队伍解散/成员变更 → 重新 matchteam_join 后再准备
+          // - 6100090 服务器临时故障/数据同步异常 → 延迟后重试
           let prepared = false;
           for (let prepareAttempt = 0; prepareAttempt < 3 && !prepared; prepareAttempt++) {
             try {
@@ -23372,13 +23430,34 @@ const batchNightmareChallengePresets = async (silent, taskRecordIndex = -1) => {
               prepared = true;
             } catch (prepareErr) {
               const prepareMsg = prepareErr.message || String(prepareErr);
-              if (prepareMsg.includes('7100054') || prepareMsg.includes('7100150')) {
-                addLog({ time: new Date().toLocaleTimeString(), message: `[${name}] 已处于准备状态，视为已就绪`, type: 'info' });
+              if (prepareMsg.includes('7100054')) {
+                addLog({ time: new Date().toLocaleTimeString(), message: `[${name}] 已处于准备状态（7100054）`, type: 'info' });
                 prepared = true;
                 break;
               }
               if (prepareAttempt < 2) {
-                addLog({ time: new Date().toLocaleTimeString(), message: `[${name}] 准备失败(${prepareMsg})，2秒后重试...`, type: 'warning' });
+                if (prepareMsg.includes('7100150')) {
+                  // 队员不在副本队伍中/队伍解散：重新入队后再准备
+                  addLog({ time: new Date().toLocaleTimeString(), message: `[${name}] 准备失败(${prepareMsg})：不在队伍中，重新入队后重试...`, type: 'warning' });
+                  try {
+                    await tokenStore.sendMessageWithPromise(
+                      tid, 'matchteam_join', { teamId: Number(teamId) }, 10000
+                    );
+                  } catch (reJoinErr) {
+                    if (!String(reJoinErr?.message || reJoinErr).includes('7100020')) {
+                      addLog({ time: new Date().toLocaleTimeString(), message: `[${name}] 重新入队也失败: ${reJoinErr?.message || reJoinErr}`, type: 'warning' });
+                    }
+                  }
+                  if (memberRoleId) await waitForMemberRegistered(memberRoleId, name);
+                } else if (prepareMsg.includes('7100110')) {
+                  // 队员未准备/准备状态已失效：直接重发准备
+                  addLog({ time: new Date().toLocaleTimeString(), message: `[${name}] 准备失败(${prepareMsg})：准备状态已失效，重试...`, type: 'warning' });
+                } else if (prepareMsg.includes('6100090')) {
+                  // 服务器临时故障：延迟后重试
+                  addLog({ time: new Date().toLocaleTimeString(), message: `[${name}] 准备失败(${prepareMsg})：服务器临时故障，稍后重试...`, type: 'warning' });
+                } else {
+                  addLog({ time: new Date().toLocaleTimeString(), message: `[${name}] 准备失败(${prepareMsg})，2秒后重试...`, type: 'warning' });
+                }
                 await delay(2000);
               } else {
                 throw prepareErr;
@@ -23401,6 +23480,14 @@ const batchNightmareChallengePresets = async (silent, taskRecordIndex = -1) => {
         }
         await delay(500);
       }
+
+      // ✅ 修复：有队员连接失败时中止该预设（缺员开房会导致战斗异常/成员缺失），
+      //    与卡片组件 joinAndReady 的「部分成员连接失败即中止」行为对齐
+      if (failedMemberNames.length > 0) {
+        addLog({ time: new Date().toLocaleTimeString(), message: `❌ 预设「${preset.name}」有 ${failedMemberNames.length} 名队员连接失败（${failedMemberNames.join('、')}），中止本次执行`, type: 'error' });
+        clearPresetRunning(preset.id);
+        return null;
+      }
     }
 
     // 6. 获取 RoomId
@@ -23413,6 +23500,16 @@ const batchNightmareChallengePresets = async (silent, taskRecordIndex = -1) => {
         for (const tid of memberTokenIds) {
           const token = tokenStore.gameTokens.find(t => t.id === tid);
           const mName = token ? token.name : tid.slice(0, 8);
+          // ✅ 修复：connecting 状态先等待，不要重复建连
+          if (tokenStore.getWebSocketStatus(tid) === 'connecting') {
+            let wr = 0;
+            while (wr < 20) {
+              const s = tokenStore.getWebSocketStatus(tid);
+              if (s === 'connected' || s === 'disconnected' || s === 'error') break;
+              await delay(1000);
+              wr++;
+            }
+          }
           if (tokenStore.getWebSocketStatus(tid) !== 'connected') {
             tokenStore.createWebSocketConnection(tid, token.token, token.wsUrl || null).catch(() => {});
             let r = 0;
@@ -23426,7 +23523,13 @@ const batchNightmareChallengePresets = async (silent, taskRecordIndex = -1) => {
           try {
             await tokenStore.sendMessageWithPromise(tid, 'matchteam_join', { teamId: Number(teamId) }, 10000);
           } catch { /* 7100020 已在房间，忽略 */ }
-          await delay(2000); // 入房后等待登记，避免 7100110
+          // ✅ 修复：取消固定 2 秒等待，改为轮询确认入房登记完成，再发准备，消除 7100110
+          const mRoleId = token?.roleId ? String(token.roleId) : null;
+          if (mRoleId) {
+            await waitForMemberRegistered(mRoleId, mName);
+          } else {
+            await delay(2000);
+          }
           // 重新准备（3 次重试）；7100054/7100150 表示已处于准备状态，视为成功
           let ok = false;
           for (let pa = 0; pa < 3 && !ok; pa++) {
@@ -23435,7 +23538,21 @@ const batchNightmareChallengePresets = async (silent, taskRecordIndex = -1) => {
               ok = true;
             } catch (pe) {
               const peMsg = pe.message || String(pe);
-              if (peMsg.includes('7100054') || peMsg.includes('7100150')) { ok = true; break; }
+              if (peMsg.includes('7100054')) { ok = true; break; }
+              if (peMsg.includes('7100150') && mRoleId) {
+                // 队员不在副本队伍中/队伍解散：重新入队后再准备
+                addLog({ time: new Date().toLocaleTimeString(), message: `[${mName}] 补准备失败(${peMsg})：不在队伍中，重新入队后重试...`, type: 'warning' });
+                try {
+                  await tokenStore.sendMessageWithPromise(tid, 'matchteam_join', { teamId: Number(teamId) }, 10000);
+                } catch { /* 7100020 已在房间，忽略 */ }
+                await waitForMemberRegistered(mRoleId, mName);
+              } else if (peMsg.includes('7100110')) {
+                // 队员未准备/准备状态已失效：直接重发准备
+                addLog({ time: new Date().toLocaleTimeString(), message: `[${mName}] 补准备失败(${peMsg})：准备状态已失效，重试...`, type: 'warning' });
+              } else if (peMsg.includes('6100090')) {
+                // 服务器临时故障：延迟后重试
+                addLog({ time: new Date().toLocaleTimeString(), message: `[${mName}] 补准备失败(${peMsg})：服务器临时故障，稍后重试...`, type: 'warning' });
+              }
               if (pa < 2) { await delay(2000); } else { addLog({ time: new Date().toLocaleTimeString(), message: `[${mName}] 补准备失败(${pe.message || pe})`, type: 'warning' }); }
             }
           }
@@ -23445,8 +23562,72 @@ const batchNightmareChallengePresets = async (silent, taskRecordIndex = -1) => {
         }
       };
 
+      // ✅ 以队长视角查询队伍信息，确认每名队员在服务器侧的真实准备状态（prepared === 1）。
+      //    7100150 不一定是「已准备」——成员枕头不足被拒时服务器同样返回 7100150，
+      //    盲目视为成功会导致 matchteam_openteam 报 7100100（有成员未准备）且反复补准备也无效。
+      // 返回 { allPrepared, unpreparedNames }，unpreparedNames 用于提示哪些成员未真正准备。
+      const verifyMembersPrepared = async () => {
+        try {
+          const teamInfoRes = await tokenStore.sendMessageWithPromise(
+            captainTokenId, 'matchteam_getteaminfo', { teamId: Number(teamId) }, 10000
+          );
+          const base = teamInfoRes?.teamInfo?.fightRoleBase || [];
+          // ✅ prepared 字段语义（与 StarTeamCard.isMemberPrepared 对齐）：
+          //   非数字（字符串/布尔）→ truthy 即视为已准备；数字：>0 视为已准备（时间戳或 1 均可）
+          const isPrepared = (pt) => {
+            if (pt == null) return false;
+            if (typeof pt !== 'number') return !!pt;
+            return pt > 0;
+          };
+          const unpreparedNames = [];
+          for (const tid of memberTokenIds) {
+            const t = tokenStore.gameTokens.find(x => x.id === tid);
+            const rid = t?.roleId ? String(t.roleId) : '';
+            const m = rid ? base.find(b => String(b.roleId) === rid) : null;
+            // 成员未出现在队伍里、或 prepared 非真值，均视为未真正准备
+            if (!m || !isPrepared(m.prepared)) {
+              unpreparedNames.push(t?.name || rid || tid.slice(0, 8));
+            }
+          }
+          return { allPrepared: unpreparedNames.length === 0, unpreparedNames };
+        } catch (e) {
+          addLog({ time: new Date().toLocaleTimeString(), message: `验证成员准备状态失败: ${e.message || e}`, type: 'warning' });
+          return { allPrepared: false, unpreparedNames: [] };
+        }
+      };
+
+      // ✅ 修复：补准备（可能重连队员）后开房前，确认队长仍在线。
+      //    补准备期间若队长被挤下线/断开，直接 matchteam_openteam 会因「WebSocket未连接」失败，
+      //    导致本预设无谓地空转 3 次开房重试后才失败。
+      if (tokenStore.getWebSocketStatus(captainTokenId) !== 'connected') {
+        addLog({ time: new Date().toLocaleTimeString(), message: `补准备后队长连接已断开，正在重连...`, type: 'warning' });
+        await tokenStore.createWebSocketConnection(captainTokenId, captainToken.token, captainToken.wsUrl || null);
+        let cr = 0;
+        while (tokenStore.getWebSocketStatus(captainTokenId) !== 'connected' && cr < 30) {
+          await delay(1000);
+          cr++;
+        }
+      }
+      if (tokenStore.getWebSocketStatus(captainTokenId) !== 'connected') {
+        addLog({ time: new Date().toLocaleTimeString(), message: `补准备后队长重连失败，跳过预设`, type: 'error' });
+        clearPresetRunning(preset.id);
+        return null;
+      }
+
       // 等待所有队员准备状态在服务器侧生效，避免过早开房报 7100100
       await delay(2000);
+
+      // ✅ 开房前以队长视角确认每名队员真实准备状态（prepared===1），
+      //    尽早发现「7100150 假成功（如枕头不足被拒）」导致的未准备成员，避免盲目开房空转
+      if (memberTokenIds.length > 0) {
+        const check1 = await verifyMembersPrepared();
+        if (!check1.allPrepared) {
+          addLog({ time: new Date().toLocaleTimeString(), message: `开房前检测到 ${check1.unpreparedNames.length} 名成员未真正准备（${check1.unpreparedNames.join('、')}），尝试补准备...`, type: 'warning' });
+          await rePrepareMembers();
+          await delay(2000);
+        }
+      }
+
       let openOk = false;
       for (let openAttempt = 0; openAttempt < 3 && !openOk; openAttempt++) {
         try {
@@ -23454,14 +23635,40 @@ const batchNightmareChallengePresets = async (silent, taskRecordIndex = -1) => {
             captainTokenId, 'matchteam_openteam',
             { teamId: Number(teamId) }, 10000
           );
+          // ✅ 与卡片组件 openTeamAndGetRoomId 成功路径对齐：
+          //    openteam 成功即视为「开房已成功」，即使响应里 roomId 为空（异步生成）也
+          //    立即跳出循环，交由下方 `if (!roomId && captainRoleId)` 轮询 nightmare_getroleinfo，
+          //    而不是把 openOk 置 false 又去 openteam 一次（重复开房 → 7100050）。
           roomId = openResp?.roomId || openResp?.roomid || openResp?.roomInfo?.roomId || null;
-          openOk = !!roomId;
+          if (roomId) {
+            addLog({ time: new Date().toLocaleTimeString(), message: `从 openteam 响应获取 RoomId: ${roomId}`, type: 'success' });
+          } else {
+            addLog({ time: new Date().toLocaleTimeString(), message: '开房成功，等待 RoomId 生成...', type: 'info' });
+          }
+          openOk = true; // 开房已成功，跳出 openteam 循环
         } catch (err) {
           const openMsg = err.message || String(err);
           if (openAttempt < 2) {
-            if (openMsg.includes('7100050') || openMsg.includes('7100100')) {
-              addLog({ time: new Date().toLocaleTimeString(), message: `开启房间失败(${openMsg})：疑似有成员未准备，重新准备成员后重试...`, type: 'warning' });
+            if (openMsg.includes('7100050')) {
+              // ✅ 7100050 实测 =「房间已开启」（openteam 实际已生效），roomId 由服务器异步生成，
+              //    需轮询 nightmare_getroleinfo 获取。绝不能当失败反复 openteam 或重新准备——
+              //    否则会陷入「重新 join → prepare 又报 7100050/7100150 → 再 join」的死循环，永远拿不到 roomId。
+              addLog({ time: new Date().toLocaleTimeString(), message: `房间已开启（${openMsg}），停止开房，等待 RoomId 生成...`, type: 'info' });
+              openOk = true; // 标记开房已完成，跳出 openteam 循环，交由下方 roomId 轮询兜底
+              break;
+            } else if (openMsg.includes('7100100')) {
+              // ✅ 7100100 才是「有成员未准备」：补准备后再次验证，避免空转
+              addLog({ time: new Date().toLocaleTimeString(), message: `开启房间失败(${openMsg})：有成员未准备，重新准备成员后重试...`, type: 'warning' });
               await rePrepareMembers();
+              await delay(2000);
+              // ✅ 补准备后再次以队长视角验证：若仍有人未真正准备（多为枕头不足被拒），
+              //    继续开房只会重复 7100100，明确提示并中止，避免空转
+              const checkAfter = await verifyMembersPrepared();
+              if (!checkAfter.allPrepared && checkAfter.unpreparedNames.length > 0) {
+                addLog({ time: new Date().toLocaleTimeString(), message: `❌ 补准备后仍有 ${checkAfter.unpreparedNames.length} 名成员未准备（${checkAfter.unpreparedNames.join('、')}），疑似枕头不足被服务器拒绝，中止本预设`, type: 'error' });
+                clearPresetRunning(preset.id);
+                return null;
+              }
             } else {
               addLog({ time: new Date().toLocaleTimeString(), message: `开启房间失败(${openMsg})，2秒后重试...`, type: 'warning' });
             }

@@ -19,13 +19,13 @@
               title="退出确认"
               :closable="false"
               :mask-closable="false"
-              positive-text="最小化到任务栏"
+              positive-text="最小化到托盘"
               negative-text="退出程序"
               @positive-click="onWindowMinimize"
               @negative-click="onWindowExit"
             >
               <template #default>
-                <p>确定要关闭「肝王之王」吗？可最小化到任务栏后台运行，或彻底退出程序。</p>
+                <p>确定要关闭「肝王之王」吗？可最小化到托盘后台运行，或彻底退出程序。</p>
                 <n-checkbox v-model:checked="dontAskAgain" style="margin-top: 10px;">
                   不再提示（按所选动作直接执行）
                 </n-checkbox>
@@ -41,7 +41,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { darkTheme } from "naive-ui";
-import { isTauri } from "@tauri-apps/api/core";
+import { isTauri, invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useTheme } from "@/composables/useTheme";
 import { useTokenStore } from "@/stores/tokenStore";
@@ -90,12 +90,16 @@ function setupWindowCloseGuard() {
       const pref = readClosePref();
       if (pref) {
         if (pref.action === "exit") {
-          allowWindowClose = true; // 放行关闭
+          // 放行退出：通知 Rust 允许本次关闭，再关闭窗口（Rust 默认拦截关闭）
+          allowWindowClose = true;
+          invoke("request_exit")
+            .then(() => { if (tauriMainWindow) tauriMainWindow.close(); })
+            .catch(() => { if (tauriMainWindow) tauriMainWindow.close(); });
           return;
         }
-        // 默认最小化：阻止关闭并最小化到任务栏
+        // 默认最小化到托盘：阻止关闭并隐藏窗口（收进托盘，由托盘图标恢复）
         event.preventDefault();
-        if (tauriMainWindow) tauriMainWindow.minimize();
+        if (tauriMainWindow) tauriMainWindow.hide();
         return;
       }
       event.preventDefault(); // 阻止默认关闭
@@ -110,14 +114,17 @@ function setupWindowCloseGuard() {
 function onWindowMinimize() {
   if (dontAskAgain.value) saveClosePref("minimize");
   showCloseConfirm.value = false;
-  if (tauriMainWindow) tauriMainWindow.minimize();
+  if (tauriMainWindow) tauriMainWindow.hide();
 }
 
 function onWindowExit() {
   if (dontAskAgain.value) saveClosePref("exit");
   allowWindowClose = true;
   showCloseConfirm.value = false;
-  if (tauriMainWindow) tauriMainWindow.close();
+  // 通知 Rust 放行本次退出，再关闭窗口（Rust 默认拦截关闭）
+  invoke("request_exit")
+    .then(() => { if (tauriMainWindow) tauriMainWindow.close(); })
+    .catch(() => { if (tauriMainWindow) tauriMainWindow.close(); });
 }
 
 // Naive UI 主题

@@ -1,6 +1,6 @@
 [package]
 name = "肝王之王"
-version = "2.58.1"
+version = "2.58.3"
 description = "A Tauri App"
 authors = ["you"]
 license = ""
@@ -21,7 +21,7 @@ tauri-build = { version = "2.5.4", features = [] }
 log = "0.4"
 # devtools: release 版也要保留 window.open_devtools()/close_devtools()，
 # 供"开发者模式"开关在正式包里动态开关调试面板（Tauri 默认只在 debug_assertions 下编译这些方法）
-tauri = { version = "2.11.0", features = ["devtools"] }
+tauri = { version = "2.11.0", features = ["devtools", "tray-icon"] }
 tauri-plugin-log = "2"
 tauri-plugin-http = "2"
 # WebSocket 桥接（脚本网络权限）：由 Rust 侧建立真实 wss 连接，绕过页面 CSP

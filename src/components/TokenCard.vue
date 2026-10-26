@@ -413,7 +413,6 @@
             <span class="closed-tip-text">怪异塔仅在黑市周开放（每周五12点至下周四24点）</span>
           </div>
         </div>
-        <!-- 赛车状态（疯狂赛车功能已移除） -->
       </div>
 
     <!-- 每日任务进度 -->
@@ -469,7 +468,6 @@
 </template>
 
 <script setup>
-import { normalizeCars } from "@/utils/batch/carUtils.js";
 import { pickArenaTargetId, getTodayStartSec } from "@/utils/batch/connectionManager.js";
 import { createPushMapRunner } from "@/utils/batch/pushMapRunner";
 import {
@@ -518,10 +516,6 @@ const props = defineProps({
     type: Boolean,
     default: false,
   },
-  isCarExpanded: {
-    type: Boolean,
-    default: false,
-  },
   isClimbTowerExpanded: {
     type: Boolean,
     default: false,
@@ -559,7 +553,7 @@ const props = defineProps({
   },
 });
 
-const emit = defineEmits(["select", "settings", "toggleConnection", "update:isClimbTowerExpanded", "update:isWeirdTowerExpanded", "update:isCarExpanded", "update:isTowerExpanded", "drag-start", "drag-end", "drop", "drag-query", "drag-update-target", "drag-get-target"]);
+const emit = defineEmits(["select", "settings", "toggleConnection", "update:isClimbTowerExpanded", "update:isWeirdTowerExpanded", "update:isTowerExpanded", "drag-start", "drag-end", "drop", "drag-query", "drag-update-target", "drag-get-target"]);
 
 const tokenStore = useTokenStore();
 const message = useMessage();
@@ -947,30 +941,10 @@ const monthlyTask = ref({
 
 // 模块显示状态
 const isTowerExpanded = ref(props.isTowerExpanded);
-const isCarExpanded = ref(props.isCarExpanded);
 
 // 监听 props 变化
 watch(() => props.isTowerExpanded, (newValue) => {
   isTowerExpanded.value = newValue;
-});
-
-watch(() => props.isCarExpanded, (newValue) => {
-  isCarExpanded.value = newValue;
-});
-
-// 赛车状态数据
-const carStatus = ref({
-  availableCars: 0, // 可用车辆（未发车）
-  onMissionCars: 0, // 已发车但未完成
-  claimableCars: 0, // 可以收取
-  completedCars: 0, // 今日已完成
-  totalCars: 0, // 总车辆数
-  cars: [], // 每个车辆的详细状态
-  isLoading: false, // 加载状态
-  sendCnt: 0, // 今日已发车次数（carDataMap.length）
-  remainingSends: 4, // 今日还能发车次数（4 - sendCnt接口值）
-  successRaidCnt: 0, // 今日已成功领取次数
-  refreshTickets: 0, // 刷新券剩余数量
 });
 
 // 残卷状态数据
@@ -1153,8 +1127,6 @@ const saveCardStatus = async () => {
       weirdTowerData: weirdTowerData.value,
       // 换皮闯关
       towerInfo: towerInfo.value,
-      // 赛车状态
-      carStatus: carStatus.value,
       // 保存时间（只在真正保存时更新）
       savedAt: new Date().toISOString(),
     };
@@ -1248,10 +1220,6 @@ const restoreCardStatus = async () => {
     if (statusData.towerInfo) {
       towerInfo.value = { ...towerInfo.value, ...statusData.towerInfo };
     }
-    if (statusData.carStatus) {
-      carStatus.value = { ...carStatus.value, ...statusData.carStatus };
-    }
-
     const env = storage.getEnvironment();
     console.log(`[${env}] 卡片状态恢复成功`);
   } catch (error) {
@@ -1316,7 +1284,6 @@ watch([
   towerData,
   weirdTowerData,
   towerInfo,
-  carStatus,
 ], async () => {
   // 清除之前的定时器
   if (saveTimer) {
@@ -1674,149 +1641,6 @@ const doSyncGameData = () => {
     }
   }
 
-  // 四小时毫秒数
-  const FOUR_HOURS_MS = 4 * 60 * 60 * 1000;
-
-  // 计算车辆剩余时间
-  const calculateRemainingTime = (car) => {
-    const sendAt = Number(car?.sendAt || 0);
-    if (!sendAt)
-      return 0;
-    const sendAtMs = sendAt < 1e12 ? sendAt * 1000 : sendAt;
-    const remainingMs = sendAtMs + FOUR_HOURS_MS - Date.now();
-    return Math.max(0, Math.floor(remainingMs / 1000));
-  };
-
-  // 获取车辆状态文本
-  const getCarStatusText = (car) => {
-    const sendAt = Number(car?.sendAt || 0);
-    if (!sendAt) {
-      return "未发车";
-    }
-
-    const remainingTime = calculateRemainingTime(car);
-    if (remainingTime > 0) {
-      return "已发车";
-    } else {
-      return "可收取";
-    }
-  };
-
-  // 格式化剩余时间为 HH:MM:SS
-  const formatRemainingTime = (seconds) => {
-    if (seconds <= 0)
-      return "00:00:00";
-
-    const hours = Math.floor(seconds / 3600);
-    const minutes = Math.floor((seconds % 3600) / 60);
-    const secs = seconds % 60;
-
-    return `${hours.toString().padStart(2, "0")}:${minutes.toString().padStart(2, "0")}:${secs.toString().padStart(2, "0")}`;
-  };
-
-  // 同步赛车状态数据
-  if (tokenGameData.value?.carInfo) {
-    const carInfo = tokenGameData.value.carInfo;
-
-    // 使用normalizeCars函数标准化赛车数据，与疯狂赛车模块保持一致
-    const carList = normalizeCars(carInfo?.body ?? carInfo);
-
-    // 提取发车次数数据（需在车辆状态处理之前计算，用于判断已完成状态）
-    const body = carInfo?.body || carInfo;
-    const roleCar = body?.roleCar || body?.rolecar || {};
-    const sendCnt = Number(roleCar?.sendCnt || roleCar?.sendcnt || 0);
-    const sendCntResetTime = Number(roleCar?.sendCntResetTime || roleCar?.sendcntresettime || 0); // 秒级时间戳
-    const successRaidCnt = Number(roleCar?.successRaidCnt || roleCar?.successraidcnt || 0); // 今日已成功领取次数
-    // sendCnt必须配合sendCntResetTime判断是否跨天，才能确定是今日发车数
-    const todayStart = Math.floor(new Date().setHours(0, 0, 0, 0) / 1000); // 今日0点（秒）
-    const todaySends = sendCntResetTime >= todayStart ? sendCnt : 0; // 跨天则为0
-    const dailyLimit = 4;
-    const remainingSends = Math.max(0, dailyLimit - todaySends); // 今日还能发车次数
-
-    // 处理每个车辆的状态
-    const cars = carList.map((car, index) => {
-      const sendAt = Number(car?.sendAt || car?.sendat || 0);
-      const remainingTime = calculateRemainingTime(car);
-
-      // 判断状态：
-      // - sendAt > 0 且有剩余时间 → 已发车（任务中）
-      // - sendAt > 0 且无剩余时间 → 可收取
-      // - sendAt == 0 且 index < todaySends → 已完成（发车后已收回）
-      // - sendAt == 0 且 index >= todaySends → 未发车
-      let isOnMission = false;
-      let isClaimable = false;
-      let isCompleted = false;
-      let isAvailable = false;
-      let status;
-
-      if (sendAt) {
-        if (remainingTime > 0) {
-          isOnMission = true;
-          status = "已发车";
-        } else {
-          isClaimable = true;
-          status = "可收取";
-        }
-      } else if (index < todaySends) {
-        isCompleted = true;
-        status = "已完成";
-      } else {
-        isAvailable = true;
-        status = "未发车";
-      }
-
-      return {
-        id: car?.id || index + 1,
-        status,
-        remainingTime,
-        formattedTime: formatRemainingTime(remainingTime),
-        isAvailable,
-        isOnMission,
-        isClaimable,
-        isCompleted,
-      };
-    });
-
-    // 计算各种状态的车辆数量
-    const totalCars = carList.length;
-    const onMissionCount = cars.filter((c) => c.isOnMission).length;
-    const claimableCount = cars.filter((c) => c.isClaimable).length;
-        
-    // 提取刷新卷数量（道具ID 35002）
-    const refreshTickets = Number(tokenGameData.value?.roleInfo?.role?.items?.[35002]?.quantity || 0);
-        
-    const availableCars = cars.filter((car) => car.isAvailable).length;
-    const completedCars = cars.filter((car) => car.isCompleted).length;
-        
-    carStatus.value = {
-      availableCars,
-      onMissionCars: onMissionCount,
-      claimableCars: claimableCount,
-      completedCars,
-      totalCars,
-      cars,
-      sendCnt: todaySends,        // 今日已发车次数（carDataMap.length）
-      remainingSends,              // 今日还能发车次数（4 - sendCnt接口值）
-      successRaidCnt,              // 今日已成功领取次数
-      refreshTickets,
-    };
-  } else {
-    // 当没有赛车数据时，重置状态
-    carStatus.value = {
-      availableCars: 0,
-      onMissionCars: 0,
-      claimableCars: 0,
-      completedCars: 0,
-      totalCars: 0,
-      cars: [],
-      isLoading: false,
-      sendCnt: 0,
-      remainingSends: 4,
-      successRaidCnt: 0,
-      refreshTickets: 0,
-    };
-  }
-
   // 同步换皮闯关数据（仅在活动开放时同步）
   if (tokenGameData.value?.towerInfo) {
     const towerData = tokenGameData.value.towerInfo;
@@ -1897,19 +1721,6 @@ watch(() => props.token.id, (newTokenId, oldTokenId) => {
       fishTarget: 320,
       arenaTarget: 240,
       totalProgress: 0,
-    };
-    carStatus.value = {
-      availableCars: 0,
-      onMissionCars: 0,
-      claimableCars: 0,
-      completedCars: 0,
-      totalCars: 0,
-      cars: [],
-      isLoading: false,
-      sendCnt: 0,
-      remainingSends: 4,
-      successRaidCnt: 0,
-      refreshTickets: 0,
     };
     towerInfo.value = {
       actId: null,
@@ -2363,28 +2174,6 @@ watch(() => tokenGameData.value?.nmextInfo, (nmextInfo) => {
   }
 }, { deep: true });
 
-// 刷新赛车状态（仅在周一、周二、周三获取）
-const refreshCarInfo = async () => {
-  // 判断是否是周一、周二、周三
-  const now = new Date();
-  const dayOfWeek = now.getDay(); // 0-6 (周日-周六)
-  const isAllowedDay = dayOfWeek >= 1 && dayOfWeek <= 3; // 周一(1)、周二(2)、周三(3)
-
-  if (!isAllowedDay) {
-    console.log("[CarStatus] 今天不是周一到周三,跳过获取赛车状态");
-    return;
-  }
-
-  try {
-    carStatus.value.isLoading = true;
-    await tokenStore.sendGameMessage(props.token.id, "car_getrolecar", {}, { usePromise: true, timeout: 10000 });
-  } catch (error) {
-    console.error("获取赛车状态失败:", error);
-  } finally {
-    carStatus.value.isLoading = false;
-  }
-};
-
 // 加载竞技场排名
 const loadArenaRank = async () => {
   try {
@@ -2686,7 +2475,6 @@ watch(() => isConnected.value, (connected) => {
       if (isConnected.value) {
         // 换皮闯关：始终尝试获取，由组件判断是否有效
         refreshTowerInfo();
-        refreshCarInfo();
         // 怪异塔：只在黑市周开放时获取
         refreshWeirdTowerData();
         // 十殿阎罗通关等级
@@ -4804,8 +4592,6 @@ const startOneClickAnswer = async () => {
   }
 };
 
-// 处理车辆点击事件（智能发车/领取奖励）—— 疯狂赛车功能已移除，逻辑随 ClubCarKing / tasksCar 一并删除
-
 // 处理挂机操作 - 使用与批量领取挂机相同的逻辑
 const handleHangUp = async () => {
   if (!isConnected.value && !isConnecting.value) {
@@ -4988,12 +4774,6 @@ const toggleClimbTower = () => {
 const toggleWeirdTower = () => {
   weirdTowerData.value.isExpanded = !weirdTowerData.value.isExpanded;
   emit("update:isWeirdTowerExpanded", weirdTowerData.value.isExpanded);
-};
-
-// 切换赛车展开状态
-const toggleCar = () => {
-  isCarExpanded.value = !isCarExpanded.value;
-  emit("update:isCarExpanded", isCarExpanded.value);
 };
 
 // 切换换皮闯关展开状态

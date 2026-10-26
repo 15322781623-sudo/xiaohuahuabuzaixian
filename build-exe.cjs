@@ -133,6 +133,53 @@ function ensureYybService() {
   }
 }
 
+// ========== 代理隧道服务 (xyzw-proxy-tunnel) ==========
+// 确保本地代理隧道服务 xyzw-proxy-tunnel.exe 存在，缺失时用便携 Go 构建。
+// 该服务与 yyb-go 一样随 EXE 分发，由 Rust 侧自动拉起（监听 127.0.0.1:1810）。
+// 返回 true 表示随包分发；--no-proxy-tunnel 或无 Go 工具链且无已有 exe 时返回 false。
+function ensureProxyTunnel() {
+  logStep('4.6', '检查代理隧道服务 (xyzw-proxy-tunnel)');
+
+  if (args.includes('--no-proxy-tunnel')) {
+    log('按 --no-proxy-tunnel 参数跳过代理隧道服务打包', 'warn');
+    return false;
+  }
+
+  const srcDir = path.join(ROOT_DIR, 'proxy-tunnel-go');
+  const outExe = path.join(srcDir, 'xyzw-proxy-tunnel.exe');
+  if (fs.existsSync(outExe)) {
+    log('xyzw-proxy-tunnel.exe 已存在，将随 EXE 一同分发', 'success');
+    return true;
+  }
+
+  const goBin = path.join(ROOT_DIR, '.tools', 'go', 'bin', 'go.exe');
+  if (!fs.existsSync(goBin)) {
+    log('未找到 xyzw-proxy-tunnel.exe 且无便携 Go 工具链（.tools/go），本次打包不包含代理隧道服务', 'warn');
+    log('如需包含：先运行 go build -o xyzw-proxy-tunnel.exe ./proxy-tunnel-go 或安装便携 Go', 'warn');
+    return false;
+  }
+
+  log('正在构建 xyzw-proxy-tunnel...', 'info');
+  try {
+    execSync(`"${goBin}" build -ldflags "-s -w" -o xyzw-proxy-tunnel.exe .`, {
+      cwd: srcDir,
+      stdio: 'inherit',
+      env: {
+        ...process.env,
+        GOCACHE: path.join(ROOT_DIR, '.tools', 'gocache'),
+        GOPATH: path.join(ROOT_DIR, '.tools', 'gopath'),
+        GOPROXY: 'https://goproxy.cn,direct',
+        CGO_ENABLED: '0',
+      },
+    });
+    log('xyzw-proxy-tunnel 构建完成', 'success');
+    return true;
+  } catch (error) {
+    log(`xyzw-proxy-tunnel 构建失败，可使用 --no-proxy-tunnel 跳过 (${error.message})`, 'error');
+    process.exit(1);
+  }
+}
+
 // ========== sing-box 内核 ==========
 // 自动下载 sing-box 内核（ss/vmess/vless/trojan 等协议经它转成本地 SOCKS5 所需）。
 // 复用 scripts/fetch-singbox.cjs --exe：下载到项目根目录并复制到 Go 隧道 exe 同目录。
@@ -181,7 +228,7 @@ function copySingBoxNextToExe(withSingBox) {
 }
 
 // ========== Tauri 构建 ==========
-function buildTauri(withYyb, withSingBox) {
+function buildTauri(withYyb, withSingBox, withProxyTunnel) {
   logStep('5', '开始构建 Tauri EXE');
 
   let buildCmd = isDebug ? 'tauri build --debug' : 'tauri build';
@@ -195,6 +242,7 @@ function buildTauri(withYyb, withSingBox) {
   const resources = {};
   if (withYyb) resources['../yyb_go.rar/yyb-go.exe'] = 'yyb-go.exe';
   if (withSingBox) resources['../sing-box.exe'] = 'sing-box.exe';
+  if (withProxyTunnel) resources['../proxy-tunnel-go/xyzw-proxy-tunnel.exe'] = 'xyzw-proxy-tunnel.exe';
   override.bundle = { resources };
 
   const overridePath = path.join(ROOT_DIR, '.tools', 'tauri-exe-override.json');
@@ -207,6 +255,19 @@ function buildTauri(withYyb, withSingBox) {
     process.exit(1);
   })();
   log('Tauri EXE 构建完成', 'success');
+}
+
+// 复制 xyzw-proxy-tunnel.exe 到 EXE 产物同目录（直接运行 target/release 主程序时能被自动启动逻辑找到）
+function copyProxyTunnelNextToExe(withProxyTunnel) {
+  if (!withProxyTunnel) return;
+  const src = path.join(ROOT_DIR, 'proxy-tunnel-go', 'xyzw-proxy-tunnel.exe');
+  const dest = path.join(ROOT_DIR, 'src-tauri', 'target', BUILD_TYPE, 'xyzw-proxy-tunnel.exe');
+  try {
+    fs.copyFileSync(src, dest);
+    log(`xyzw-proxy-tunnel.exe 已复制到 ${dest}`, 'success');
+  } catch (e) {
+    log(`复制 xyzw-proxy-tunnel.exe 到产物目录失败: ${e.message}`, 'warn');
+  }
 }
 
 // 复制 yyb-go.exe 到 EXE 产物同目录（直接运行 target/release 主程序时能被自动启动逻辑找到）
@@ -289,14 +350,20 @@ async function main() {
     // 确保 sing-box 内核可用（自动下载，可降级）
     const withSingBox = ensureSingBox();
 
+    // 确保代理隧道服务可用（编译，可降级）
+    const withProxyTunnel = ensureProxyTunnel();
+
     // 构建 Tauri
-    buildTauri(withYyb, withSingBox);
+    buildTauri(withYyb, withSingBox, withProxyTunnel);
 
     // 复制应用宝服务到产物目录
     copyYybNextToExe(withYyb);
 
     // 复制 sing-box 内核到产物目录
     copySingBoxNextToExe(withSingBox);
+
+    // 复制代理隧道服务到产物目录
+    copyProxyTunnelNextToExe(withProxyTunnel);
 
     // 显示结果
     showBuildResult();

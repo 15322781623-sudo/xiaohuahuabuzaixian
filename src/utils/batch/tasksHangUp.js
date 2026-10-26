@@ -1240,8 +1240,11 @@ export function createTasksHangUp(deps) {
               || presetTeamRes?.presetTeamInfo
               || presetTeamRes?.presetTeamMap
               || {};
-          // 优先使用批量设置中的竞技阵容，未配置时回退到队伍1；若该队伍无阵容则取第一个有阵容的队伍
-          const preferFormation = batchSettings.arenaFormation || 1;
+          // 优先使用批量设置中的竞技阵容（0=跟随当前出战阵容→useTeamId），未配置时回退到队伍1；若该队伍无阵容则取第一个有阵容的队伍
+          const hangupUseTeamId = Number(presetTeamRes?.presetTeamInfo?.useTeamId) || 1;
+          const preferFormation = Number(batchSettings.arenaFormation) >= 1
+            ? Number(batchSettings.arenaFormation)
+            : (Number(batchSettings.arenaFormation) === 0 ? hangupUseTeamId : 1);
           let teamData = presetInfo[String(preferFormation)] || presetInfo[preferFormation] || {};
           if (!teamData?.teamInfo || Object.keys(teamData.teamInfo).length === 0) {
             const firstValid = Object.entries(presetInfo).find(([, t]) => t?.teamInfo && Object.keys(t.teamInfo).length > 0);

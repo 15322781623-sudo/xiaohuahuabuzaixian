@@ -338,8 +338,14 @@ export function createTasksTower(deps) {
           type: "info",
         });
 
-        // 切换阵容
-        if (originalFormation !== tokenSettings.towerFormation) {
+        // 切换阵容（0 = 跟随当前出战阵容，无需切换）
+        if (Number(tokenSettings.towerFormation) < 1) {
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `爬塔阵容配置为跟随当前出战阵容（当前阵容${originalFormation}），无需切换`,
+            type: "info",
+          });
+        } else if (originalFormation !== tokenSettings.towerFormation) {
           await callWithRetry(tokenId, "presetteam_saveteam", { teamId: tokenSettings.towerFormation });
           isSwitched = true;
           addLog({
@@ -817,7 +823,14 @@ export function createTasksTower(deps) {
             type: "info",
           });
 
-          if (originalFormation !== tokenSettings.towerFormation) {
+          if (Number(tokenSettings.towerFormation) < 1) {
+            // 0 = 跟随当前出战阵容，无需切换
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `爬塔阵容配置为跟随当前出战阵容（当前阵容${originalFormation}），无需切换`,
+              type: "info",
+            });
+          } else if (originalFormation !== tokenSettings.towerFormation) {
             await callWithRetry(tokenId, "presetteam_saveteam", { teamId: tokenSettings.towerFormation });
             isSwitched = true;
             addLog({

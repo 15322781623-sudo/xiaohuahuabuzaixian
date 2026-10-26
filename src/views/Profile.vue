@@ -109,7 +109,7 @@
           </a-form-item>
           <a-form-item v-if="isTauriEnv" label="窗口关闭行为">
             <n-radio-group v-model:value="closeAction">
-              <n-radio value="minimize">最小化到任务栏</n-radio>
+              <n-radio value="minimize">最小化到托盘</n-radio>
               <n-radio value="exit">退出程序</n-radio>
             </n-radio-group>
             <template #extra> 点击窗口关闭按钮（X）时的默认动作 </template>
