@@ -122,6 +122,15 @@ const ERROR_MESSAGES = new Map([
   ['200370', '已领取完累抽奖励'],  // ✅ 累抽奖励已领取
 ]);
 
+/**
+ * 仅做文案友好化的错误码：不进入「可忽略错误」名单。
+ * 与 ERROR_MESSAGES 的区别：命中这里的错误仍会被调用方感知为失败（保留「xxx - 失败: ...」日志、
+ * 仍向上抛出），只是把「服务器错误: 200320 - 未知错误」换成人能看懂的原因。
+ */
+const FRIENDLY_ONLY_MESSAGES = new Map([
+  ['200320', '当前不在开放时间内，无法进行。'],  // 俱乐部BOSS 等玩法非开放时段
+]);
+
 // 上下文错误文案
 const CONTEXT_ERRORS = {
   dreamWorld: { '200160': '该账号未达到关卡无法解锁梦境' },
@@ -157,6 +166,7 @@ const DEFAULT_SETTINGS = {
   arenaEnable: true,
   claimHangUp: true,
   claimEmail: true,
+  clubSignin: true, // 每日俱乐部签到（可在账号设置「功能开关」关闭）
   blackMarketPurchase: true,
   purchaseList: [],
   purchaseDiscounts: {},
@@ -191,7 +201,12 @@ const getFriendlyError = (error, context = '') => {
   if (context && CONTEXT_ERRORS[context]?.[code]) {
     return CONTEXT_ERRORS[context][code];
   }
-  
+
+  // 仅友好化文案（例如 200320：当前不在开放时间内）
+  if (FRIENDLY_ONLY_MESSAGES.has(code)) {
+    return FRIENDLY_ONLY_MESSAGES.get(code);
+  }
+
   // 检查通用错误
   if (ERROR_MESSAGES.has(code)) {
     return ERROR_MESSAGES.get(code);
@@ -493,7 +508,10 @@ export class DailyTaskRunner {
     // ✅ 使用高级配置获取超时时间
     const actualTimeout = timeout || this.getTimeout(cmd);
 
-    const MAX_RETRIES = 3;
+    // ✅ 连接类错误最多重试 1 次（原先沿用 3 次）：
+    //    每次重试都会走 ensureConnection → attemptTokenRefresh，再叠加任务项重试与
+    //    runStreaming 的账号补跑，就会表现成「一直重复连接 + 一直刷新 Token」，账号迟迟不判失败、不跳过。
+    const MAX_CONNECTION_RETRIES = 1;
 
     try {
       // 确保连接
@@ -537,9 +555,9 @@ export class DailyTaskRunner {
         throw error;
       }
       
-      // ✅ 连接错误重试（最多 MAX_RETRIES 次，间隔 2 秒）
-      if (isConnectionError(error) && retryCount < MAX_RETRIES && !options.noRetry) {
-        if (!silent) this.warn(`[连接错误] ${description}，2秒后重试 (${retryCount + 1}/${MAX_RETRIES})`);
+      // ✅ 连接错误重试（最多 MAX_CONNECTION_RETRIES 次，间隔 2 秒）
+      if (isConnectionError(error) && retryCount < MAX_CONNECTION_RETRIES && !options.noRetry) {
+        if (!silent) this.warn(`[连接错误] ${description}，2秒后重试 (${retryCount + 1}/${MAX_CONNECTION_RETRIES})`);
         await delay(2000);
         return this.sendCommand(cmd, params, { ...options, retryCount: retryCount + 1 });
       }
@@ -554,6 +572,11 @@ export class DailyTaskRunner {
           this.info(friendlyMsg);
         }
         return { success: true, silent: true };
+      }
+
+      // ✅ 连接类错误重试用尽：明确提示已跳过，避免看起来像「卡在这一步不动」
+      if (isConnectionError(error) && !silent) {
+        this.warn('连接无法恢复，跳过该账号剩余任务（本轮不再重试连接）');
       }
 
       // 记录错误
@@ -1051,8 +1074,10 @@ export class DailyTaskRunner {
   buildFixedRewardTasks() {
     const tasks = [];
 
-    // 俱乐部签到
-    tasks.push(() => this.sendCommandSafe('legion_signin', {}, { description: '俱乐部' }));
+    // 俱乐部签到（账号设置「功能开关 → 俱乐部签到」可关闭）
+    if (this.settings.clubSignin !== false) {
+      tasks.push(() => this.sendCommandSafe('legion_signin', {}, { description: '俱乐部' }));
+    }
 
     // 各类礼包
     const rewards = [

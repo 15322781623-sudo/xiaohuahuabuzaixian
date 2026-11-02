@@ -166,6 +166,10 @@
               <n-switch v-model:value="settings.claimEmail" size="small" />
             </div>
             <div class="st-switch-item">
+              <span class="st-switch-text">俱乐部签到</span>
+              <n-switch v-model:value="settings.clubSignin" size="small" />
+            </div>
+            <div class="st-switch-item">
               <span class="st-switch-text">黑市购买</span>
               <n-switch v-model:value="settings.blackMarketPurchase" size="small" />
             </div>
@@ -307,6 +311,7 @@ const settings = reactive({
   arenaFightCount: 3,
   claimHangUp: true,
   claimEmail: true,
+  clubSignin: true, // 每日俱乐部签到（可在「功能开关」关闭）
   blackMarketPurchase: true,
   purchaseList: [],
   purchaseDiscounts: {},

@@ -1444,20 +1444,26 @@ export function createTasksArena(deps) {
           const myMonthInfo = act.myMonthInfo || {};
           const fishNum = Number(myMonthInfo?.["2"]?.num || 0);
 
-          // ✅ 预检：普通鱼竿数量是否足够完成月度达标（优先判断，不足则跳过）
-          let role = tokenStore.getTokenGameData(tokenId)?.roleInfo?.role;
+          // ✅ 预检：实时拉取本账号角色（不依赖批量缓存，避免读到其他账号/过期库存误判"鱼竿充足"）
+          // 普通鱼竿=itemId 1011；黄金鱼竿(金鱼杆)=itemId 1012。本功能只用普通鱼竿，黄金鱼竿一根都不碰。
+          const roleInfo = await tokenStore.sendGetRoleInfo(tokenId);
+          const role = roleInfo?.role;
           if (!role) {
-            try {
-              const roleInfo = await tokenStore.sendGetRoleInfo(tokenId);
-              role = roleInfo?.role;
-            } catch (e) { /* ignore */ }
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `${token.name} 获取角色信息失败，跳过钓鱼补齐`,
+              type: "error",
+            });
+            tokenStatus.value[tokenId] = "failed";
+            return;
           }
           const rodCount = role?.items?.[1011]?.quantity || 0;
+          const goldCount = role?.items?.[1012]?.quantity || 0;
           const remainingToFull = FISH_TARGET - fishNum;
 
           addLog({
             time: new Date().toLocaleTimeString(),
-            message: `🎣 ${token.name} 普通鱼竿库存: ${rodCount}，当前进度: ${fishNum}/${FISH_TARGET}，尚需: ${remainingToFull}`,
+            message: `🎣 ${token.name} 普通鱼竿库存: ${rodCount}（黄金鱼竿 ${goldCount}，本次不会使用），当前进度: ${fishNum}/${FISH_TARGET}，尚需: ${remainingToFull}`,
             type: "info",
           });
 
@@ -1577,19 +1583,36 @@ export function createTasksArena(deps) {
             type: "info",
           });
 
-          // 检查普通鱼竿 (ID: 1011) - rodCount 已在预检中获取
+          // 付费钓鱼：严格按「实时普通鱼竿库存(1011)」限流，耗尽即停；黄金鱼竿(1012)一根都不碰
+          // 付费前再实时确认一次库存（预检快照可能已过期）
+          let liveRole = role;
+          try {
+            const fresh = await tokenStore.sendMessageWithPromise(tokenId, "role_getroleinfo", {}, 10000);
+            liveRole = fresh?.role || fresh?.data?.role || role;
+          } catch (e) { /* 用预检 role */ }
+          let liveRodCount = liveRole?.items?.[1011]?.quantity || 0;
+          let liveGoldCount = liveRole?.items?.[1012]?.quantity || 0;
 
-          if (rodCount < remaining) {
+          if (liveRodCount < remaining) {
             addLog({
               time: new Date().toLocaleTimeString(),
-              message: `${token.name} 普通鱼竿不足 (${rodCount} < ${remaining})，将仅使用现有鱼竿`,
+              message: `${token.name} 普通鱼竿不足 (${liveRodCount} < ${remaining})，将仅使用现有鱼竿 ${liveRodCount} 次，不动黄金鱼竿`,
               type: "warning",
             });
-            remaining = rodCount;
+            remaining = liveRodCount;
           }
 
+          let checked = 0;
           while (remaining > 0 && !shouldStop.value) {
-            const batch = Math.min(10, remaining);
+            const batch = Math.min(10, remaining, liveRodCount);
+            if (batch <= 0) {
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `${token.name} 普通鱼竿已用完，停止钓鱼（黄金鱼竿不消耗）`,
+                type: "warning",
+              });
+              break;
+            }
             try {
               await tokenStore.sendMessageWithPromise(
                 tokenId,
@@ -1599,30 +1622,38 @@ export function createTasksArena(deps) {
               );
               addLog({
                 time: new Date().toLocaleTimeString(),
-                message: `${token.name} 完成 ${batch} 次付费钓鱼`,
+                message: `${token.name} 完成 ${batch} 次付费钓鱼（普通鱼竿）`,
                 type: "info",
               });
               remaining -= batch;
+              liveRodCount -= batch;
+              checked += 1;
 
-              // 每钓鱼5轮（50次）后，重新获取角色信息，校验鱼竿数量
-              if (remaining > 0 && batch >= 10 && remaining % 50 === 0) {
+              // 每 5 批（约 50 次）复检库存 + 黄金鱼竿保护
+              if (remaining > 0 && checked % 5 === 0) {
                 try {
-                  const roleRes = await tokenStore.sendMessageWithPromise(
-                    tokenId,
-                    "role_getroleinfo",
-                    {},
-                    10000,
-                  );
-                  const currentRole = roleRes?.role || roleRes?.data?.role;
-                  if (currentRole) {
-                    const currentRodCount = currentRole.items?.[1011]?.quantity || 0;
-                    if (currentRodCount < remaining) {
+                  const fresh = await tokenStore.sendMessageWithPromise(tokenId, "role_getroleinfo", {}, 10000);
+                  const r2 = fresh?.role || fresh?.data?.role;
+                  if (r2) {
+                    const rc = r2.items?.[1011]?.quantity || 0;
+                    const gc = r2.items?.[1012]?.quantity || 0;
+                    if (gc < liveGoldCount) {
                       addLog({
                         time: new Date().toLocaleTimeString(),
-                        message: `${token.name} 同步后发现鱼竿不足 (${currentRodCount} < ${remaining})，调整目标`,
+                        message: `⚠️ ${token.name} 检测到黄金鱼竿被消耗 (${liveGoldCount} → ${gc})，已立即停止`,
+                        type: "error",
+                      });
+                      break;
+                    }
+                    liveRodCount = rc;
+                    liveGoldCount = gc;
+                    if (liveRodCount < remaining) {
+                      addLog({
+                        time: new Date().toLocaleTimeString(),
+                        message: `${token.name} 同步发现普通鱼竿不足 (${liveRodCount} < ${remaining})，调整目标`,
                         type: "warning",
                       });
-                      remaining = currentRodCount;
+                      remaining = liveRodCount;
                     }
                   }
                 } catch (e) {

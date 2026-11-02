@@ -234,6 +234,7 @@ export const defaultSettings = {
   arenaEnable: true,
   claimHangUp: true,
   claimEmail: true,
+  clubSignin: true, // 每日俱乐部签到（可在账号设置「功能开关」关闭）
   blackMarketPurchase: true,
   purchaseList: [],
   purchaseDiscounts: {},
@@ -303,6 +304,7 @@ export const defaultTemplate = {
   arenaEnable: true,
   claimHangUp: true,
   claimEmail: true,
+  clubSignin: true, // 每日俱乐部签到（可在账号设置「功能开关」关闭）
   blackMarketPurchase: true,
   purchaseList: [],
   purchaseDiscounts: {},

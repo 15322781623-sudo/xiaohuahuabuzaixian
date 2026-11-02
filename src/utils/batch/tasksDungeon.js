@@ -24,6 +24,7 @@ export function createTasksDungeon(deps) {
     connectionQueue,
     batchSettings,
     tokenStore,
+    loadSettings, // 账号级设置（daily-settings:<tokenId>），用于按账号读取灯神/深海预设阵容
     addLog,
     message,
     currentRunningTokenId,
@@ -559,10 +560,19 @@ export function createTasksDungeon(deps) {
       return;
     }
     // 0 = 跟随当前出战阵容（读取 presetteam_getinfo 的 useTeamId 对应预设）
+    // ⚠️ formation 只是"兜底值"：真正的阵容必须按账号读各自 daily-settings，
+    //    否则批量跑多个账号时会全部套用调用方（页面全局 currentSettings）里最后打开的那个账号的配置，
+    //    表现为「账号设置里布阵 2，执行时却用阵容 3」。
     const reqFormation = Math.floor(Number(formation));
     const targetFormation = reqFormation >= 0 && reqFormation <= 6 ? reqFormation : 1;
-    const formationLabel = targetFormation > 0 ? `预设阵容${targetFormation}` : "当前出战阵容";
+    const formationLabelOf = (v) => (v > 0 ? `预设阵容${v}` : "当前出战阵容");
     const targetGenieNames = targetGenieIds.map((g) => GENIE_NAMES[g]).join("、");
+    // 读取账号自己的阵容配置（0-6 合法；非法/缺失返回 null → 用兜底值）
+    const pickFormation = (raw) => {
+      if (raw === null || raw === undefined || raw === "") return null;
+      const n = Math.floor(Number(raw));
+      return n >= 0 && n <= 6 ? n : null;
+    };
 
     isRunning.value = true;
     shouldStop.value = false;
@@ -576,6 +586,17 @@ export function createTasksDungeon(deps) {
         return;
       tokenStatus.value[tokenId] = "running";
       const token = tokens.value.find((t) => t.id === tokenId);
+      // ✅ 按账号读取阵容：灯神用 genieFormation，深海(genieId=5)用独立的 deepSeaFormation，
+      //    只有账号设置里缺失/非法时才回退到调用方传入的 formation（兼容手动执行时的显式指定）
+      let accSettings = {};
+      try {
+        accSettings = (loadSettings ? loadSettings(tokenId) : null) || {};
+      } catch (_) { accSettings = {}; }
+      const accGenieFormation = pickFormation(accSettings.genieFormation);
+      const accDeepSeaFormation = pickFormation(accSettings.deepSeaFormation);
+      const formationForGenie = (genieId) => (genieId === 5
+        ? (accDeepSeaFormation ?? targetFormation)
+        : (accGenieFormation ?? targetFormation));
       try {
         addLog({
           time: new Date().toLocaleTimeString(),
@@ -662,7 +683,7 @@ export function createTasksDungeon(deps) {
         // （仅发 getinfo 可能读到旧数据），需要"切换保存"动作触发服务器把账号最新预设同步到当前会话，
         // 这与「游戏功能→阵容卡片→刷新数据」的内部逻辑一致（getinfo→saveteam 切到其他槽→切回原槽→再 getinfo）。
         // 因此挑战开始时先执行一次该刷新机制，并在每个势力开始前重读一次，批量运行期间游戏端修改阵容也能被感知。
-        const loadPresetTeam = async () => {
+        const loadPresetTeam = async (formationForLoad = targetFormation) => {
           const presetTeamRes = await tokenStore.sendMessageWithPromise(
             tokenId,
             "presetteam_getinfo",
@@ -676,7 +697,8 @@ export function createTasksDungeon(deps) {
             || {};
           // 0=跟随当前出战阵容：使用服务器标记的当前出战队伍（useTeamId）
           const useTeamId = Number(presetTeamRes?.presetTeamInfo?.useTeamId) || 1;
-          const effTeamId = targetFormation > 0 ? targetFormation : useTeamId;
+          // ✅ 用调用方传入的"本次实际阵容"（按账号配置解析得到），不再闭包外层的全局值
+          const effTeamId = formationForLoad > 0 ? formationForLoad : useTeamId;
           let teamData = presetInfo[String(effTeamId)] || presetInfo[effTeamId] || {};
           if (!teamData?.teamInfo || Object.keys(teamData.teamInfo).length === 0) {
             // 目标队伍为空时回退到第一个有阵容的队伍
@@ -759,12 +781,15 @@ export function createTasksDungeon(deps) {
         if (shouldStop.value)
           return;
 
-        let { lordWeaponId, battleTeam } = await loadPresetTeam();
+        // ✅ 按该账号的配置决定本次使用的阵容（深海独立配置），不再统一用页面全局值
+        const firstFormation = formationForGenie(targetGenieIds[0]);
+        const firstFormationLabel = formationLabelOf(firstFormation);
+        let { lordWeaponId, battleTeam } = await loadPresetTeam(firstFormation);
 
         if (Object.keys(battleTeam).length === 0) {
           addLog({
             time: new Date().toLocaleTimeString(),
-            message: `⚠️ ${token.name} 未获取到有效上阵阵容（${formationLabel}），跳过灯神挑战`,
+            message: `⚠️ ${token.name} 未获取到有效上阵阵容（${firstFormationLabel}），跳过灯神挑战`,
             type: "warning",
           });
           tokenStatus.value[tokenId] = "completed";
@@ -781,10 +806,13 @@ export function createTasksDungeon(deps) {
           const isDeepSea = genieId === 5;
           const periodLabel = isDeepSea ? "本周" : "今日";
           const periodLimit = isDeepSea ? weeklyLimit : dailyLimit;
+          // ✅ 该势力的实际阵容：深海读账号的"深海预设阵容"，魏蜀吴群读"灯神预设阵容"
+          const genieFormation = formationForGenie(genieId);
+          const formationLabel = formationLabelOf(genieFormation);
           // 每个势力开始前重读一次服务器预设（刷新机制后拿到最新数据），
           // 批量运行期间在游戏端修改阵容也能被感知
           try {
-            const freshTeam = await loadPresetTeam();
+            const freshTeam = await loadPresetTeam(genieFormation);
             if (Object.keys(freshTeam.battleTeam).length > 0) {
               lordWeaponId = freshTeam.lordWeaponId;
               battleTeam = freshTeam.battleTeam;

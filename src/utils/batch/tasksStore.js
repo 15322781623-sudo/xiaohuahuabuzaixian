@@ -4,7 +4,7 @@
  */
 
 import { getActivityStatus } from "./connectionManager.js";
-import { getModuleDelayCompat, awaitBatchInterval } from "@/utils/batch/delayManager";
+import { getModuleDelayCompat } from "@/utils/batch/delayManager";
 import { getFirstSaturdayOfMonth, getLastSaturday } from "@/utils/clubBattleUtils";
 import {
   STAR_CHALLENGE_LEVEL_TOTAL_LIMIT,
@@ -15,10 +15,14 @@ import {
   resolveStarChallengeBattleTimeout,
   resolveStarChallengeCommandDelay,
 } from "@/utils/batch/starChallengeSettings";
-
-// 商店配置对象集中在 shopConfigs.js（主页面与页签组件直接引用，避免静态依赖本模块）
-import { saltCrystalShopConfig, apexShopConfig, saltIngotShopConfig } from "@/utils/batch/shopConfigs.js";
-export { saltCrystalShopConfig, apexShopConfig, saltIngotShopConfig } from "@/utils/batch/shopConfigs.js";
+// 商店配置必须与页面共用同一份 ref（shopConfigs.js）。
+// 若执行器内部再定义一份，页面改了配置执行器读到的仍是默认值：
+// 盐晶商店会一直按默认买红玉、逐鹿商店配置了却不购买。
+import {
+  saltCrystalShopConfig,
+  apexShopConfig,
+  saltIngotShopConfig,
+} from "./shopConfigs.js";
 
 /**
  * 创建商店类任务执行器
@@ -535,6 +539,10 @@ export function createTasksStore(deps) {
     shouldStop.value = false;
   };
 
+  /**
+   * 盐晶商店多选购买
+   * 配置见 shopConfigs.js 的 saltCrystalShopConfig
+   */
   const salt_crystal_shop_buy = async () => {
     if (selectedTokens.value.length === 0) return;
 
@@ -864,6 +872,10 @@ export function createTasksStore(deps) {
     shouldStop.value = false;
   };
 
+  /**
+   * 盐锭商店多选购买
+   * 配置见 shopConfigs.js 的 saltIngotShopConfig
+   */
   const salt_ingot_shop_buy = async () => {
     if (selectedTokens.value.length === 0) return;
 
@@ -1967,17 +1979,8 @@ export function createTasksStore(deps) {
               }
             }
           } catch (poolError) {
-            // 检查是否是400010错误码（物品数量不足/缺少抽奖次数，无次数可抽，优雅停止）
-            if (poolError.message.includes("400010") || poolError.message.includes("缺少次数")) {
-              const starLevel = poolIndex + 1;
-              addLog({
-                time: new Date().toLocaleTimeString(),
-                message: `${token.name} ${starLevel}星抽奖没次数无法抽奖`,
-                type: "info",
-              });
-              poolFailed = true; // 停止当前奖池循环，不再重试
-            } else if (poolError.message.includes("7100684")) {
-              // 7100684错误码：没有获取到抽奖次数，继续重试（领取后可能获得次数）
+            // 检查是否是7100684错误码（没有获取到抽奖次数）
+            if (poolError.message.includes("7100684")) {
               const starLevel = poolIndex + 1;
               addLog({
                 time: new Date().toLocaleTimeString(),
@@ -2063,16 +2066,9 @@ export function createTasksStore(deps) {
     });
 
     // ✅ 可重试错误码：400340、200750、11800010
-    // 另外「请求超时」同样视为可重试：超时只是本次命令没等到响应，账号本身没问题，
-    // 之前会被当成不可恢复错误直接标记 failed，导致该账号本轮直接中断、不再重跑
     const RETRYABLE_CODES = ["400340", "200750", "11800010"];
-    const isTimeoutError = (msg) => String(msg || "").includes("请求超时");
-    const isRetryable = (msg) =>
-      isTimeoutError(msg) || RETRYABLE_CODES.some(code => String(msg || "").includes(code));
-    const getErrorCode = (msg) =>
-      isTimeoutError(msg)
-        ? "请求超时"
-        : (RETRYABLE_CODES.find(code => String(msg || "").includes(code)) || '');
+    const isRetryable = (msg) => RETRYABLE_CODES.some(code => msg.includes(code));
+    const getErrorCode = (msg) => RETRYABLE_CODES.find(code => msg.includes(code)) || '';
     const retryableTokens = [];
     // ✅ 统一走「⚙️ 高级配置」面板里的重试设置（不再硬编码）
     const maxRetries = batchSettings.defaultRetryCount ?? 2;
@@ -2273,12 +2269,12 @@ export function createTasksStore(deps) {
 
       addLog({ time: new Date().toLocaleTimeString(), message: `第 ${batchIndex} 批执行完毕`, type: "info" });
 
-      // 批次间等待（最后一批不等待），统一走「批次间等待(秒)」设置
-      await awaitBatchInterval(batchSettings, addLog, {
-        batchNum: batchIndex,
-        totalBatches,
-        shouldStop,
-      });
+      // 批次间等待（最后一批不等待）
+      if (i + maxConcurrent < allTokenIds.length && !shouldStop.value) {
+        const batchWait = _getModuleDelay('nightmare');
+        addLog({ time: new Date().toLocaleTimeString(), message: `等待 ${batchWait/1000}秒 后执行下一批...`, type: "info" });
+        await new Promise((r) => setTimeout(r, batchWait));
+      }
     }
 
     // ==================== 400340/200750/11800010 重试逻辑 ====================
@@ -2316,15 +2312,11 @@ export function createTasksStore(deps) {
               // 重试时也要走「领取次数 → 抽奖」完整流程，否则仍会因没领次数而空转
               try {
                 await claimWithRetry(tokenId, tokenName, "nightmare_claimweekreward", "重试-领取周奖励次数");
-              } catch (e2) {
-                addLog({ time: new Date().toLocaleTimeString(), message: `${tokenName} 重试-领取周奖励失败: ${e2.message}（继续尝试抽奖）`, type: "warning" });
-              }
+              } catch (_) { /* 已领取也无妨，继续 */ }
               await new Promise((r) => setTimeout(r, _getModuleDelay('nightmare')));
               try {
                 await claimWithRetry(tokenId, tokenName, "nightmare_claimturnrewardtimes", "重试-领取寻宝次数");
-              } catch (e2) {
-                addLog({ time: new Date().toLocaleTimeString(), message: `${tokenName} 重试-领取寻宝次数失败: ${e2.message}（继续尝试抽奖）`, type: "warning" });
-              }
+              } catch (_) { /* 已领取也无妨，继续 */ }
               await new Promise((r) => setTimeout(r, _getModuleDelay('nightmare')));
 
               const { totalDraws } = await doDrawLoop(tokenId, tokenName);
@@ -2455,323 +2447,6 @@ export function createTasksStore(deps) {
         });
       }
     });
-
-    currentRunningTokenId.value = null;
-    isRunning.value = false;
-    shouldStop.value = false;
-  };
-
-  /**
-   * 十殿通关奖励领取：遍历十殿 1-8 关（monsterId），逐关调用 nightmare_takekillaward
-   */
-  /**
-   * 十殿通关奖励领取：遍历十殿 1-8 关（monsterId），逐关调用 nightmare_takekillaward。
-   * 并发/延迟控制与「十殿抽奖」保持一致：分批并发(maxActive) + 批次间等待(awaitBatchInterval)
-   * + 模块延迟(_getModuleDelay) + 面板重试(defaultRetryCount/retryDelay/accountRetryInterval)。
-   */
-  const nightmare_take_kill_award = async () => {
-    if (selectedTokens.value.length === 0)
-      return;
-
-    isRunning.value = true;
-    shouldStop.value = false;
-    selectedTokens.value.forEach((id) => {
-      tokenStatus.value[id] = "waiting";
-    });
-
-    // ✅ 可重试错误码：400340、200750、11800010（与十殿抽奖一致）
-    const RETRYABLE_CODES = ["400340", "200750", "11800010"];
-    const isTimeoutError = (msg) => String(msg || "").includes("请求超时");
-    const isRetryable = (msg) =>
-      isTimeoutError(msg) || RETRYABLE_CODES.some(code => String(msg || "").includes(code));
-    const getErrorCode = (msg) =>
-      isTimeoutError(msg) ? "请求超时" : (RETRYABLE_CODES.find(code => String(msg || "").includes(code)) || '');
-    const retryableTokens = [];
-    // ✅ 统一走「⚙️ 高级配置」面板里的重试设置（不再硬编码）
-    const maxRetries = batchSettings.defaultRetryCount ?? 2;
-    const retryWaitTime = batchSettings.retryDelay ?? 10000;
-    const commandTimeout = batchSettings.defaultCommandTimeout || 5000;
-    const accountRetryInterval = batchSettings.accountRetryInterval ?? 5000;
-
-    // 单账号：遍历 1-8 关领取
-    const takeKillAwardForToken = async (tokenId, tokenName) => {
-      let allSuccess = true;
-      for (let monsterId = 1; monsterId <= 8; monsterId++) {
-        if (shouldStop.value) break;
-        addLog({
-          time: new Date().toLocaleTimeString(),
-          message: `${tokenName} 领取十殿第 ${monsterId} 关通关奖励...`,
-          type: "info",
-        });
-        try {
-          const result = await tokenStore.sendMessageWithPromise(
-            tokenId,
-            "nightmare_takekillaward",
-            { monsterId },
-            commandTimeout,
-          );
-          await new Promise((r) => setTimeout(r, _getModuleDelay('nightmare')));
-
-          if (result && result.error) {
-            const errText = String(result.error);
-            // 6100080: 服务器「未知错误」实为「当前账号该关通关奖励已领取」
-            if (errText.includes("6100080")) {
-              addLog({
-                time: new Date().toLocaleTimeString(),
-                message: `${tokenName} 第 ${monsterId} 关通关奖励已领取，无需重复领取`,
-                type: "info",
-              });
-            } else if (errText.includes("200020")) {
-              // 200020: 该关未通关，无法领取通关奖励（业务状态，非错误）
-              addLog({
-                time: new Date().toLocaleTimeString(),
-                message: `${tokenName} 第 ${monsterId} 关未通关，当前账号无法领取（跳过）`,
-                type: "info",
-              });
-            } else if (isRetryable(errText)) {
-              throw new Error(errText); // 抛出让外层走账号级重试
-            } else {
-              allSuccess = false;
-              addLog({
-                time: new Date().toLocaleTimeString(),
-                message: `${tokenName} 第 ${monsterId} 关领取失败: ${result.error}`,
-                type: "error",
-              });
-            }
-          } else {
-            addLog({
-              time: new Date().toLocaleTimeString(),
-              message: `${tokenName} 第 ${monsterId} 关领取成功`,
-              type: "success",
-            });
-          }
-        } catch (e) {
-          const eMsg = String(e?.message || e);
-          // 6100080 / 200020 也可能以异常形式抛出（sendMessageWithPromise reject）
-          if (eMsg.includes("6100080")) {
-            addLog({
-              time: new Date().toLocaleTimeString(),
-              message: `${tokenName} 第 ${monsterId} 关通关奖励已领取，无需重复领取`,
-              type: "info",
-            });
-          } else if (eMsg.includes("200020")) {
-            // 200020: 该关未通关，无法领取通关奖励
-            addLog({
-              time: new Date().toLocaleTimeString(),
-              message: `${tokenName} 第 ${monsterId} 关未通关，当前账号无法领取（跳过）`,
-              type: "info",
-            });
-          } else {
-            throw e; // 其他异常向上抛，由 processSingleToken 处理（含重试判定）
-          }
-        }
-      }
-      return allSuccess;
-    };
-
-    const processSingleToken = async (tokenId) => {
-      if (shouldStop.value) return;
-      tokenStatus.value[tokenId] = "running";
-      const token = tokens.value.find((t) => t.id === tokenId);
-      try {
-        addLog({
-          time: new Date().toLocaleTimeString(),
-          message: `=== 开始领取十殿通关奖励: ${token.name} ===`,
-          type: "info",
-        });
-        await ensureConnection(tokenId);
-        const ok = await takeKillAwardForToken(tokenId, token.name);
-        tokenStatus.value[tokenId] = ok ? "completed" : "failed";
-      } catch (error) {
-        const errMsg = error.message || '';
-        // 6100080 兜底：理论上 takeKillAwardForToken 已吞掉，这里再防御一次
-        if (String(errMsg).includes("6100080")) {
-          addLog({
-            time: new Date().toLocaleTimeString(),
-            message: `${token.name} 通关奖励已领取，无需重复领取`,
-            type: "info",
-          });
-          tokenStatus.value[tokenId] = "completed";
-        } else if (isRetryable(errMsg)) {
-          const code = getErrorCode(errMsg);
-          addLog({
-            time: new Date().toLocaleTimeString(),
-            message: `${token.name} 服务器错误 ${code} → 等待重试`,
-            type: "warning",
-          });
-          retryableTokens.push({ tokenId, tokenName: token.name });
-          tokenStatus.value[tokenId] = "waiting_retry";
-        } else {
-          addLog({
-            time: new Date().toLocaleTimeString(),
-            message: `${token.name} 异常: ${error.message}`,
-            type: "error",
-          });
-          tokenStatus.value[tokenId] = "failed";
-        }
-      } finally {
-        tokenStore.closeWebSocketConnection(tokenId);
-        releaseConnectionSlot();
-        addLog({
-          time: new Date().toLocaleTimeString(),
-          message: `${token.name} 连接已关闭  (队列: ${connectionQueue.active}/${batchSettings.maxActive})`,
-          type: "info",
-        });
-      }
-    };
-
-    // 分批并发执行（与十殿抽奖一致）：每批 maxActive 个账号，一批完成后再执行下一批
-    const maxConcurrent = batchSettings.maxActive || 5;
-    const allTokenIds = [...selectedTokens.value];
-    let batchIndex = 0;
-    for (let i = 0; i < allTokenIds.length; i += maxConcurrent) {
-      if (shouldStop.value) break;
-      batchIndex++;
-      const batch = allTokenIds.slice(i, i + maxConcurrent);
-      const totalBatches = Math.ceil(allTokenIds.length / maxConcurrent);
-      addLog({
-        time: new Date().toLocaleTimeString(),
-        message: `\n=== 第 ${batchIndex}/${totalBatches} 批（${batch.length} 个账号）===`,
-        type: "info",
-      });
-
-      await Promise.all(batch.map(async (tokenId) => {
-        try {
-          await processSingleToken(tokenId);
-        } catch (e) {
-          const token = tokens.value.find((t) => t.id === tokenId);
-          addLog({
-            time: new Date().toLocaleTimeString(),
-            message: `${token?.name || tokenId} 批次内异常: ${e.message}`,
-            type: "error",
-          });
-          tokenStatus.value[tokenId] = "failed";
-        }
-      }));
-
-      addLog({
-        time: new Date().toLocaleTimeString(),
-        message: `第 ${batchIndex} 批执行完毕`,
-        type: "info",
-      });
-
-      // 批次间等待（最后一批不等待），统一走「批次间等待(秒)」设置
-      await awaitBatchInterval(batchSettings, addLog, {
-        batchNum: batchIndex,
-        totalBatches,
-        shouldStop,
-      });
-    }
-
-    // ==================== 可重试错误码重试逻辑 ====================
-    // 重试次数 / 重试延迟 / 账号间重试间隔 全部走「⚙️ 高级配置」面板设置
-    if (retryableTokens.length > 0 && maxRetries > 0) {
-      for (let retry = 0; retry < maxRetries && retryableTokens.length && !shouldStop.value; retry++) {
-        addLog({
-          time: new Date().toLocaleTimeString(),
-          message: `\n⏳ 等待 ${retryWaitTime / 1000}s 后进行第 ${retry + 1}/${maxRetries} 轮重试（${retryableTokens.length} 个账号）...`,
-          type: "info",
-        });
-        await new Promise((resolve) => setTimeout(resolve, retryWaitTime));
-        if (shouldStop.value) break;
-
-        addLog({
-          time: new Date().toLocaleTimeString(),
-          message: `\n--- 第 ${retry + 1}/${maxRetries} 轮重试（${retryableTokens.length} 个账号）---`,
-          type: "info",
-        });
-        const failedTokens = [];
-
-        const retryIds = retryableTokens.map(info => info.tokenId);
-        for (let i = 0; i < retryIds.length; i += maxConcurrent) {
-          if (shouldStop.value) break;
-          const batch = retryIds.slice(i, i + maxConcurrent);
-
-          await Promise.all(batch.map(async (tokenId) => {
-            const info = retryableTokens.find(x => x.tokenId === tokenId);
-            if (!info) return;
-            const { tokenName } = info;
-
-            try {
-              addLog({
-                time: new Date().toLocaleTimeString(),
-                message: `重试：${tokenName}`,
-                type: "info",
-              });
-              tokenStatus.value[tokenId] = "retrying";
-              await ensureConnection(tokenId);
-              await takeKillAwardForToken(tokenId, tokenName);
-              addLog({
-                time: new Date().toLocaleTimeString(),
-                message: `${tokenName} 重试成功`,
-                type: "success",
-              });
-              tokenStatus.value[tokenId] = "completed";
-            } catch (e) {
-              const eMsg = e.message || '';
-              if (isRetryable(eMsg)) {
-                const code = getErrorCode(eMsg);
-                addLog({
-                  time: new Date().toLocaleTimeString(),
-                  message: `${tokenName} 重试仍${code}`,
-                  type: "warning",
-                });
-                failedTokens.push(info);
-              } else {
-                addLog({
-                  time: new Date().toLocaleTimeString(),
-                  message: `${tokenName} 重试失败: ${e.message}`,
-                  type: "error",
-                });
-                tokenStatus.value[tokenId] = "failed";
-              }
-            } finally {
-              tokenStore.closeWebSocketConnection(tokenId);
-              releaseConnectionSlot();
-            }
-          }));
-
-          // 重试批次间也走「账号间重试间隔」，避免一批刚完成立即启动下一批导致再次限流
-          if (i + maxConcurrent < retryIds.length && !shouldStop.value && accountRetryInterval > 0) {
-            addLog({
-              time: new Date().toLocaleTimeString(),
-              message: `重试批次间等待 ${accountRetryInterval / 1000}s...`,
-              type: "info",
-            });
-            await new Promise((r) => setTimeout(r, accountRetryInterval));
-          }
-        }
-
-        retryableTokens.length = 0;
-        retryableTokens.push(...failedTokens);
-      }
-
-      if (retryableTokens.length) {
-        addLog({
-          time: new Date().toLocaleTimeString(),
-          message: `\n最终失败 ${retryableTokens.length} 个账号`,
-          type: "error",
-        });
-        retryableTokens.forEach((i) => {
-          addLog({
-            time: new Date().toLocaleTimeString(),
-            message: `- ${i.tokenName}`,
-            type: "error",
-          });
-          tokenStatus.value[i.tokenId] = "failed";
-        });
-      }
-    } else if (retryableTokens.length > 0 && maxRetries === 0) {
-      addLog({
-        time: new Date().toLocaleTimeString(),
-        message: `\n默认重试次数=0，跳过重试；${retryableTokens.length} 个账号直接标记失败`,
-        type: "warning",
-      });
-      retryableTokens.forEach((i) => {
-        tokenStatus.value[i.tokenId] = "failed";
-      });
-      retryableTokens.length = 0;
-    }
 
     currentRunningTokenId.value = null;
     isRunning.value = false;
@@ -2918,6 +2593,141 @@ export function createTasksStore(deps) {
     shouldStop.value = false;
   };
 
+  /**
+   * 咸鱼神杯使用卡包（循环使用直到报错）
+   * 使用咸鱼神杯的 starpack 功能，循环执行直到出现错误
+   */
+  const saltcup26_openstarpack_use = async () => {
+    if (selectedTokens.value.length === 0)
+      return;
+
+    isRunning.value = true;
+    shouldStop.value = false;
+
+    selectedTokens.value.forEach((id) => {
+      tokenStatus.value[id] = "waiting";
+    });
+
+    await runStreaming(selectedTokens.value, async (tokenId) => {
+      if (shouldStop.value)
+        return;
+
+      tokenStatus.value[tokenId] = "running";
+
+      const token = tokens.value.find((t) => t.id === tokenId);
+      const TASK_TIMEOUT = 900000; // 10分钟超时（循环使用需要更长时间）
+
+      const runTask = async () => {
+        try {
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `=== 开始循环使用咸鱼神杯卡包: ${token.name} ===`,
+            type: "info",
+          });
+
+          await ensureConnection(tokenId);
+
+          let successCount = 0;
+          let lastError = null;
+
+          // 循环使用卡包直到报错
+          while (!shouldStop.value) {
+            try {
+              const result = await tokenStore.sendMessageWithPromise(
+                tokenId,
+                "saltcup26_openstarpack",
+                { packId: 5501, starId: 0, cnt: 1 },
+                batchSettings.defaultCommandTimeout || 5000,
+              );
+
+              if (result && result.error) {
+                // 遇到错误，停止循环
+                lastError = result.error;
+                addLog({
+                  time: new Date().toLocaleTimeString(),
+                  message: `${token.name} 第 ${successCount + 1} 次使用卡包失败: ${lastError}，停止循环`,
+                  type: "warning",
+                });
+                break;
+              } else {
+                successCount++;
+                addLog({
+                  time: new Date().toLocaleTimeString(),
+                  message: `${token.name} 第 ${successCount} 次使用卡包成功`,
+                  type: "success",
+                });
+
+                // 间隔延迟，避免请求过快
+                await new Promise((r) => setTimeout(r, 1000));
+              }
+            } catch (error) {
+              // 捕获异常，停止循环
+              lastError = error.message || "";
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `${token.name} 第 ${successCount + 1} 次使用卡包出错: ${lastError}，停止循环`,
+                type: "warning",
+              });
+              break;
+            }
+          }
+
+          // 最终结果
+          if (successCount > 0) {
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `${token.name} 循环使用卡包结束，成功 ${successCount} 次`,
+              type: successCount > 0 ? "success" : "warning",
+            });
+            tokenStatus.value[tokenId] = "completed";
+          } else {
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `${token.name} 当前卡包数量为0无法使用`,
+              type: "error",
+            });
+            tokenStatus.value[tokenId] = "failed";
+          }
+        } catch (error) {
+          const errorMsg = error.message || "";
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `${token.name} 使用卡包过程出错: ${errorMsg}`,
+            type: "error",
+          });
+          tokenStatus.value[tokenId] = "failed";
+        } finally {
+          tokenStore.closeWebSocketConnection(tokenId);
+          releaseConnectionSlot();
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `${token.name} 连接已关闭  (队列: ${connectionQueue.active}/${batchSettings.maxActive})`,
+            type: "info",
+          });
+        }
+      };
+
+      try {
+        await Promise.race([
+          runTask(),
+          new Promise((_, reject) => setTimeout(() => reject(new Error("任务执行超时（10分钟）")), TASK_TIMEOUT)),
+        ]);
+      } catch (timeoutErr) {
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `${token.name} 使用卡包超时: ${timeoutErr.message}`,
+          type: "warning",
+        });
+        tokenStatus.value[tokenId] = "failed";
+        tokenStore.closeWebSocketConnection(tokenId);
+        releaseConnectionSlot();
+      }
+    });
+
+    currentRunningTokenId.value = null;
+    isRunning.value = false;
+    shouldStop.value = false;
+  };
 
   /**
    * 批量逐鹿盐山竞猜
@@ -2926,12 +2736,12 @@ export function createTasksStore(deps) {
    * @param {number} [maxConcurrent] - 并发数（定时任务级并发控制，0 或不传则使用全局 batchSettings.maxActive）
    * @param {number} [groupId] - 期次（0=第一期, 1=第二期, 2=第三期…，默认1）
    */
-  const batchApexGuess = async (scheduleId, teamIds, maxConcurrent = 0, groupId = 1, autoClaim = false) => {
+  const batchApexGuess = async (scheduleId, teamIds, maxConcurrent = 0, groupId = 1) => {
     if (selectedTokens.value.length === 0) {
       message.warning("请先选择账号");
       return;
     }
-    if (!autoClaim && (!Array.isArray(teamIds) || teamIds.length === 0)) {
+    if (!Array.isArray(teamIds) || teamIds.length === 0) {
       message.warning("请先选择竞猜队伍");
       return;
     }
@@ -2954,36 +2764,6 @@ export function createTasksStore(deps) {
 
         await ensureConnection(tokenId);
 
-        // ④ 自动领奖（自动预测启用）：先领取该账号已猜中且未领的竞猜奖励
-        let autoClaimCount = 0;
-        if (autoClaim) {
-          try {
-            const roleInfo = await tokenStore.sendMessageWithPromise(tokenId, "apex_getroleinfo", {}, 5000);
-            await new Promise(r => setTimeout(r, _getModuleDelay('club')));
-            const guessClaimMap = roleInfo?.apexRoleInfo?.guessClaimMap || roleInfo?.guessClaimMap || {};
-            const claimList = [];
-            for (const sid of Object.keys(guessClaimMap)) {
-              const teamMap = guessClaimMap[sid];
-              if (!teamMap || typeof teamMap !== 'object') continue;
-              for (const tid of Object.keys(teamMap)) {
-                if (!tid.startsWith('_') && teamMap[tid] === false) claimList.push({ scheduleId: Number(sid), teamId: tid });
-              }
-            }
-            for (const { scheduleId: sid, teamId: tid } of claimList) {
-              if (shouldStop.value) break;
-              try {
-                await tokenStore.sendMessageWithPromise(tokenId, "apex_guessclaim", { scheduleId: sid, teamId: tid }, 5000);
-                autoClaimCount++;
-              } catch (e) { /* 单条失败忽略，继续 */ }
-              await new Promise(r => setTimeout(r, _getModuleDelay('saltcup')));
-            }
-            if (claimList.length > 0) {
-              addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 竞猜自动领奖：成功 ${autoClaimCount}/${claimList.length} 个`, type: autoClaimCount > 0 ? "success" : "info" });
-            }
-          } catch (e) {
-            addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 竞猜自动领奖跳过: ${(e.message || "").substring(0, 60)}`, type: "info" });
-          }
-        }
         let successCount = 0;
         let failCount = 0;
         // 12800030 = 当前时间无法竞猜（属时间窗口限制，非账号故障，不计入失败）
@@ -3023,8 +2803,8 @@ export function createTasksStore(deps) {
           await new Promise(r => setTimeout(r, _getModuleDelay('saltcup')));
         }
 
-        tokenStatus.value[tokenId] = (successCount > 0 || autoClaimCount > 0 || autoClaim) ? "completed" : "failed";
-        addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 竞猜完成: 成功${successCount}场, 失败${failCount}场${autoClaimCount > 0 ? `，自动领奖${autoClaimCount}个` : ''}`, type: "info" });
+        tokenStatus.value[tokenId] = successCount > 0 ? "completed" : "failed";
+        addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 竞猜完成: 成功${successCount}场, 失败${failCount}场`, type: "info" });
 
         // ✅ 修复：账号级收尾延迟，与其他任务模块一致（避免账号快速完成后立即启动下一个账号导致级联启动）
         await new Promise(r => setTimeout(r, _getModuleDelay('saltcup')));
@@ -5747,15 +5527,6 @@ export function createTasksStore(deps) {
       },
     ];
 
-    // ✅ 显式传并发数：只靠 batchSettings.maxActive 隐式中继时并发可能不生效（表现为串行，
-    //    同「玄武奖励领取 / 图鉴升星」的修复方式），并输出实际生效并发便于排查
-    const welfareConcurrency = batchSettings.maxActive || 5;
-    addLog({
-      time: new Date().toLocaleTimeString(),
-      message: `📊 开始领取周免费礼：共 ${selectedTokens.value.length} 个账号，并发数:${welfareConcurrency}`,
-      type: "info",
-    });
-
     await runStreaming(selectedTokens.value, async (tokenId) => {
       if (shouldStop.value)
         return;
@@ -6131,7 +5902,7 @@ export function createTasksStore(deps) {
           type: "info",
         });
       }
-    }, welfareConcurrency);
+    });
 
     isRunning.value = false;
     currentRunningTokenId.value = null;
@@ -6388,6 +6159,11 @@ export function createTasksStore(deps) {
           const roleId = roleInfo?.role?.roleId;
           // ✅ 使用用户配置
           const commandTimeout = batchSettings.defaultCommandTimeout || 5000;
+          // 预设阵容包含宠物：开战/算战力必须带上本账号当前宠物 UId，
+          // 否则 registry 默认体 petUId:"" 会把宠物下掉（战斗不带宠物）
+          const rolePromise = tokenStore
+            .sendMessageWithPromise(tokenId, "role_getroleinfo", {}, commandTimeout)
+            .catch(() => null);
           const enterPromises = [
             tokenStore.sendMessageWithPromise(tokenId, "nmext_getinfo", {}, commandTimeout).catch(() => {}),
           ];
@@ -6397,7 +6173,16 @@ export function createTasksStore(deps) {
               tokenStore.sendMessageWithPromise(tokenId, "matchteam_getroleteaminfo", { roleID: roleId }, commandTimeout).catch(() => {}),
             );
           }
-          await Promise.all(enterPromises);
+          const [, roleRes] = await Promise.all([Promise.all(enterPromises), rolePromise]);
+          const roleBody = roleRes?.role || roleRes?.body?.role || roleRes?.data?.role || roleRes || {};
+          const petUId = roleBody?.pet?.petUId || roleBody?.petUId || "";
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: petUId
+              ? `[${token.name}] 🐾 出战宠物：已携带`
+              : `[${token.name}] ⚠️ 未读取到宠物 UId，将按预设阵容开战（若预设阵容含宠物一般不受影响）`,
+            type: petUId ? "info" : "warning",
+          });
           await sleep(CMD_DELAY);
 
           // 解析 starFightCntMap：{ "1": 3, "2": 5, ... }
@@ -6485,8 +6270,15 @@ export function createTasksStore(deps) {
               });
             }
 
-            // 单关挑战循环：强制模式打满 MAX_ATTEMPTS 次（不看星数）；未启用时拿到星级即停
-            while (challengeAttempts < MAX_ATTEMPTS && (starForced || !levelCompleted)) {
+            // 单关挑战循环：
+            // · 已满 3 星立即停止（3 星封顶，再打没有收益，强制模式也不浪费次数）
+            // · 强制模式打满 MAX_ATTEMPTS 次（1~2 星继续冲更高星数）
+            // · 未启用强制时拿到星级即停
+            while (
+              challengeAttempts < MAX_ATTEMPTS
+              && Math.max(starsMap[level] || 0, currentStars || 0) < 3
+              && (starForced || !levelCompleted)
+            ) {
               if (shouldStop.value)
                 break;
 
@@ -6518,22 +6310,29 @@ export function createTasksStore(deps) {
                 break;
               }
 
-              // 提取 lordWeaponId
+              // 提取 lordWeaponId / 预设阵容宠物
               let lordWeaponId = 0;
+              let typeData = null;
               if (typeRes) {
                 const body = typeRes.presetTeamMap || typeRes.body?.presetTeamMap || typeRes;
-                const typeData = body[String(typ)] || body[typ];
+                typeData = body[String(typ)] || body[typ];
                 if (typeData?.weapon?.weaponId !== undefined) {
                   lordWeaponId = typeData.weapon.weaponId;
                 }
               }
+              // 预设阵容自带的宠物优先（该阵容是游戏里配好的，含宠物），取不到再回退角色当前宠物
+              const presetPetUId = typeData?.pet?.petUId || typeData?.petUId || typeData?.petInfo?.petUId || typeData?.petUid || "";
+              const effectivePetUId = presetPetUId || petUId;
 
               // 步骤 2: calcpower ×2
-              await sendCmdRepeat(tokenId, "presetteam_typecalcpowerbyteam", { typ, battleTeam, lordWeaponId }, 2, CMD_DELAY);
+              await sendCmdRepeat(tokenId, "presetteam_typecalcpowerbyteam", { typ, battleTeam, lordWeaponId, petUId: effectivePetUId }, 2, CMD_DELAY);
               await sleep(CMD_DELAY);
 
-              // 步骤 3: typesetteam ×2
-              const setTeamResArr = await sendCmdRepeat(tokenId, "presetteam_typesetteam", { typ, battleTeam, lordWeaponId }, 2, CMD_DELAY);
+              // 步骤 3: 不再改写预设阵容。
+              // 原实现会调用 presetteam_typesetteam 保存阵容，但该命令不接受 petUId，
+              // 服务端按「无宠物」整体覆盖预设阵容 → 第 1 次挑战后宠物被下阵，第 2 次起只能拿到 0 星。
+              // 预设阵容已在游戏里配好（含宠物），直接按其数据挑战即可。
+              const setTeamResArr = [];
               await sleep(CMD_DELAY);
 
               // 从 typesetteam 响应中重新获取数据
@@ -6559,14 +6358,14 @@ export function createTasksStore(deps) {
               }
 
               // 步骤 4: calcpower ×4
-              await sendCmdRepeat(tokenId, "presetteam_typecalcpowerbyteam", { typ, battleTeam: updatedBattleTeam, lordWeaponId: updatedWeaponId }, 4, CMD_DELAY);
+              await sendCmdRepeat(tokenId, "presetteam_typecalcpowerbyteam", { typ, battleTeam: updatedBattleTeam, lordWeaponId: updatedWeaponId, petUId: effectivePetUId }, 4, CMD_DELAY);
               await sleep(CMD_DELAY);
 
               // 步骤 5: startboss ×2
               const bossResults = await sendCmdRepeat(
                 tokenId,
                 "nmext_startboss",
-                { bossId: level, battleTeam: updatedBattleTeam, lordWeaponId: updatedWeaponId, presetTeamType: typ },
+                { bossId: level, battleTeam: updatedBattleTeam, lordWeaponId: updatedWeaponId, presetTeamType: typ, petUId: effectivePetUId },
                 2,
                 CMD_DELAY,
                 BOSS_TIMEOUT,
@@ -6643,10 +6442,10 @@ export function createTasksStore(deps) {
 
                 levelCompleted = true; // 标记关卡完成
               } else {
-              // 成功但 0 星，继续重试
+              // 成功但没有新增星级（已达成的条件不重复给星），继续重试
                 addLog({
                   time: new Date().toLocaleTimeString(),
-                  message: `[${token.name}] == 关卡 ${level} 挑战成功，获得 0 星，继续重试 ==`,
+                  message: `[${token.name}] == 关卡 ${level} 挑战成功，当前 ${starsMap[level] || currentStars || 0} 星（本次无新增星级），继续重试 ==`,
                   type: "warning",
                 });
                 if (challengeAttempts >= MAX_ATTEMPTS) {
@@ -6736,18 +6535,26 @@ export function createTasksStore(deps) {
   };
 
   // ========== 邮箱领取与清理 ==========
-  const batch_mail_claim_and_cleanup = async () => {
-    if (selectedTokens.value.length === 0)
+  /**
+   * 邮箱领取与清理
+   * @param {string[]|null} tokenIds 指定账号（其它页面如「灵贝自动洗练」复用时传入自己的勾选列表）；
+   *                                 不传则沿用页面勾选的账号
+   */
+  const batch_mail_claim_and_cleanup = async (tokenIds = null) => {
+    const targets = (Array.isArray(tokenIds) && tokenIds.length > 0)
+      ? tokenIds
+      : selectedTokens.value;
+    if (targets.length === 0)
       return;
 
     isRunning.value = true;
     shouldStop.value = false;
 
-    selectedTokens.value.forEach((id) => {
+    targets.forEach((id) => {
       tokenStatus.value[id] = "waiting";
     });
 
-    await runStreaming(selectedTokens.value, async (tokenId) => {
+    await runStreaming(targets, async (tokenId) => {
       if (shouldStop.value)
         return;
 
@@ -7140,12 +6947,12 @@ export function createTasksStore(deps) {
     batch_star_challenge,
     nightmare_draw_lottery,
     nightmare_claim_book_reward,
-    nightmare_take_kill_award,
     pkroom_appoint,
     claim_guess_coin,
     legion_buy_store_items,
     weeklyMarketBuy,
     batch_mail_claim_and_cleanup,
+    saltcup26_openstarpack_use,
     batchSaltCupBet,
     getSaltCupBetInfo,
     batchApexGuess,

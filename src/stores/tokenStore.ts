@@ -17,9 +17,7 @@ import {
   releaseProxyFor,
   reportProxyFailure,
   fetchTunnelError,
-  isProxied,
   markProxySuccess,
-  switchRouteFor400340,
 } from "@/utils/proxyPool.js";
 import { emitPlus } from "./events/index.js";
 import router from "@/router";
@@ -55,8 +53,6 @@ declare interface WebSocketConnection {
   createdAt: string;
   connectedAt: string | null;
   lastMessageAt: string | null;
-  /** 连接来源：manual=手动/页面入口建立；batch=批量/定时任务建立（上号优先模式据此判断是否需断开重连） */
-  origin?: "manual" | "batch";
   randomSeedSynced?: boolean;
   lastRandomSeedSource?: number | null;
   lastRandomSeed?: number | null;
@@ -104,16 +100,6 @@ export const useTokenStore = defineStore("tokens", () => {
   const wsConnections = ref<WebCtx>({}); // WebSocket 连接状态
   const connectionLocks = ref<LockCtx>({}); // 连接操作锁，防止竞态条件
   const intentionallyDisconnected = new Set<string>(); // 主动断开的连接，禁止自动重连
-  /**
-   * 最近一次「被顶号」时间戳（tokenId → Date.now()）
-   * 服务端以 other login 拒绝连接后会立即删掉连接对象（wsConnections），
-   * lastError 随之丢失，这里单独留一份，供批量页判断该账号是否属于顶号类失败。
-   */
-  const accountConflictAt = new Map<string, number>();
-  /** 代理建连失败后的换代理重试次数（tokenId → 已重试次数），连接成功即清零 */
-  const proxySwitchCount = new Map<string, number>();
-  /** 单个账号最多换几次代理（用尽后回退直连 / 走原失败逻辑） */
-  const MAX_PROXY_SWITCH = 2;
   
   // ✅ 新增：竞技场运行状态标记（用于并发控制）
   const arenaRunningMark = ref<Record<string, boolean>>({});
@@ -182,40 +168,6 @@ export const useTokenStore = defineStore("tokens", () => {
   // 获取指定token的活跃度
   const getTokenActivity = (tokenId: string): number => {
     return tokenActivityMap.value[tokenId] ?? 0;
-  };
-
-  /**
-   * 从活动返回体里取出活动条目 Map（兼容 body.activity.commonActivityInfo 与 body.commonActivityInfo）
-   */
-  const extractActivityMap = (body: any): Record<string, any> | null => {
-    const map = body?.activity?.commonActivityInfo || body?.commonActivityInfo;
-    if (!map || typeof map !== "object") return null;
-    return map;
-  };
-
-  /**
-   * 合并活动数据：服务器主动推送(activity_notify)常常只包含变化的单个活动条目，
-   * 若直接整体覆盖，已获取的完整活动数据会被"冲掉"（表现为消耗活动数据失效/显示不出来）。
-   * 因此推送数据采用「同 key 覆盖、其余保留」的合并方式；新数据里没有任何活动条目时保留旧数据。
-   * @param prevBody 该账号已有的活动数据（完整 body）
-   * @param nextBody 本次收到的活动数据（完整 body）
-   * @param forceReplace true=完整覆盖（主动 activity_get 的响应），false=合并（服务器推送）
-   */
-  const mergeActivityBody = (prevBody: any, nextBody: any, forceReplace = false) => {
-    const nextMap = extractActivityMap(nextBody);
-    if (!prevBody) return nextBody;
-    if (forceReplace) return nextBody;
-    // 新数据没有活动条目 → 保留旧数据，避免被空推送清空
-    if (!nextMap || Object.keys(nextMap).length === 0) return prevBody;
-
-    const prevMap = extractActivityMap(prevBody);
-    if (!prevMap || Object.keys(prevMap).length === 0) return nextBody;
-
-    const merged = { ...prevMap, ...nextMap };
-    if (nextBody?.activity?.commonActivityInfo) {
-      return { ...nextBody, activity: { ...nextBody.activity, commonActivityInfo: merged } };
-    }
-    return { ...nextBody, commonActivityInfo: merged };
   };
 
   // 设置指定token的活跃度
@@ -686,7 +638,7 @@ export const useTokenStore = defineStore("tokens", () => {
         // 连接成功后刷新游戏数据
         wsLogger.info(`连接成功，开始刷新游戏数据 [${tokenId}]`);
         refreshGameData(tokenId);
-      }, { origin: "manual" });
+      });
     } else {
       if (isConnected) {
         wsLogger.debug(`Token已连接，跳过连接创建: ${tokenId}`);
@@ -1176,54 +1128,39 @@ export const useTokenStore = defineStore("tokens", () => {
           updateTokenGameData(tokenId, { nmextInfo: nmextData });
         }
       } else if (cmd === "activity_getresp" || cmd === "activity_notify") {
-        // 更新活动数据（按 tokenId 存入该账号自己的数据）
+        // 更新活动数据（当前选中token）
         if (body) {
-          // 主动请求(activity_getresp)的响应是完整快照 → 整体覆盖；
-          // 服务器推送(activity_notify)通常只含变化的单个活动条目 → 合并，避免把已获取的完整数据冲掉
-          const isNotify = cmd === "activity_notify";
-          const prevBody = tokenGameDataMap.value[tokenId]?.commonActivityInfo;
-          // 本次没带回任何活动条目（限流/空响应/只有错误码）而该账号已有有效数据时保留旧数据。
-          // 切换账号时往往有多方同时拉 activity_get，若不保护，后到的空响应会把先到的有效数据冲掉，
-          // 表现为「活动数据显示一下就丢失，要再刷新一次才回来」。
-          const nextMap = extractActivityMap(body);
-          const prevMap = extractActivityMap(prevBody);
-          const nextHasEntry = !!nextMap && Object.keys(nextMap).length > 0;
-          const prevHasEntry = !!prevMap && Object.keys(prevMap).length > 0;
-          const effectiveBody
-            = !nextHasEntry && prevHasEntry
-              ? prevBody
-              : mergeActivityBody(prevBody, body, !isNotify);
-
           // 完整body保持向后兼容
-          gameData.value.commonActivityInfo = effectiveBody;
+          gameData.value.commonActivityInfo = body;
           gameData.value.lastUpdated = new Date().toISOString();
 
-          // 提取 activity 子对象中的各活动数据（只取本次数据里有的字段，避免把别的账号的数据写进本账号）
-          const activity = effectiveBody?.activity || effectiveBody;
+          // 提取 activity 子对象中的各活动数据
+          const activity = body.activity || body;
           if (activity) {
             gameData.value.activityInfo = activity;
-            if (activity.myMonthInfo) gameData.value.myMonthInfo = activity.myMonthInfo;
-            if (activity.myArenaInfo) gameData.value.myArenaInfo = activity.myArenaInfo;
-            if (activity.warOrderActivityInfo) gameData.value.warOrderActivityInfo = activity.warOrderActivityInfo;
-            if (activity.actEGameInfo) gameData.value.actEGameInfo = activity.actEGameInfo;
+
+            if (activity.myMonthInfo) {
+              gameData.value.myMonthInfo = activity.myMonthInfo;
+            }
+            if (activity.myArenaInfo) {
+              gameData.value.myArenaInfo = activity.myArenaInfo;
+            }
+            if (activity.warOrderActivityInfo) {
+              gameData.value.warOrderActivityInfo = activity.warOrderActivityInfo;
+            }
+            if (activity.actEGameInfo) {
+              gameData.value.actEGameInfo = activity.actEGameInfo;
+            }
           }
 
-          wsLogger.debug(`更新活动数据 [${tokenId}]${isNotify ? "（推送，已合并）" : ""}`);
+          wsLogger.debug(`更新活动数据 [${tokenId}]`);
 
           // 同时更新到tokenGameDataMap（用于批量显示）
-          const perToken = tokenGameDataMap.value[tokenId] || {};
-          const updateData: any = {
-            commonActivityInfo: effectiveBody,
-            activityInfo: gameData.value.activityInfo,
-          };
-          if (activity?.myMonthInfo) updateData.myMonthInfo = activity.myMonthInfo;
-          else if (perToken.myMonthInfo) updateData.myMonthInfo = perToken.myMonthInfo;
-          if (activity?.myArenaInfo) updateData.myArenaInfo = activity.myArenaInfo;
-          else if (perToken.myArenaInfo) updateData.myArenaInfo = perToken.myArenaInfo;
-          if (activity?.warOrderActivityInfo) updateData.warOrderActivityInfo = activity.warOrderActivityInfo;
-          else if (perToken.warOrderActivityInfo) updateData.warOrderActivityInfo = perToken.warOrderActivityInfo;
-          if (activity?.actEGameInfo) updateData.actEGameInfo = activity.actEGameInfo;
-          else if (perToken.actEGameInfo) updateData.actEGameInfo = perToken.actEGameInfo;
+          const updateData: any = { commonActivityInfo: body, activityInfo: gameData.value.activityInfo };
+          if (gameData.value.myMonthInfo) updateData.myMonthInfo = gameData.value.myMonthInfo;
+          if (gameData.value.myArenaInfo) updateData.myArenaInfo = gameData.value.myArenaInfo;
+          if (gameData.value.warOrderActivityInfo) updateData.warOrderActivityInfo = gameData.value.warOrderActivityInfo;
+          if (gameData.value.actEGameInfo) updateData.actEGameInfo = gameData.value.actEGameInfo;
           updateTokenGameData(tokenId, updateData);
         }
       } else if (cmd === "store_setpurchaseresp" || cmd === "store_getpurchaseresp") {
@@ -1489,33 +1426,12 @@ export const useTokenStore = defineStore("tokens", () => {
   };
 
   // WebSocket连接管理（重构版 - 防重连）
-  /**
-   * 读取「防止顶号」模式（与批量页共用同一份 localStorage 配置 batchSettings）
-   * @returns {boolean} true=上号优先（不抢号）；false=任务优先
-   */
-  const isAccountPriorityMode = (): boolean => {
-    try {
-      const raw = localStorage.getItem("batchSettings");
-      if (!raw) return false;
-      return JSON.parse(raw)?.connectionPriorityMode === "account";
-    } catch (_e) {
-      return false;
-    }
-  };
-
-  // 连接来源记录：manual=手动入口（选中账号/卡片按钮）；batch=批量/定时任务。
-  // 内部重连（自动重连、Token 刷新等）不显式传 origin，沿用上一次的来源，避免任务中的连接被误判成手动连接。
-  const connectionOrigins = new Map<string, "manual" | "batch">();
-
   const createWebSocketConnection = async (
     tokenId: string,
     base64Token: string,
     customWsUrl = null,
     onConnect?: () => void,
-    options?: { origin?: "manual" | "batch" },
   ) => {
-    if (options?.origin) connectionOrigins.set(tokenId, options.origin);
-    const origin = connectionOrigins.get(tokenId) || "manual";
     wsLogger.info(`开始创建连接: ${tokenId}`);
 
     // 清除主动断开标记，允许后续自动重连
@@ -1566,14 +1482,11 @@ export const useTokenStore = defineStore("tokens", () => {
       // 6.5 代理池：启用且本地隧道服务可用时，经「本地隧道 + 分配的代理」建连。
       //     批量任务 / 定时任务 / 手动连接均走此入口，统一生效。
       //     未启用、隧道不可用、无可用代理时自动回退直连。
-      // 本次建连实际使用的代理（用于握手失败时定位坏代理）
-      let usedProxyUrl: string | null = null;
       try {
         const wrapped = await wrapWithProxyTunnel(tokenId, wsUrl);
         if (wrapped) {
           wsLogger.info(`[代理池] ${tokenId} 经代理连接: ${wrapped.proxyUrl}`);
           wsUrl = wrapped.tunnelUrl;
-          usedProxyUrl = wrapped.proxyUrl;
         }
       } catch (e: any) {
         wsLogger.warn(`[代理池] 包装失败，回退直连: ${e?.message || e}`);
@@ -1588,6 +1501,7 @@ export const useTokenStore = defineStore("tokens", () => {
         url: wsUrl,
         utils: g_utils,
         heartbeatMs: 5000,
+        idleTimeout: 5 * 60 * 1000, // 5分钟空闲超时
       });
 
       // 8. 设置连接状态（带会话ID）
@@ -1597,7 +1511,6 @@ export const useTokenStore = defineStore("tokens", () => {
         tokenId,
         wsUrl,
         actualToken,
-        origin,
         sessionId: currentSessionId,
         connectedAt: null,
         lastMessage: null,
@@ -1611,12 +1524,6 @@ export const useTokenStore = defineStore("tokens", () => {
       // 9. 设置事件监听（增强版）
       wsClient.onConnect = () => {
         wsLogger.wsConnect(tokenId);
-        // 建连成功：清零换代理重试计数与该代理的失败累计
-        proxySwitchCount.delete(tokenId);
-        accountConflictAt.delete(tokenId); // 已连上 → 清除「被顶号」标记
-        try {
-          markProxySuccess(tokenId);
-        } catch (_e) { /* 代理池未启用时忽略 */ }
         if (wsConnections.value[tokenId]) {
           wsConnections.value[tokenId].status = "connected";
           wsConnections.value[tokenId].connectedAt = new Date().toISOString();
@@ -1676,63 +1583,11 @@ export const useTokenStore = defineStore("tokens", () => {
             && !refreshingTokenIds.value.has(tokenId)
             && refreshCount < MAX_DISCONNECT_REFRESH;
 
-          // 情况A-0: 经代理建连握手失败（隧道 502：代理不可达 / 上游拒绝该出口 IP）
-          //          → 淘汰坏代理并换下一个代理重试；重试次数用尽后回退原逻辑（直连 / 刷新 Token）
-          let proxyRetried = false;
-          const switched = proxySwitchCount.get(tokenId) || 0;
-          if (usedProxyUrl && event.code === 1006 && !conn.connectedAt && switched < MAX_PROXY_SWITCH) {
-            proxySwitchCount.set(tokenId, switched + 1);
-            const failedProxy = usedProxyUrl;
-            usedProxyUrl = null;
-            // 先查一次隧道侧失败原因（本地回环，超时上限 700ms，正常 <10ms）：
-            // 上游 5xx（如游戏服偶发 HTTP 500）属服务器侧错误，不计入代理失败，
-            // 避免一次服务器抖动把整池代理逐个判死；其余原因按原口径累计/判死
-            const reason = await fetchTunnelError(tokenId);
-            const r = reportProxyFailure(tokenId, reason);
-            wsLogger.warn(
-              `[代理池] 经代理 ${failedProxy} 建连失败${reason ? `（${reason}）` : ""}` +
-                `${r?.disabled ? "，已标记该代理不可用" : `，累计失败 ${r?.fails || 1} 次`}` +
-                `，换代理重试 (${switched + 1}/${MAX_PROXY_SWITCH}) [${tokenId}]`,
-            );
-            proxyRetried = true;
-            releaseConnectionLock(tokenId, "connect");
-            createWebSocketConnection(tokenId, base64Token, customWsUrl, onConnect).catch(
-              () => { /* 重试失败由下一次断开逻辑处理 */ },
-            );
-          }
-
           // 情况A: _sys/fatal 导致的断开（服务端拒绝连接，如Token无效）
-          if (proxyRetried) {
-            // 已触发换代理重试，本次不再刷新 Token（账号本身可能正常，是代理的问题）
-          } else if (client?.fatalError && canRefresh) {
-            const fatalReason = String(client.fatalReason || "");
-            // ✅ 上号优先：服务端返回 other login（账号在其它地方登录 / 被顶号）时，
-            //    刷新 Token 再重连只会继续被拒绝（日志刷屏、反复争夺登录态），
-            //    直接标记为主动断开并停止自动重连，交由用户或补跑队列处理。
-            const isOtherLogin = /other\s*login/i.test(fatalReason);
-            // 不管哪种模式都记录「被顶号」时间：批量任务据此区分「顶号」与「普通超时」
-            if (isOtherLogin) accountConflictAt.set(tokenId, Date.now());
-            if (isOtherLogin && isAccountPriorityMode()) {
-              wsLogger.warn(
-                `[WS] 上号优先：服务端拒绝连接（${fatalReason}），账号在其它地方登录，停止自动重连 [${tokenId}]`,
-              );
-              const alreadyClosed = intentionallyDisconnected.has(tokenId);
-              intentionallyDisconnected.add(tokenId);
-              const cur = wsConnections.value[tokenId];
-              if (cur) {
-                cur.status = "error";
-                cur.lastError = {
-                  timestamp: new Date().toISOString(),
-                  error: "账号在其它地方登录（other login），已按「上号优先」自动断开",
-                };
-              }
-              // 只在首次进入时主动关闭，避免关闭动作再次触发 onDisconnect 造成递归
-              if (!alreadyClosed) closeWebSocketConnection(tokenId);
-            } else {
-              disconnectRefreshCount.value[tokenId] = refreshCount + 1;
-              wsLogger.warn(`[WS] 服务端拒绝连接(_sys/fatal): ${client.fatalReason || '未知原因'}，触发Token刷新 (${refreshCount + 1}/${MAX_DISCONNECT_REFRESH}) [${tokenId}]`);
-              await attemptTokenRefresh(tokenId, true);
-            }
+          if (client?.fatalError && canRefresh) {
+            disconnectRefreshCount.value[tokenId] = refreshCount + 1;
+            wsLogger.warn(`[WS] 服务端拒绝连接(_sys/fatal): ${client.fatalReason || '未知原因'}，触发Token刷新 (${refreshCount + 1}/${MAX_DISCONNECT_REFRESH}) [${tokenId}]`);
+            await attemptTokenRefresh(tokenId, true);
           }
           // 情况B: 连接成功后极短时间内异常断开（<5秒，可能是Token无效）
           else if (event.code === 1006 && conn.connectedAt && canRefresh) {
@@ -1860,25 +1715,6 @@ export const useTokenStore = defineStore("tokens", () => {
     intentionallyDisconnected.add(tokenId);
   };
 
-  /**
-   * 该账号最近是否被服务端以 other login 拒绝（被顶号）
-   * @param {number} withinMs 只认该时间窗口内的记录，默认 5 分钟
-   */
-  const isAccountConflict = (tokenId: string, withinMs = 30 * 60 * 1000) => {
-    const at = accountConflictAt.get(tokenId);
-    if (!at) return false;
-    if (Date.now() - at > withinMs) {
-      accountConflictAt.delete(tokenId);
-      return false;
-    }
-    return true;
-  };
-
-  /** 清除「被顶号」标记（账号重新连上后调用） */
-  const clearAccountConflict = (tokenId: string) => {
-    accountConflictAt.delete(tokenId);
-  };
-
   // 获取WebSocket客户端
   const getWebSocketClient = (tokenId: string) => {
     return wsConnections.value[tokenId]?.client || null;
@@ -1935,64 +1771,12 @@ export const useTokenStore = defineStore("tokens", () => {
   };
 
   // Promise版发送消息
-  // ✅ 各账号最近一次「命令级请求超时」记录（Map<tokenId, {cmd, message, at}>）。
-  //    批量任务模块普遍在回调内部 catch 吞掉异常（只置 tokenStatus=failed 不向外抛），
-  //    页面级补跑队列（runStreaming）因此拿不到失败原因；这里按 tokenId 暂存
-  //    最近一次请求超时，供补跑逻辑判定「该账号是否因超时失败、值得进轮跑队列」。
-  //    任何一次命令成功都会清除对应记录（见 sendMessageWithPromise 成功分支）。
-  const lastTimeoutErrors = new Map<string, { cmd: string; message: string; at: number }>();
-  /** 取某账号最近一次请求超时记录；超过 30 分钟视为陈旧数据返回 null（顺带清理） */
-  const getLastTimeoutError = (tokenId: string) => {
-    const rec = lastTimeoutErrors.get(tokenId);
-    if (!rec) return null;
-    if (Date.now() - rec.at > 30 * 60 * 1000) {
-      lastTimeoutErrors.delete(tokenId);
-      return null;
-    }
-    return rec;
-  };
-
-  /** 供页面侧补跑逻辑「消费」超时记录：已登记进轮跑队列后调用，避免同一条记录被反复登记 */
-  const clearLastTimeoutError = (tokenId: string) => {
-    lastTimeoutErrors.delete(tokenId);
-  };
-
-  /**
-   * 400340 换链路后主动断开重连，让新链路（经代理 / 更换出口IP）立即生效。
-   * 背景：代理是在「建连时」分配的，批量日常页等功能按钮执行期间连接一直保持，
-   * 只打标记不重连的话仍是原链路，会持续 400340。
-   * @returns {Promise<boolean>} 是否已按新链路重新连上
-   */
-  const ROUTE_SWITCH_WAIT_MS = 15000;
-  const reconnectForRouteSwitch = async (tokenId: string) => {
-    try {
-      const t = gameTokens.value.find((x: any) => x.id === tokenId);
-      if (!t) return false;
-      wsLogger.info(`🔌 [400340] 断开重连以切换链路（经代理 / 更换出口IP） [${tokenId}]`);
-      closeWebSocketConnection(tokenId);
-      await new Promise((r) => setTimeout(r, 1200));
-      await createWebSocketConnection(tokenId, t.token, t.wsUrl);
-      const start = Date.now();
-      while (Date.now() - start < ROUTE_SWITCH_WAIT_MS) {
-        const st = wsConnections.value[tokenId]?.status;
-        if (st === "connected") return true;
-        if (st === "error" || st === "disconnected") return false;
-        await new Promise((r) => setTimeout(r, 300));
-      }
-      return false;
-    } catch (e: any) {
-      wsLogger.warn(`⚠️ [400340] 换链路重连失败 [${tokenId}]: ${e?.message || e}`);
-      return false;
-    }
-  };
-
-  const _sendMessageWithPromiseRaw = async (
+  const sendMessageWithPromise = async (
     tokenId: string,
     cmd: string,
     params = {},
     timeout = 5000,
-    allowRouteSwitchRetry = true,
-  ): Promise<any> => {
+  ) => {
     const connection = wsConnections.value[tokenId];
     if (!connection || connection.status !== "connected") {
       return Promise.reject(new Error(`WebSocket未连接 [${tokenId}]`));
@@ -2002,11 +1786,6 @@ export const useTokenStore = defineStore("tokens", () => {
     if (!client) {
       return Promise.reject(new Error(`WebSocket客户端不存在 [${tokenId}]`));
     }
-
-    // ✅ 经代理的链路多了「本地隧道 + 远程代理」一跳，RTT 明显更高，
-    //    5s 默认请求超时在慢代理上极易触发「请求超时」。走代理时把超时下限抬到 15s
-    //    （仅向上取大，不影响调用方显式传的大超时），减少无谓的代理链路请求超时。
-    const effTimeout = isProxied(tokenId) ? Math.max(timeout, 15000) : timeout;
 
     // 为战斗相关命令自动注入 battleVersion
     const battleCommands = [
@@ -2064,106 +1843,21 @@ export const useTokenStore = defineStore("tokens", () => {
     }
 
     try {
-      const result = await client.sendWithPromise(cmd, params, effTimeout);
+      const result = await client.sendWithPromise(cmd, params, timeout);
 
       // 特殊日志：fight_starttower 响应
       if (cmd === "fight_starttower") {
         wsLogger.info(`🗼 [咸将塔] 收到爬塔响应 [${tokenId}]:`, result);
       }
 
-      // ⚠️ 命令成功时不再清除「最近一次请求超时」记录：
-      //    账号超时后通常还会执行其它命令（刷新角色信息、关闭连接前的查询等），一旦成功就把记录清掉，
-      //    页面侧 runStreaming 的补跑兜底就读不到「该账号本轮发生过请求超时」，于是超时中断的账号
-      //    不会被登记进轮跑队列、直接判失败。现在改由补跑逻辑登记后显式消费
-      //    （见 clearLastTimeoutError），30 分钟未消费的记录也会自动失效。
       return result;
     } catch (error) {
-      // ✅ 命令级请求超时：记录下来。批量任务模块大多在内部 catch 吞掉异常（只置 failed 不抛出），
-      //    runStreaming 拿不到错误信息；这里按 tokenId 暂存最近一次超时，
-      //    BatchDailyTasks 的补跑逻辑据此把「请求超时」账号也登记进轮跑队列。
-      const errMsg = String((error as any)?.message || "");
-      if (/请求超时|timeout/i.test(errMsg)) {
-        lastTimeoutErrors.set(tokenId, { cmd, message: errMsg, at: Date.now() });
-      }
-      // ✅ 400340（服务器限流/内部错误）→ 切换链路：直连→代理 / 代理→换 IP。
-      //    直连优先模式下仅被标记的账号走代理；全部走代理模式下换一个出口 IP 重试。
-      //    链路只在「建连时」生效，因此切换后立即断开重连，再重试一次该命令
-      //    （批量日常页等功能按钮执行时连接一直保持，不重连的话标记了也还是原链路）。
-      if (/400340/.test(String((error as any)?.message || ""))) {
-        let switched: any = null;
-        try {
-          switched = switchRouteFor400340(tokenId);
-        } catch (_e) { /* 代理池未启用/无可用代理时忽略 */ }
-        if (switched) {
-          wsLogger.warn(
-            switched.mode === "to-proxy"
-              ? `🔀 [400340] 服务器限流，账号切换为经代理执行 [${tokenId}]`
-              : `🔀 [400340] 服务器限流，更换代理出口 IP（避开 ${switched.proxy}） [${tokenId}]`,
-          );
-          if (allowRouteSwitchRetry && (await reconnectForRouteSwitch(tokenId))) {
-            try {
-              const retried = await _sendMessageWithPromiseRaw(
-                tokenId,
-                cmd,
-                params,
-                effTimeout,
-                false, // 重试只做一次，避免递归重连
-              );
-              wsLogger.info(`✅ [400340] 换链路重连后命令成功 [${cmd}] [${tokenId}]`);
-              return retried;
-            } catch (retryErr: any) {
-              wsLogger.warn(
-                `⚠️ [400340] 换链路重连后仍失败 [${cmd}] [${tokenId}]: ${retryErr?.message || retryErr}`,
-              );
-              return Promise.reject(retryErr);
-            }
-          }
-        }
-      }
       // 特殊日志：fight_starttower 错误
       if (cmd === "fight_starttower") {
         wsLogger.error(`🗼 [咸将塔] 爬塔请求失败 [${tokenId}]:`, error.message);
       }
       return Promise.reject(error);
     }
-  };
-
-  // activity_get 在途合并：切换账号时多个卡片/模块会同时拉活动数据（消耗活动、月度任务、
-  // 宝箱、钓鱼、招募、TokenCard…），同一账号并发的重复请求合并为一次，避免请求放大被限流，
-  // 也避免后到的响应反复覆盖（表现为界面数据闪一下就没）。只在「请求还在途」时复用，
-  // 不返回陈旧缓存，保证需要最新数据的流程不受影响。
-  const ACTIVITY_GET_DEDUPE_MS = 3000;
-  const activityGetInflight = new Map<string, { at: number; promise: Promise<any> }>();
-  const sendMessageWithPromise = async (
-    tokenId: string,
-    cmd: string,
-    params = {},
-    timeout = 5000,
-  ) => {
-    if (cmd !== "activity_get") {
-      return _sendMessageWithPromiseRaw(tokenId, cmd, params, timeout);
-    }
-    const now = Date.now();
-    const inflight = activityGetInflight.get(tokenId);
-    if (inflight && now - inflight.at < ACTIVITY_GET_DEDUPE_MS) {
-      wsLogger.debug(`合并重复的 activity_get 请求 [${tokenId}]`);
-      return inflight.promise;
-    }
-    // 诊断：打印调用来源，便于定位「切换账号刷了 4 次活动数据」是谁发起的
-    wsLogger.debug(
-      `发起 activity_get [${tokenId}]\n${(new Error().stack || "")
-        .split("\n")
-        .slice(2, 6)
-        .join("\n")}`,
-    );
-    const p = _sendMessageWithPromiseRaw(tokenId, cmd, params, timeout);
-    activityGetInflight.set(tokenId, { at: now, promise: p });
-    const clear = () => {
-      const cur = activityGetInflight.get(tokenId);
-      if (cur && cur.promise === p) activityGetInflight.delete(tokenId);
-    };
-    p.then(clear, clear);
-    return p;
   };
 
   // 发送心跳消息
@@ -2960,16 +2654,11 @@ export const useTokenStore = defineStore("tokens", () => {
     // WebSocket方法
     createWebSocketConnection,
     closeWebSocketConnection,
-    closeWebSocketConnectionAsync, // ★ 可等待的异步关闭：批量任务结束确保连接真正断开后再继续
     markIntentionalDisconnect,
-    isAccountConflict, // ✅ 该账号最近是否被服务端以 other login 拒绝（上号优先据此延长等待）
-    clearAccountConflict,
     getWebSocketStatus,
     getWebSocketClient,
     sendMessage,
     sendMessageWithPromise,
-    getLastTimeoutError, // ✅ 最近一次命令级请求超时（批量补跑队列登记用）
-    clearLastTimeoutError, // ✅ 补跑登记后消费超时记录
     setMessageListener,
     setShowMsg,
     sendHeartbeat,

@@ -40,6 +40,7 @@ const formatBodyForLog = (body) => {
  */
 const LEGION_WAR_ERROR_HINTS = {
   2300390: "当前俱乐部属于进阶赛无需报名",
+  200320: "当前不在开放时间内，无法进行。",
 };
 
 const formatLegionWarError = (code, hint) => {

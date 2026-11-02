@@ -1258,6 +1258,10 @@
               <n-switch v-model:value="currentSettings.claimEmail" size="small" />
             </div>
             <div class="st-switch-item">
+              <span class="st-switch-text">俱乐部签到</span>
+              <n-switch v-model:value="currentSettings.clubSignin" size="small" />
+            </div>
+            <div class="st-switch-item">
               <span class="st-switch-text">黑市购买</span>
               <n-switch v-model:value="currentSettings.blackMarketPurchase" size="small" />
             </div>
@@ -1490,6 +1494,10 @@
             <div class="st-switch-item">
               <span class="st-switch-text">邮件奖励</span>
               <n-switch v-model:value="currentTemplate.claimEmail" size="small" />
+            </div>
+            <div class="st-switch-item">
+              <span class="st-switch-text">俱乐部签到</span>
+              <n-switch v-model:value="currentTemplate.clubSignin" size="small" />
             </div>
             <div class="st-switch-item">
               <span class="st-switch-text">黑市购买</span>
@@ -6054,7 +6062,10 @@
                   :key="result.tokenId"
                   :value="result.tokenId"
                 >
-                  <span style="color:#4ade80;">{{ result.tokenName }}：{{ result.shell }}</span>
+                  <span style="color:#4ade80;">
+                    {{ result.tokenName }}：{{ result.shell }}
+                    <template v-if="result.progress != null">· 进度 {{ result.progress }}/{{ PEARL_ROUND_LIMIT }}</template>
+                  </span>
                 </n-checkbox>
               </div>
             </n-checkbox-group>
@@ -6066,6 +6077,15 @@
             <n-button size="small" type="primary" :loading="pearlFetching" :disabled="pearlRunning || pearlSelectedTokens.length === 0" @click="fetchPearlFishList">获取金鱼信息</n-button>
             <n-button size="small" :loading="pearlFetching" :disabled="pearlRunning || pearlFishList.length === 0" @click="refreshPearlFishList()">刷新金鱼信息</n-button>
             <n-button size="small" type="success" :disabled="pearlSelectedAccountCount === 0" @click="startPearlQuench">全部开始（{{ pearlSelectedAccountCount }} 个账号）</n-button>
+            <n-button
+              size="small"
+              :loading="pearlMailClaiming"
+              :disabled="pearlRunning || isRunning || pearlSelectedTokens.length === 0"
+              title="对勾选的账号执行「日常模块 → 邮箱领取与清理」，领取后在卡片上刷新灵贝数量"
+              @click="claimPearlMailForQuench"
+            >
+              领取邮箱
+            </n-button>
             <n-button size="small" type="error" :disabled="!pearlRunning" @click="stopPearlQuench">全部停止</n-button>
             <n-tag size="small" :bordered="false">金鱼 {{ pearlFishList.length }} 条</n-tag>
           </div>
@@ -6098,10 +6118,16 @@
               <n-input-number v-model:value="pearlMinAttrNum" size="small" :min="0" style="width:68px" />
             </div>
             <div class="pqp-field">
-              <span class="pqp-label">次数</span>
+              <span class="pqp-label" title="单轮最多洗多少次（游戏每轮上限 200）">每轮次数</span>
               <n-input-number v-model:value="pearlMaxTimes" size="small" :min="1" style="width:88px" />
+              <span class="pqp-label" title="允许洗的轮数：默认 1 轮，洗满 200 次即结束；设为 2 轮及以上才会在本轮洗满后自动进入下一轮（进入下一轮要求背包还有灵贝，例如灵贝 230 时第 2 轮只能洗 30 次就结束）">轮数</span>
+              <n-input-number v-model:value="pearlRounds" size="small" :min="1" :max="50" style="width:64px" />
               <span class="pqp-label">并发账号</span>
               <n-input-number v-model:value="pearlConcurrency" size="small" :min="1" :max="20" style="width:64px" />
+            </div>
+            <div class="pqp-field" style="flex-wrap: wrap">
+              <span class="pqp-label" title="每条洗练/放弃/装配命令之间的等待时间(ms)，过低容易触发 200400「操作太快」">命令间隔(ms)</span>
+              <n-input-number v-model:value="pearlDelayMs" size="small" :min="0" :max="10000" :step="100" style="width:96px" />
             </div>
           </div>
         </section>
@@ -6132,6 +6158,7 @@
               :type="pearlCurrentScanResult.ok ? 'success' : 'warning'"
             >
               灵贝 {{ pearlCurrentScanResult.shell }}
+              <template v-if="pearlCurrentScanResult.progress != null"> · 进度 {{ pearlCurrentScanResult.progress }}/{{ PEARL_ROUND_LIMIT }}</template>
             </n-tag>
             <n-tag size="small" :bordered="false">金色金鱼 {{ pearlCurrentFishList.length }} 条 / 可洗练 {{ pearlCurrentActiveFishCount }} 条</n-tag>
           </div>
@@ -6179,7 +6206,16 @@
                   {{ pearlAccountStatusLabel(acc.status) }}
                 </span>
                 <span class="pqp-flex"></span>
-                <span class="pqp-card__meta-inline">进度 {{ acc.quenchTimes }}/{{ acc.maxTimes }}</span>
+                <!-- 只保留一个进度：本轮灵贝活动进度（0~200）。洗练次数/轮数在下方输入框里，不再重复显示 -->
+                <span
+                  class="pqp-card__meta-inline"
+                  :style="{ color: (acc.progress ?? 0) >= PEARL_ROUND_LIMIT ? '#f87171' : undefined }"
+                  :title="acc.progress != null
+                    ? `本轮活动已洗 ${acc.progress}/${PEARL_ROUND_LIMIT}，剩余可洗 ${Math.max(0, PEARL_ROUND_LIMIT - acc.progress)} 次；本次已洗 ${acc.quenchTimes} 次，设置轮数 ${acc.rounds}`
+                    : '尚未读取活动进度'"
+                >
+                  进度 {{ acc.progress != null ? `${acc.progress}/${PEARL_ROUND_LIMIT}` : '-' }}<template v-if="acc.rounds > 1"> · 第 {{ acc.roundIndex || 1 }}/{{ acc.rounds }} 轮</template>
+                </span>
                 <span class="pqp-card__meta-inline">灵贝 {{ acc.shell ?? '-' }}</span>
               </div>
               <div class="pqp-card__body">
@@ -6191,16 +6227,19 @@
                   :disabled="isPearlAccountRunning(acc)"
                   @update:value="(key) => onPearlAccountFishChange(acc, key)"
                 />
+                <!-- 激活按钮常驻：有未激活金鱼时高亮并显示数量，没有时也保留（点击只提示），避免「按钮凭空消失」 -->
                 <n-button
-                  v-if="hasInactivePearlFish(acc)"
                   size="tiny"
                   secondary
+                  :type="hasInactivePearlFish(acc) ? 'primary' : 'default'"
                   :loading="acc.activating"
                   :disabled="isPearlAccountRunning(acc)"
-                  :title="`该账号有 ${inactivePearlFishCount(acc)} 条金鱼未激活，点击消耗 1 个灵贝激活（优先当前选中的未激活金鱼）`"
+                  :title="hasInactivePearlFish(acc)
+                    ? `该账号有 ${inactivePearlFishCount(acc)} 条金鱼未激活，点击消耗 1 个灵贝激活（优先当前选中的未激活金鱼）`
+                    : '该账号当前没有未激活的金鱼（重新「获取金鱼信息」可刷新状态）'"
                   @click="activatePearlAccountFish(acc)"
                 >
-                  激活{{ inactivePearlFishCount(acc) > 1 ? `(${inactivePearlFishCount(acc)})` : '' }}
+                  激活{{ inactivePearlFishCount(acc) > 0 ? `(${inactivePearlFishCount(acc)})` : '' }}
                 </n-button>
                 <n-button
                   size="small"
@@ -6211,14 +6250,37 @@
                 >
                   {{ isPearlAccountRunning(acc) ? '停止' : '开始洗练' }}
                 </n-button>
+                <!-- 手动领取邮箱：就在「开始洗练」旁边，只领该账号的邮件，领完立刻刷新卡片上的灵贝数量 -->
+                <n-button
+                  size="small"
+                  secondary
+                  type="info"
+                  :loading="acc.mailClaiming"
+                  :disabled="isPearlAccountRunning(acc) || isRunning"
+                  title="手动领取该账号邮件（复用「日常模块 → 邮箱领取与清理」），领取后刷新背包灵贝数量"
+                  @click="claimPearlMailForAccount(acc)"
+                >
+                  领取邮箱
+                </n-button>
                 <div class="pqp-card__times">
-                  <span class="pqp-label">次数</span>
+                  <span class="pqp-label">每轮次数</span>
                   <n-input-number
                     v-model:value="acc.maxTimes"
                     size="small"
                     :min="1"
                     :disabled="isPearlAccountRunning(acc)"
+                    title="单轮最多洗多少次（游戏每轮上限 200）"
                     style="width:84px"
+                  />
+                  <span class="pqp-label">轮数</span>
+                  <n-input-number
+                    v-model:value="acc.rounds"
+                    size="small"
+                    :min="1"
+                    :max="50"
+                    :disabled="isPearlAccountRunning(acc)"
+                    title="允许洗的轮数：默认 1 轮，洗完 200 次即结束；设为 2 轮及以上才会在本轮洗满后自动进入下一轮（需背包还有灵贝）"
+                    style="width:64px"
                   />
                   <n-button size="small" quaternary :disabled="isPearlAccountRunning(acc)" @click="resetPearlAccountCount(acc.tokenId)">
                     重置
@@ -6272,14 +6334,20 @@
             <span class="pqp-flex"></span>
             <span class="pqp-muted">{{ pearlLogs.length }} 条</span>
           </div>
-          <div class="pqp-logs">
+          <div class="pqp-logs" ref="pearlLogsEl">
             <div v-if="pearlLogs.length === 0" style="color:#888;">暂无日志，点击「获取金鱼信息」开始</div>
             <div
               v-for="(log, index) in pearlLogs"
               :key="index"
               :style="{ color: log.type === 'error' ? '#ff6b6b' : log.type === 'success' ? '#4ade80' : log.type === 'warn' ? '#fbbf24' : '#cbd5e1' }"
             >
-              <span style="color:#64748b;margin-right:6px;">{{ log.time }}</span>{{ log.message }}
+              <span style="color:#64748b;margin-right:6px;">{{ log.time }}</span>
+              <!-- 词条文字按品质颜色着色（白精准+0.6% → 白色，红破甲+12.2% → 红色） -->
+              <span
+                v-for="(seg, segIndex) in pearlLogSegments(log.message)"
+                :key="segIndex"
+                :style="seg.color ? { color: seg.color } : null"
+              >{{ seg.text }}</span>
             </div>
           </div>
         </section>
@@ -6668,7 +6736,7 @@ import NightmareChallengeCard from "@/components/cards/NightmareChallengeCard.vu
 import StarTeamCard from "@/components/cards/StarTeamCard.vue";
 import ConsumeActivityCard from "@/components/cards/ConsumeActivityCard.vue";
 import GoldFishStatsCard from "@/components/cards/GoldFishStatsCard.vue";
-import { PEARL_ATTR_OPTIONS, PEARL_COLOR_OPTIONS, PEARL_COLOR_HEX, buildPearlFishList, buildPearlTargetIds, fetchRoleInfo, runPearlQuenchForFish, activatePearlForFish, formatSlot, getPearlSlots, getSlotSummary, getExistingAttrIds, getShellCount } from "@/utils/pearlQuench";
+import { PEARL_ATTR_OPTIONS, PEARL_COLOR_OPTIONS, PEARL_COLOR_HEX, PEARL_ROUND_LIMIT, buildPearlFishList, buildPearlTargetIds, fetchRoleInfo, fetchPearlActivity, runPearlQuenchForFish, activatePearlForFish, formatSlot, getPearlSlots, getSlotSummary, getExistingAttrIds, getShellCount, getPearlProgress } from "@/utils/pearlQuench";
 import { NightmareAutoBattleService, getNightmareFailRetryLimit, isConnectionError } from "@/utils/nightmareAutoBattle";
 
 // Import batch task modules
@@ -8788,6 +8856,7 @@ const currentSettings = reactive({
   arenaEnable: true,
   claimHangUp: true,
   claimEmail: true,
+  clubSignin: true, // 每日俱乐部签到（可在「功能开关」关闭）
   blackMarketPurchase: true,
   purchaseList: [],
   purchaseDiscounts: {},
@@ -8822,6 +8891,7 @@ const currentTemplate = reactive({
   arenaEnable: true,
   claimHangUp: true,
   claimEmail: true,
+  clubSignin: true, // 每日俱乐部签到（可在「功能开关」关闭）
   blackMarketPurchase: true,
   purchaseList: [],
   purchaseDiscounts: {},
@@ -8905,8 +8975,11 @@ const pearlTargetIds = ref([1, 5, 7]);
 const pearlMinColor = ref(0);
 const pearlMinAttrNum = ref(0);
 const pearlMaxTimes = ref(200);
+const pearlRounds = ref(1); // 允许洗练的轮数：默认 1 轮（洗完 200 次就结束，不自动进下一轮）
 const pearlConcurrency = ref(3); // 同时洗练的账号数
+const pearlDelayMs = ref(200); // 洗练命令间隔（ms），过低容易触发 200400「操作太快」
 const pearlLogs = ref([]);
+const pearlLogsEl = ref(null); // 运行日志容器，用于自动滚动到底部
 const pearlTokenOptions = computed(() =>
   (tokenStore.gameTokens || []).map((token) => ({
     // 只显示账号名称，避免把 token / tokenId 当成名称展示
@@ -8968,7 +9041,9 @@ const loadPearlQuenchCache = () => {
     if (Number.isFinite(data.minColor)) pearlMinColor.value = data.minColor;
     if (Number.isFinite(data.minAttrNum)) pearlMinAttrNum.value = data.minAttrNum;
     if (Number.isFinite(data.maxTimes)) pearlMaxTimes.value = data.maxTimes;
+    if (Number.isFinite(data.rounds)) pearlRounds.value = Math.max(1, Math.min(50, data.rounds));
     if (Number.isFinite(data.concurrency)) pearlConcurrency.value = Math.max(1, data.concurrency);
+    if (Number.isFinite(data.delayMs)) pearlDelayMs.value = Math.max(0, data.delayMs);
     if (Number.isFinite(data.shellThreshold)) pearlShellThreshold.value = data.shellThreshold;
     if (Array.isArray(data.selectedTokens)) {
       pearlSelectedTokens.value = data.selectedTokens.filter((id) => validIds.has(id));
@@ -8985,7 +9060,9 @@ const savePearlQuenchCache = () => {
       minColor: pearlMinColor.value,
       minAttrNum: pearlMinAttrNum.value,
       maxTimes: pearlMaxTimes.value,
+      rounds: pearlRounds.value,
       concurrency: pearlConcurrency.value,
+      delayMs: pearlDelayMs.value,
       shellThreshold: pearlShellThreshold.value,
       selectedTokens: pearlSelectedTokens.value,
       scanResults: pearlScanResults.value,
@@ -8994,7 +9071,7 @@ const savePearlQuenchCache = () => {
   } catch (e) { /* ignore */ }
 };
 watch(
-  [pearlTargetIds, pearlMinColor, pearlMinAttrNum, pearlMaxTimes, pearlConcurrency, pearlShellThreshold, pearlSelectedTokens, pearlScanResults],
+  [pearlTargetIds, pearlMinColor, pearlMinAttrNum, pearlMaxTimes, pearlRounds, pearlConcurrency, pearlDelayMs, pearlShellThreshold, pearlSelectedTokens, pearlScanResults],
   savePearlQuenchCache,
   { deep: true },
 );
@@ -9071,12 +9148,18 @@ const syncPearlAccountStates = () => {
       activating: prev?.activating || false,
       status: prev?.status || 'idle',
       quenchTimes: prev?.quenchTimes || 0,
+      mailClaiming: prev?.mailClaiming || false, // 该账号「领取邮箱」执行中
       maxTimes: prev?.maxTimes || pearlMaxTimes.value,
+      // 每个账号可单独设置轮数；默认跟随全局「轮数」（默认 1 轮，不自动进下一轮）
+      rounds: prev?.rounds || pearlRounds.value,
+      roundIndex: prev?.roundIndex || 1,
       // 每个账号可单独设置目标词条；为空表示跟随全局，「洗练设置」里的目标词条
       targetIds: Array.isArray(prev?.targetIds)
         ? [...prev.targetIds]
         : [...(pearlAccountTargetCache.value[tokenId] || [])],
       shell: scan ? scan.shell : (prev?.shell ?? null),
+      // 活动进度（0~200），扫描/洗练时更新，卡片上展示「活动进度 x/200」
+      progress: prev?.progress ?? (scan && Number.isFinite(scan.progress) ? scan.progress : null),
       slots: getSlotSummary(selectedFish?.pearlData),
       fishName: prev?.fishName || '',
       message: prev?.message || '',
@@ -9085,11 +9168,28 @@ const syncPearlAccountStates = () => {
   syncPearlRunning();
 };
 
-// 切换账号选中的金鱼时，同步显示该金鱼的孔位信息
-const onPearlAccountFishChange = (account, fishKey) => {
+// 切换账号选中的金鱼时，同步显示该金鱼的孔位信息；非洗练态下自动从服务端刷新最新孔位数据
+const onPearlAccountFishChange = async (account, fishKey) => {
   account.fishKey = fishKey;
   const fish = account.fishes.find((item) => item.key === fishKey);
   account.slots = getSlotSummary(fish?.pearlData);
+  // 洗练进行中孔位由洗练流程实时更新，不另行拉取以免干扰运行状态
+  if (!fish || isPearlAccountRunning(account)) return;
+  // 选中金鱼后自动拉取该账号最新孔位数据（本地缓存可能已过期，例如该账号在别处洗练过）
+  try {
+    account.message = '刷新孔位中…';
+    const list = await loadPearlFishForToken(account.tokenId);
+    if (list) {
+      replacePearlFishOfToken(account.tokenId, list);
+      // 重建卡片：保留选中与运行状态，孔位按服务端最新 pearlData 刷新
+      syncPearlAccountStates();
+    }
+  } catch (e) {
+    // 刷新失败不影响选择
+  } finally {
+    const st = pearlAccountStates.value.find((s) => s.tokenId === account.tokenId);
+    if (st && st.message === '刷新孔位中…') st.message = '';
+  }
 };
 
 // 账号卡片当前选中的金鱼
@@ -9112,9 +9212,14 @@ const activatePearlAccountFish = async (account) => {
     message.warning('该账号正在洗练，请先停止再激活');
     return;
   }
-  const selectedFish = getPearlAccountFish(account);
+  // 没选中/选中的是已激活鱼时，自动挑该账号第一条未激活的金鱼
+  let selectedFish = getPearlAccountFish(account);
   if (!selectedFish) {
-    message.warning('请先在该账号选择一条金鱼');
+    selectedFish = (account.fishes || []).find((item) => !item.active) || (account.fishes || [])[0] || null;
+    if (selectedFish) account.fishKey = selectedFish.key;
+  }
+  if (!selectedFish) {
+    message.warning(`${account.tokenName} 没有金鱼数据，请先「获取金鱼信息」`);
     return;
   }
   // 当前选中的是已激活鱼 → 自动切到该账号第一条未激活的金鱼再激活
@@ -9219,7 +9324,55 @@ const resetPearlAccountTargets = (tokenId) => {
 const pearlLog = (msg, type = 'info') => {
   pearlLogs.value.push({ time: new Date().toLocaleTimeString(), message: msg, type });
   if (pearlLogs.value.length > 500) pearlLogs.value.splice(0, pearlLogs.value.length - 500);
+  scrollPearlLogsToBottom();
 };
+
+// 日志里的词条文字按品质颜色着色：白精准+0.6% → 白色、绿爆伤+1.8% → 绿色、红破甲+12.2% → 红色…
+// （只做「颜色名 + 词条名 + 数值%」的局部着色，其余文字仍沿用日志级别的颜色）
+const PEARL_COLOR_ID_BY_NAME = { 任意: 0, 白: 1, 绿: 2, 蓝: 3, 紫: 4, 橙: 5, 红: 6 };
+const PEARL_LOG_SLOT_RE = /(任意|白|绿|蓝|紫|橙|红)([\u4e00-\u9fa5]{1,10})\+(\d+(?:\.\d+)?%)/g;
+const pearlLogSegments = (message) => {
+  const text = String(message ?? '');
+  if (!text) return [{ text: '', color: '' }];
+  const segments = [];
+  let cursor = 0;
+  PEARL_LOG_SLOT_RE.lastIndex = 0;
+  let match = PEARL_LOG_SLOT_RE.exec(text);
+  while (match) {
+    if (match.index > cursor) segments.push({ text: text.slice(cursor, match.index), color: '' });
+    // 白色在深色日志背景上要更亮一点才看得清
+    const color = match[1] === '白'
+      ? '#f8fafc'
+      : (PEARL_COLOR_HEX[PEARL_COLOR_ID_BY_NAME[match[1]]] || '');
+    segments.push({ text: match[0], color });
+    cursor = match.index + match[0].length;
+    match = PEARL_LOG_SLOT_RE.exec(text);
+  }
+  if (cursor < text.length) segments.push({ text: text.slice(cursor), color: '' });
+  return segments.length ? segments : [{ text, color: '' }];
+};
+
+// ✅ 运行日志自动滚动到底部（rAF 节流，每帧最多一次；与批量执行日志同款方案）
+let _pearlLogScrollRaf = 0;
+const scrollPearlLogsToBottom = () => {
+  if (_pearlLogScrollRaf) return;
+  _pearlLogScrollRaf = requestAnimationFrame(() => {
+    _pearlLogScrollRaf = 0;
+    try {
+      nextTick(() => {
+        // ref 在 n-modal 懒渲染/传送场景下可能为 null，兜底用 class 选择器
+        const el = pearlLogsEl.value || document.querySelector('.pqp-logs');
+        if (el) el.scrollTop = el.scrollHeight;
+      });
+    } catch (_e) { /* 忽略 DOM 错误 */ }
+  });
+};
+
+// 数组被整体替换/裁剪时（>500 条裁剪、恢复缓存）也要滚到底
+watch(
+  () => pearlLogs.value.length,
+  () => scrollPearlLogsToBottom(),
+);
 
 const openPearlQuenchModal = () => {
   showPearlQuenchModal.value = true;
@@ -9257,9 +9410,14 @@ const scanPearlTokens = async () => {
       }
       const role = await fetchRoleInfo(tokenStore, tokenId, 10000);
       const shell = getShellCount(role);
-      const ok = shell >= pearlShellThreshold.value;
-      pearlScanResults.value.push({ tokenId, tokenName, shell, ok });
-      pearlLog(`${tokenName} 灵贝 ${shell}，${ok ? '达标' : '未达标'}`, ok ? 'success' : 'warn');
+      const progress = getPearlProgress(role);
+      const full = progress >= PEARL_ROUND_LIMIT;
+      const ok = shell >= pearlShellThreshold.value && !full;
+      pearlScanResults.value.push({ tokenId, tokenName, shell, progress, full, ok });
+      pearlLog(
+        `${tokenName} 灵贝 ${shell}，进度 ${progress}/${PEARL_ROUND_LIMIT}，${full ? '本轮已洗满' : (ok ? '达标' : '未达标')}`,
+        full ? 'warn' : (ok ? 'success' : 'warn'),
+      );
       if (scanDelay > 0) await new Promise((resolve) => setTimeout(resolve, scanDelay));
     } catch (e) {
       pearlScanResults.value.push({ tokenId, tokenName, shell: -1, ok: false });
@@ -9287,11 +9445,17 @@ const scanPearlTokens = async () => {
 };
 
 // 用背包灵贝数量更新扫描结果（不改动金鱼列表）
-const applyPearlShellResult = (tokenId, tokenName, shell) => {
-  const ok = shell >= pearlShellThreshold.value;
+const applyPearlShellResult = (tokenId, tokenName, shell, progressOverride) => {
   const index = pearlScanResults.value.findIndex((result) => result.tokenId === tokenId);
-  const prevShell = index >= 0 ? pearlScanResults.value[index].shell : null;
-  const next = { tokenId, tokenName, shell, ok };
+  const prev = index >= 0 ? pearlScanResults.value[index] : null;
+  const prevShell = prev ? prev.shell : null;
+  // 优先用本次新读到的活动进度，否则保留旧值（避免仅刷新灵贝时把进度清掉）
+  const progress = Number.isFinite(progressOverride)
+    ? progressOverride
+    : (Number.isFinite(prev?.progress) ? prev.progress : null);
+  const full = progress != null && progress >= PEARL_ROUND_LIMIT;
+  const ok = shell >= pearlShellThreshold.value && !full;
+  const next = { tokenId, tokenName, shell, ok, progress, full };
   if (index >= 0) pearlScanResults.value.splice(index, 1, next);
   else pearlScanResults.value.push(next);
   const diff = prevShell === null || prevShell === shell ? '' : `（原 ${prevShell}）`;
@@ -9300,6 +9464,26 @@ const applyPearlShellResult = (tokenId, tokenName, shell) => {
   const account = pearlAccountStates.value.find((state) => state.tokenId === tokenId);
   if (account) account.shell = shell;
   return next;
+};
+
+/**
+ * 读灵贝活动「本轮」进度：优先 activity_get 的 myTotalInfo[12].num（与游戏内进度条同源），
+ * 取不到再回退 role.statistics['wa:pearl']（活动累计值 → 按轮取余换算本轮）。
+ */
+const pearlActivityWarned = new Set(); // 活动数据匹配失败只提示一次/账号
+const readPearlProgressSafely = async (tokenId, role) => {
+  try {
+    const info = await fetchPearlActivity(tokenStore, tokenId, 8000);
+    if (info && Number.isFinite(info.progress)) return info.progress;
+    if (info && info.keys && !pearlActivityWarned.has(tokenId)) {
+      pearlActivityWarned.add(tokenId);
+      pearlLog(
+        `未读取到灵贝活动进度（myTotalInfo: ${info.keys.total.join(',') || '无'}；myMonthInfo: ${info.keys.month.join(',') || '无'}），暂按角色统计估算`,
+        'warn',
+      );
+    }
+  } catch (_e) { /* 活动接口失败不阻断，走统计值兜底 */ }
+  return getPearlProgress(role);
 };
 
 /**
@@ -9322,11 +9506,44 @@ const refreshPearlShellForToken = async (tokenId, options = {}) => {
       pearlLog(`自动连接账号 ${tokenName}…`, 'info');
       await ensureConnection(tokenId, 3, true);
     }
-    // 重新拉取角色信息，直接读背包里的灵贝道具（1033）数量
-    const role = await fetchRoleInfo(tokenStore, tokenId, 10000);
-    applyPearlShellResult(tokenId, tokenName, getShellCount(role));
+    // 重新拉取角色信息，直接读背包里的灵贝道具（1033）数量。
+    // ⚠️ 刚连上或网络抖动时 role_getroleinfo 很容易超时（日志里的「请求超时: role_getroleinfo」），
+    //    所以这里放宽超时并重试一次；两次都拿不到就只刷新活动进度，灵贝数量沿用上次的值，
+    //    不再把「刷新失败」打成错误（洗练本身不受影响）。
+    let role = null;
+    let lastErr = null;
+    for (const timeout of [15000, 20000]) {
+      try {
+        role = await fetchRoleInfo(tokenStore, tokenId, timeout);
+        lastErr = null;
+        break;
+      } catch (e) {
+        lastErr = e;
+        pearlLog(`读取 ${tokenName} 角色数据失败（${(e.message || '').substring(0, 40)}），${timeout}ms 超时后重试…`, 'warn');
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+      }
+    }
+    if (role) {
+      applyPearlShellResult(tokenId, tokenName, getShellCount(role), await readPearlProgressSafely(tokenId, role));
+      return;
+    }
+    const shellBefore = pearlScanResults.value.find((item) => item.tokenId === tokenId)?.shell ?? null;
+    let progress = null;
+    try {
+      const info = await fetchPearlActivity(tokenStore, tokenId, 15000);
+      if (info && Number.isFinite(info.progress)) progress = info.progress;
+    } catch (_e) { /* 活动接口也失败就保持原值 */ }
+    if (Number.isFinite(progress)) {
+      const account = pearlAccountStates.value.find((state) => state.tokenId === tokenId);
+      if (account) account.progress = progress;
+      const scan = pearlScanResults.value.find((item) => item.tokenId === tokenId);
+      if (scan) Object.assign(scan, { progress, full: progress >= PEARL_ROUND_LIMIT });
+      pearlLog(`${tokenName} 角色数据超时，已只更新活动进度 ${progress}/${PEARL_ROUND_LIMIT}（灵贝沿用 ${shellBefore ?? '-'}）`, 'warn');
+    } else {
+      pearlLog(`刷新 ${tokenName} 灵贝数据失败：${(lastErr?.message || '').substring(0, 60)}（下次获取金鱼信息/洗练时会再刷新）`, 'warn');
+    }
   } catch (e) {
-    pearlLog(`刷新 ${tokenName} 灵贝数据失败：${(e.message || '').substring(0, 60)}`, 'error');
+    pearlLog(`刷新 ${tokenName} 灵贝数据失败：${(e.message || '').substring(0, 60)}`, 'warn');
   } finally {
     if (!wasConnected) {
       try { tokenStore.closeWebSocketConnection(tokenId); } catch (e) { /* ignore */ }
@@ -9345,8 +9562,8 @@ const loadPearlFishForToken = async (tokenId) => {
       await ensureConnection(tokenId, 3, true);
     }
     const role = await fetchRoleInfo(tokenStore, tokenId, 10000);
-    // 获取金鱼数据时顺便刷新该账号的背包灵贝数量
-    applyPearlShellResult(tokenId, tokenName, getShellCount(role));
+    // 获取金鱼数据时顺便刷新该账号的背包灵贝数量与活动进度
+    applyPearlShellResult(tokenId, tokenName, getShellCount(role), await readPearlProgressSafely(tokenId, role));
     // 只取金色鱼灵；未激活灵贝的账号也一并列出（仅已激活的可以洗练）
     return buildPearlFishList(role).map((fish) => ({ ...fish, tokenId, tokenName }));
   } catch (e) {
@@ -9374,7 +9591,11 @@ const fetchPearlFishList = async () => {
       if (list) {
         pearlFishList.value.push(...list);
         const activeCount = list.filter((fish) => fish.active).length;
-        pearlLog(`已获取 ${getTokenDisplayName(tokenId)}：金色金鱼 ${list.length} 条，已激活 ${activeCount} 条`, list.length > 0 ? 'success' : 'warn');
+        const inactiveCount = list.length - activeCount;
+        pearlLog(
+          `已获取 ${getTokenDisplayName(tokenId)}：金色金鱼 ${list.length} 条，已激活 ${activeCount} 条${inactiveCount > 0 ? `，未激活 ${inactiveCount} 条` : ''}`,
+          list.length > 0 ? 'success' : 'warn',
+        );
       }
       await new Promise((resolve) => setTimeout(resolve, 300));
     }
@@ -9442,6 +9663,67 @@ const refreshPearlFishList = async (onlyTokenId = null) => {
   }
 };
 
+/**
+ * 灵贝洗练弹窗里的「领取邮箱」：直接复用「批量日常 → 日常模块 → 邮箱领取与清理」的同一套逻辑
+ * （batch_mail_claim_and_cleanup），只把执行目标换成弹窗里勾选的账号。
+ * 洗练进行中禁用：该功能结束时会把连接关掉，和洗练并发会打断洗练命令。
+ */
+const pearlMailClaiming = ref(false);
+const claimPearlMailForQuench = async () => {
+  if (pearlMailClaiming.value) return;
+  if (pearlRunning.value || isRunning.value) {
+    message.warning('任务执行中，请先停止再领取邮箱');
+    return;
+  }
+  const targets = pearlSelectedTokens.value.length > 0
+    ? [...pearlSelectedTokens.value]
+    : [...new Set(pearlFishList.value.map((fish) => fish.tokenId))];
+  if (targets.length === 0) {
+    message.warning('请先勾选账号');
+    return;
+  }
+  pearlMailClaiming.value = true;
+  try {
+    pearlLog(`开始领取邮箱（${targets.length} 个账号）…`, 'info');
+    await batch_mail_claim_and_cleanup(targets);
+    // 领取后刷新背包灵贝数量，方便直接接着洗练
+    for (const tokenId of targets) {
+      try {
+        await refreshPearlShellForToken(tokenId);
+      } catch (_e) { /* 单个账号刷新失败不影响其它账号 */ }
+    }
+    pearlLog('领取邮箱完成', 'success');
+  } catch (e) {
+    pearlLog(`领取邮箱失败：${(e.message || '').substring(0, 60)}`, 'error');
+  } finally {
+    pearlMailClaiming.value = false;
+  }
+};
+
+/**
+ * 单个账号卡片上的「领取邮箱」（就在「开始洗练」旁边）：只领该账号的邮件，领完刷新卡片上的灵贝数量。
+ * 复用「批量日常 → 日常模块 → 邮箱领取与清理」，与洗练互斥（该功能结束会关闭连接）。
+ */
+const claimPearlMailForAccount = async (acc) => {
+  if (!acc || acc.mailClaiming) return;
+  if (isPearlAccountRunning(acc) || isRunning.value) {
+    message.warning('任务执行中，请先停止洗练再领取邮箱');
+    return;
+  }
+  acc.mailClaiming = true;
+  try {
+    pearlLog(`${acc.tokenName} 开始领取邮箱…`, 'info');
+    await batch_mail_claim_and_cleanup([acc.tokenId]);
+    // 领取后刷新背包灵贝，卡片上的「灵贝」立即更新
+    await refreshPearlShellForToken(acc.tokenId, { fromQuench: true });
+    pearlLog(`${acc.tokenName} 领取邮箱完成，灵贝 ${acc.shell ?? '-'}`, 'success');
+  } catch (e) {
+    pearlLog(`${acc.tokenName} 领取邮箱失败：${(e.message || '').substring(0, 60)}`, 'error');
+  } finally {
+    acc.mailClaiming = false;
+  }
+};
+
 // 单个账号洗练：该账号选中一条金鱼即可独立开始，多账号可同时进行
 const startPearlAccount = async (tokenId) => {
   const state = pearlAccountStates.value.find((item) => item.tokenId === tokenId);
@@ -9463,6 +9745,31 @@ const startPearlAccount = async (tokenId) => {
     message.warning(`${state.tokenName}：请至少选择一个目标词条`);
     return;
   }
+  // 界面缓存显示本轮 200/200 时不能直接跳过：本轮洗满后服务端会进入下一轮（进度回到 0）。
+  // 先连上去用活动数据核对一次真实进度；核对仍是 200 也不再「跳过」，交给洗练循环自动续轮。
+  if (Number.isFinite(state.progress) && state.progress >= PEARL_ROUND_LIMIT) {
+    const probeConnected = tokenStore.getWebSocketStatus(tokenId) === 'connected';
+    try {
+      if (!probeConnected) await ensureConnection(tokenId, 3, true);
+      const act = await fetchPearlActivity(tokenStore, tokenId, 8000);
+      if (act && Number.isFinite(act.progress)) {
+        state.progress = act.progress;
+        pearlLog(`${state.tokenName} 活动进度已按服务端刷新：${act.progress}/${PEARL_ROUND_LIMIT}`, 'info');
+      }
+    } catch (_e) { /* 核对失败沿用界面缓存 */ }
+    if (!probeConnected) {
+      try { tokenStore.closeWebSocketConnection(tokenId); } catch (_e) { /* ignore */ }
+    }
+    if (Number.isFinite(state.progress) && state.progress >= PEARL_ROUND_LIMIT) {
+      const roundsSetting = Math.max(1, Number(state.rounds) || 1);
+      pearlLog(
+        roundsSetting > 1
+          ? `${state.tokenName} 本轮已满 ${PEARL_ROUND_LIMIT} 次，设置 ${roundsSetting} 轮，按下一轮继续洗练`
+          : `${state.tokenName} 本轮已满 ${PEARL_ROUND_LIMIT} 次，设置为 ${roundsSetting} 轮，不会自动进入下一轮（需把「轮数」调大）`,
+        'info',
+      );
+    }
+  }
 
   const stopFlag = { value: false };
   pearlAccountStopFlags.set(tokenId, stopFlag);
@@ -9472,8 +9779,10 @@ const startPearlAccount = async (tokenId) => {
   state.fishName = fish.fishName;
   state.heroName = fish.heroName;
   state.quenchTimes = 0;
-  // 每个账号可以用自己的洗练次数，默认取全局「次数」
+  // 每个账号可以用自己的洗练次数/轮数，默认取全局设置
   if (!(Number(state.maxTimes) > 0)) state.maxTimes = pearlMaxTimes.value;
+  if (!(Number(state.rounds) > 0)) state.rounds = pearlRounds.value;
+  state.roundIndex = 1;
   state.message = '连接中…';
   syncPearlRunning();
   try {
@@ -9496,36 +9805,45 @@ const startPearlAccount = async (tokenId) => {
       minColor: 6, // 固定刷到红
       minAttrNum: pearlMinAttrNum.value,
       maxTimes: state.maxTimes,
-      delayMs: 400,
+      rounds: state.rounds,
+      delayMs: Math.max(0, Number(pearlDelayMs.value) || 0),
       onLog: (msg, type) => pearlLog(`[${fish.tokenName}/${fish.fishName}] ${msg}`, type),
       onShellChange: (shell) => {
         applyPearlShellResult(tokenId, fish.tokenName, shell);
         state.shell = shell;
       },
       // 每一手的洗练进度实时显示在账号卡片上（孔位在装配后会刷新）
-      onProgress: ({ quenchTimes, shell, slots: slotSummary }) => {
+      onProgress: ({ quenchTimes, shell, slots: slotSummary, progress, rounds: roundIndex }) => {
         state.quenchTimes = quenchTimes;
         if (shell != null) state.shell = shell;
         if (slotSummary?.length) state.slots = slotSummary;
+        if (progress != null) state.progress = progress;
+        if (roundIndex != null) state.roundIndex = roundIndex;
       },
       shouldStop: () => stopFlag.value || pearlStopFlag.value,
     });
     state.quenchTimes = result.quenchTimes;
+    if (Number.isFinite(result.rounds)) state.roundIndex = result.rounds;
     state.status = result.reason === '已停止' ? 'stopped' : (result.done ? 'done' : 'failed');
     state.message = result.done ? `${fish.fishName} 达标` : `${fish.fishName} ${result.reason}`;
-    pearlLog(`结束：${fish.fishName} 洗练 ${result.quenchTimes} 次，${result.done ? '达标' : result.reason}`, result.done ? 'success' : 'warn');
+    const roundText = result.rounds > 1 ? `（共 ${result.rounds}/${state.rounds} 轮）` : '';
+    pearlLog(`结束：${fish.fishName} 洗练 ${result.quenchTimes} 次${roundText}，${result.done ? '达标' : result.reason}`, result.done ? 'success' : 'warn');
   } catch (e) {
     state.status = 'failed';
     state.message = (e.message || '洗练异常').substring(0, 40);
     pearlLog(`${state.tokenName} 洗练异常：${(e.message || '').substring(0, 60)}`, 'error');
   } finally {
-    pearlAccountStopFlags.delete(tokenId);
-    if (!wasConnected) {
+    // ⚠️ 停止后旧任务的收尾（关连接/改状态）可能与新一次「继续洗练」并发：
+    // 只有确认当前登记的 stopFlag 仍是本次任务的（没被新任务覆盖）才做收尾，
+    // 否则会把新任务刚建的连接关掉、并把新任务状态覆盖成 stopped，表现为「停止失效、按钮变回开始洗练」。
+    const stillMine = pearlAccountStopFlags.get(tokenId) === stopFlag;
+    if (stillMine) pearlAccountStopFlags.delete(tokenId);
+    if (!wasConnected && stillMine) {
       try { tokenStore.closeWebSocketConnection(tokenId); } catch (e) { /* ignore */ }
     }
     // 洗完后刷新该账号背包灵贝数量
     await refreshPearlShellForToken(tokenId, { fromQuench: true });
-    if (state.status === 'connecting' || state.status === 'running') {
+    if (stillMine && (state.status === 'connecting' || state.status === 'running')) {
       state.status = pearlStopFlag.value ? 'stopped' : 'done';
     }
     syncPearlRunning();
@@ -9571,10 +9889,12 @@ const resetPearlAccountCount = (tokenId) => {
   const state = pearlAccountStates.value.find((item) => item.tokenId === tokenId);
   if (!state || isPearlAccountRunning(state)) return;
   state.maxTimes = pearlMaxTimes.value;
+  state.rounds = pearlRounds.value;
+  state.roundIndex = 1;
   state.quenchTimes = 0;
   state.status = 'idle';
   state.message = '已重置次数';
-  pearlLog(`${state.tokenName} 洗练次数重置为 ${state.maxTimes}`, 'info');
+  pearlLog(`${state.tokenName} 洗练次数重置为 ${state.maxTimes}（每轮）/ ${state.rounds} 轮`, 'info');
 };
 
 // 关闭某个账号：断开连接并从界面移除该账号（卡片 / 金鱼数据 / 已选账号）
@@ -15872,6 +16192,10 @@ const executeScheduledTask = async (task, options = {}) => {
   let availableTokens = [];
   // ✅ originalMaxActive 提升到函数级作用域，确保 finally 块能访问
   let originalMaxActive = batchSettings.maxActive;
+  // ✅ BUG 修复：超时定时器句柄必须提升到函数级作用域。
+  //    原先用 let 声明在 try 块内，finally 里的 clearTimeout 根本访问不到该变量，
+  //    导致任务正常结束后定时器仍挂到超时点才触发（误报一条「执行超时」日志，并长期占用句柄）
+  let _raceTimeoutId = null;
   // ✅ 捕获当前任务代数，finally 块中用于判断自己是否仍是当前任务
   // 场景：stale 检测强制释放后新任务已启动，旧任务的 finally 不应覆盖新任务状态
   const _myGeneration = _scheduledTaskGeneration;
@@ -17164,7 +17488,7 @@ const executeScheduledTask = async (task, options = {}) => {
               const genieLabel = genieIds.map(g => genieNamesMap[g] || g).join('、');
               addLog({
                 time: new Date().toLocaleTimeString(),
-                message: `🧞 灯神挑战：执行【${genieLabel}】（${genieFormation > 0 ? `阵容${genieFormation}` : '跟随当前出战阵容'}），每日上限${genieDailyLimit}次`,
+                message: `🧞 灯神挑战：执行【${genieLabel}】（阵容按各账号『任务设置』中的灯神预设执行），每日上限${genieDailyLimit}次`,
                 type: "info",
               });
               await taskFunction(genieIds, genieFormation, { dailyLimit: genieDailyLimit });
@@ -17175,7 +17499,7 @@ const executeScheduledTask = async (task, options = {}) => {
               const dsWeeklyLimit = dsConf.weeklyLimit || dsConf.dailyLimit || 10;
               addLog({
                 time: new Date().toLocaleTimeString(),
-                message: `🌊 深海挑战：执行深海灯神（${dsFormation > 0 ? `阵容${dsFormation}` : '跟随当前出战阵容'}），每周上限${dsWeeklyLimit}次（周一刷新）`,
+                message: `🌊 深海挑战：执行深海灯神（阵容按各账号『任务设置』中的深海预设执行），每周上限${dsWeeklyLimit}次（周一刷新）`,
                 type: "info",
               });
               await taskFunction(dsFormation, { weeklyLimit: dsWeeklyLimit });
@@ -17429,9 +17753,12 @@ const executeScheduledTask = async (task, options = {}) => {
               _inScheduledSubtaskCall = false;
             }
             }; // end executeTaskFunction
-            let _raceTimeoutId;
+            // ✅ 超时后任务函数的 Promise 仍会在后台继续跑，若它稍后抛错就成了「未处理的 Promise 拒绝」，
+            //    这里预先挂一个空 catch 消费掉（race 仍然能拿到同一个 Promise 的 reject）
+            const _taskRunPromise = executeTaskFunction();
+            _taskRunPromise.catch(() => {});
             await Promise.race([
-              executeTaskFunction(),
+              _taskRunPromise,
               new Promise((_, reject) => { _raceTimeoutId = setTimeout(() => {
                 console.error(`[定时任务] 检测到 ${taskName} 执行超时 (${BATCH_TASK_TIMEOUT / 60000}分钟)，记录当前正在执行的账号数量:`, 
                   taskExecutionRecords.value[taskRecordIndex]?.runningCount || 0);
@@ -17560,7 +17887,7 @@ const executeScheduledTask = async (task, options = {}) => {
           } finally {
             // ✅ 统一在 finally 中清理定时器和状态，确保无论成功/失败/异常都能执行
             // 1. 清理超时定时器（防止内存泄漏）
-            if (typeof _raceTimeoutId !== 'undefined' && _raceTimeoutId) clearTimeout(_raceTimeoutId);
+            if (_raceTimeoutId) { clearTimeout(_raceTimeoutId); _raceTimeoutId = null; }
             // 2. 清理实时进度定时器
             if (_scheduledProgressTimer) { clearInterval(_scheduledProgressTimer); _scheduledProgressTimer = null; }
             // 3. 刷新心跳时间戳，防止 healthCheck 误判定时任务卡死
@@ -18327,6 +18654,7 @@ const loadSettings = (tokenId) => {
       arenaEnable: true,
       claimHangUp: true,
       claimEmail: true,
+      clubSignin: true, // 每日俱乐部签到（可在「功能开关」关闭）
       blackMarketPurchase: true,
   purchaseList: [],
   purchaseDiscounts: {},
@@ -18429,6 +18757,7 @@ const openTaskTemplateModal = () => {
     arenaEnable: true,
     claimHangUp: true,
     claimEmail: true,
+    clubSignin: true, // 每日俱乐部签到（可在「功能开关」关闭）
     blackMarketPurchase: true,
   purchaseList: [],
   purchaseDiscounts: {},
@@ -18650,6 +18979,7 @@ const resetTemplateForm = () => {
     arenaEnable: true,
     claimHangUp: true,
     claimEmail: true,
+    clubSignin: true, // 每日俱乐部签到（可在「功能开关」关闭）
     blackMarketPurchase: true,
   purchaseList: [],
   purchaseDiscounts: {},
@@ -20696,6 +21026,7 @@ const CONNECTION_RETRY_ERROR_PATTERNS = [
   "创建WebSocket客户端失败",
   "重连失败",
   "请求超时", // ✅ 命令级超时（如 bottlehelper_start 10000ms）也进入补跑队列，避免偶发抖动直接判账号失败
+  "等待连接槽位超时", // ✅ 并发排队等不到槽位（并发打满/槽位释放异常）不是账号本身的问题，冷却后重试通常能连上
   "other login", // ✅ 被顶号：上号优先下按「等待重连」延后补跑
   "账号在其它地方登录",
 ];
@@ -28025,10 +28356,9 @@ html[data-theme="dark"] .st-section-toggle {
 }
 .pqp-settings {
   display: flex;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
-  overflow-x: auto;
 }
 .pqp-field {
   display: flex;

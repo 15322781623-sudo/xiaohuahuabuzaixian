@@ -260,12 +260,30 @@ const autoTopUpFish = async (need, shouldBe, target) => {
       if (freeUsed > 0)
         await fetchMonthlyActivity();
     }
+    // 付费钓鱼前实时确认普通鱼竿(1011)库存；黄金鱼竿(1012)一根都不碰
+    let liveRole = role;
+    try {
+      const fresh = await tokenStore.sendMessageWithPromise(tokenId, "role_getroleinfo", {}, 10000);
+      liveRole = fresh?.role || fresh?.data?.role || role;
+    } catch {}
+    let liveRod = liveRole?.items?.[1011]?.quantity || 0;
+    let liveGold = liveRole?.items?.[1012]?.quantity || 0;
+
     let remaining = Math.max(0, shouldBe - fishNum.value);
     if (remaining <= 0)
       return message.success("已通过免费次数完成当日目标");
-    message.info(`开始付费钓鱼补齐：共需 ${remaining} 次（每次最多10）`);
+    if (liveRod < remaining) {
+      message.warning(`普通鱼竿不足 (${liveRod} < ${remaining})，仅补 ${liveRod} 次，不动黄金鱼竿`);
+      remaining = liveRod;
+    }
+    message.info(`开始付费钓鱼补齐：共需 ${remaining} 次（每次最多10，只用普通鱼竿）`);
+    let checked = 0;
     while (remaining > 0) {
-      const batch = Math.min(10, remaining);
+      if (liveRod <= 0) {
+        message.warning("普通鱼竿已用完，停止钓鱼（不消耗黄金鱼竿）");
+        break;
+      }
+      const batch = Math.min(10, remaining, liveRod);
       try {
         await tokenStore.sendMessageWithPromise(
           tokenId,
@@ -278,6 +296,25 @@ const autoTopUpFish = async (need, shouldBe, target) => {
         break;
       }
       remaining -= batch;
+      liveRod -= batch;
+      checked += 1;
+      // 每 5 批（约 50 次）复检库存 + 黄金鱼竿保护
+      if (remaining > 0 && checked % 5 === 0) {
+        try {
+          const fresh = await tokenStore.sendMessageWithPromise(tokenId, "role_getroleinfo", {}, 10000);
+          const r2 = fresh?.role || fresh?.data?.role;
+          if (r2) {
+            const gc = r2.items?.[1012]?.quantity || 0;
+            if (gc < liveGold) {
+              message.error("检测到黄金鱼竿被消耗，已停止钓鱼补齐");
+              break;
+            }
+            liveRod = r2.items?.[1011]?.quantity || 0;
+            liveGold = gc;
+            if (liveRod < remaining) remaining = liveRod;
+          }
+        } catch {}
+      }
       await new Promise((r) => setTimeout(r, 800));
     }
     await fetchMonthlyActivity();

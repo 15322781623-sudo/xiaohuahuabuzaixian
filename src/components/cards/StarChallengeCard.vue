@@ -602,9 +602,14 @@ const startChallenge = async () => {
 const challengeSingleLevelInternal = async (tokenId, lv, scheme = 'flat') => {
   const typ = 100 + lv;
   const silent = { silent: true };
-  // 步骤 1: typegetinfo ×2
-  const typeResArr = await sendCmdRepeat(tokenId, 'presetteam_typegetinfo', { types: [typ] }, 2, CMD_DELAY, CMD_TIMEOUT, silent);
+  // 步骤 1: typegetinfo ×2（并行取宠物 UId：预设阵容带宠物，开战/算战力必须传，否则宠物会被下掉）
+  const [typeResArr, roleRes] = await Promise.all([
+    sendCmdRepeat(tokenId, 'presetteam_typegetinfo', { types: [typ] }, 2, CMD_DELAY, CMD_TIMEOUT, silent),
+    tokenStore.sendMessageWithPromise(tokenId, 'role_getroleinfo', {}, CMD_TIMEOUT).catch(() => null),
+  ]);
   const typeRes = typeResArr.find(r => r && !r.__error) || null;
+  const roleBody = roleRes?.role || roleRes?.body?.role || roleRes?.data?.role || roleRes || {};
+  const petUId = roleBody?.pet?.petUId || roleBody?.petUId || '';
   await sleep(CMD_DELAY);
   let lordWeaponId = 0;
   if (typeRes) {
@@ -615,10 +620,12 @@ const challengeSingleLevelInternal = async (tokenId, lv, scheme = 'flat') => {
   const { battleTeam, hasNoTeam } = buildBattleTeam(typeRes, typ, tokenId, scheme);
   if (hasNoTeam) return { __noTeam: true };
   // 步骤 2: calcpower ×2
-  await sendCmdRepeat(tokenId, 'presetteam_typecalcpowerbyteam', { typ, battleTeam, lordWeaponId }, 2, CMD_DELAY, CMD_TIMEOUT, silent);
+  await sendCmdRepeat(tokenId, 'presetteam_typecalcpowerbyteam', { typ, battleTeam, lordWeaponId, petUId }, 2, CMD_DELAY, CMD_TIMEOUT, silent);
   await sleep(CMD_DELAY);
-  // 步骤 3: typesetteam ×2
-  const setTeamResArr = await sendCmdRepeat(tokenId, 'presetteam_typesetteam', { typ, battleTeam, lordWeaponId }, 2, CMD_DELAY, CMD_TIMEOUT, silent);
+  // 步骤 3: 不再改写预设阵容。
+  // presetteam_typesetteam 不接受 petUId，会把预设阵容的宠物清空 → 第 1 次后宠物下阵、后续只能 0 星。
+  // 预设阵容已在游戏里配好，直接按其数据挑战即可。
+  const setTeamResArr = [];
   await sleep(CMD_DELAY);
   let updatedBattleTeam = battleTeam;
   let updatedWeaponId = lordWeaponId;
@@ -631,11 +638,11 @@ const challengeSingleLevelInternal = async (tokenId, lv, scheme = 'flat') => {
     }
   }
   // 步骤 4: calcpower ×4
-  await sendCmdRepeat(tokenId, 'presetteam_typecalcpowerbyteam', { typ, battleTeam: updatedBattleTeam, lordWeaponId: updatedWeaponId }, 4, CMD_DELAY, CMD_TIMEOUT, silent);
+  await sendCmdRepeat(tokenId, 'presetteam_typecalcpowerbyteam', { typ, battleTeam: updatedBattleTeam, lordWeaponId: updatedWeaponId, petUId }, 4, CMD_DELAY, CMD_TIMEOUT, silent);
   await sleep(CMD_DELAY);
   // 步骤 5: startboss ×2
   const bossSilent = { silent: true, suppressAllError: true };
-  const bossResults = await sendCmdRepeat(tokenId, 'nmext_startboss', { bossId: lv, battleTeam: updatedBattleTeam, lordWeaponId: updatedWeaponId, presetTeamType: typ }, 2, CMD_DELAY, BOSS_TIMEOUT, bossSilent);
+  const bossResults = await sendCmdRepeat(tokenId, 'nmext_startboss', { bossId: lv, battleTeam: updatedBattleTeam, lordWeaponId: updatedWeaponId, presetTeamType: typ, petUId }, 2, CMD_DELAY, BOSS_TIMEOUT, bossSilent);
   return bossResults.find(r => r && !r.__error) || null;
 };
 
@@ -645,7 +652,12 @@ const challengeSingleLevelInternal = async (tokenId, lv, scheme = 'flat') => {
  */
 const challengeSingleLevelMainLine = async (tokenId, lv, targetSlot) => {
   const silent = { silent: true };
-  const getInfoArr = await sendCmdRepeat(tokenId, 'presetteam_getinfo', {}, 2, CMD_DELAY, CMD_TIMEOUT, silent);
+  const [getInfoArr, roleRes] = await Promise.all([
+    sendCmdRepeat(tokenId, 'presetteam_getinfo', {}, 2, CMD_DELAY, CMD_TIMEOUT, silent),
+    tokenStore.sendMessageWithPromise(tokenId, 'role_getroleinfo', {}, CMD_TIMEOUT).catch(() => null),
+  ]);
+  const roleBody = roleRes?.role || roleRes?.body?.role || roleRes?.data?.role || roleRes || {};
+  const petUId = roleBody?.pet?.petUId || roleBody?.petUId || '';
   const getInfoRes = getInfoArr.find(r => r && !r.__error) || getInfoArr[0] || null;
   const outerInfo = getInfoRes?.presetTeamInfo || getInfoRes?.body?.presetTeamInfo || getInfoRes;
   const useTeamId = outerInfo?.useTeamId;
@@ -681,7 +693,7 @@ const challengeSingleLevelMainLine = async (tokenId, lv, targetSlot) => {
   const bossSilent = { silent: true, suppressAllError: true };
   const bossResults = await sendCmdRepeat(
     tokenId, 'nmext_startboss',
-    { bossId: lv, battleTeam, lordWeaponId, presetTeamType: 0 },
+    { bossId: lv, battleTeam, lordWeaponId, presetTeamType: 0, petUId },
     2, CMD_DELAY, BOSS_TIMEOUT, bossSilent
   );
   return bossResults.find(r => r && !r.__error) || null;
@@ -730,7 +742,12 @@ const testFormationOnly = async () => {
   addBtLog(`===== 仅布阵测试 (方案=${scheme}) =====`, 'info');
   try {
     addBtLog(`[1] typegetinfo ×2...`, 'info');
-    const typeResArr = await sendCmdRepeat(tokenId, 'presetteam_typegetinfo', { types: [typ] }, 2, CMD_DELAY);
+    const [typeResArr, roleRes] = await Promise.all([
+      sendCmdRepeat(tokenId, 'presetteam_typegetinfo', { types: [typ] }, 2, CMD_DELAY),
+      tokenStore.sendMessageWithPromise(tokenId, 'role_getroleinfo', {}, CMD_TIMEOUT).catch(() => null),
+    ]);
+    const roleBody = roleRes?.role || roleRes?.body?.role || roleRes?.data?.role || roleRes || {};
+    const petUId = roleBody?.pet?.petUId || roleBody?.petUId || '';
     const typeRes = typeResArr.find(r => r) || null;
     let lordWeaponId = 0;
     if (typeRes) {
@@ -750,13 +767,13 @@ const testFormationOnly = async () => {
     await sleep(CMD_DELAY);
     addBtLog(`[2] calcpower ×2...`, 'info');
     const { battleTeam } = buildBattleTeam(typeRes, typ, tokenId, scheme);
-    const calcRes = await sendCmdRepeat(tokenId, 'presetteam_typecalcpowerbyteam', { typ, battleTeam, lordWeaponId }, 2, CMD_DELAY);
+    const calcRes = await sendCmdRepeat(tokenId, 'presetteam_typecalcpowerbyteam', { typ, battleTeam, lordWeaponId, petUId }, 2, CMD_DELAY);
     calcRes.forEach((r, i) => {
       addBtLog(r ? `calcpower [${i+1}] 响应正常` : `calcpower [${i+1}] 无响应`, r ? 'success' : 'error');
     });
     await sleep(CMD_DELAY);
     addBtLog(`[3] typesetteam ×2...`, 'info');
-    const setRes = await sendCmdRepeat(tokenId, 'presetteam_typesetteam', { typ, battleTeam, lordWeaponId }, 2, CMD_DELAY);
+    const setRes = await sendCmdRepeat(tokenId, 'presetteam_typesetteam', { typ, battleTeam, lordWeaponId, petUId }, 2, CMD_DELAY);
     setRes.forEach((r, i) => {
       addBtLog(r ? `typesetteam [${i+1}] 响应正常` : `typesetteam [${i+1}] 无响应`, r ? 'success' : 'error');
     });
@@ -772,7 +789,7 @@ const testFormationOnly = async () => {
         if (setTypeData?.weapon?.weaponId !== undefined) updatedWeaponId = setTypeData.weapon.weaponId;
       }
     }
-    const calc4Res = await sendCmdRepeat(tokenId, 'presetteam_typecalcpowerbyteam', { typ, battleTeam: updatedBattleTeam, lordWeaponId: updatedWeaponId }, 4, CMD_DELAY);
+    const calc4Res = await sendCmdRepeat(tokenId, 'presetteam_typecalcpowerbyteam', { typ, battleTeam: updatedBattleTeam, lordWeaponId: updatedWeaponId, petUId }, 4, CMD_DELAY);
     calc4Res.forEach((r, i) => {
       addBtLog(r ? `calcpower [${i+1}/4] 响应正常` : `calcpower [${i+1}/4] 无响应`, r ? 'success' : 'error');
     });

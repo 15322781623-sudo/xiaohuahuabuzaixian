@@ -3,21 +3,21 @@
  * ============================================================================
  * 字段：starChallengeAttempts
  *   0    = 不启用强制性 → 旧逻辑：每次执行每关最多尝试 3 次，拿到星级即停，已有星级的关卡直接跳过
- *   1~5  = 强制挑战次数 → 不看星数，本关打满 N 次（已拿到 1~2 星的关卡也会被强制打）
+ *   1~5  = 强制挑战次数 → 不看星数，本次执行每关最多打 N 次（已拿到 1~2 星的关卡也会被强制打）
  *   默认 3
  *
- * ★ 强制次数是「**每天每关的总次数**」，不是「每次执行的次数」：
- *   本轮可打次数 = 设置值 − 今日已用（starFightCntMap），且不超过「5 − 今日已用」。
- *   因此同一天把日常批量/星级挑战重复执行多次是安全的——
- *     · 设 5、今日已打满 5 次 → 第二次执行全部跳过，不会再打
- *     · 设 3、今日已打 3 次 → 第二次执行同样跳过（只补差额，不会补到上限 5）
- *     · 第一次执行中途停了（例如被打断，只打了 1 次）→ 第二次会把差的 2 次补上
- *     · 当天想再多打几关，把设置值调大（如 3 → 5）后再执行一次即可，只会补差额
- *   跨天由服务端 starFightCntMap 自己重置，本地不维护日期，也不踩「凌晨几点重置」的坑。
+ * ★ 重要：设置值是「**本次执行**每关挑战次数」，不是「每天/每周每关总次数」。
+ *   服务端 starFightCntMap 是「本周期累计挑战次数」，且这个周期是**按周重置**的
+ *   （游戏客户端用 `isAcrossWeekByBeginTime(starResetTime)` 判定数据是否过期），
+ *   不是每天重置。旧实现把它当成「今日已用」并从设置值里扣减，
+ *   导致本周只要打过该关卡（例如周一的定时任务打过一次），
+ *   之后每天执行都会算出「今日已打满」而整关跳过 ——
+ *   表现就是「一些账号在定时任务里一直轮不到星级挑战」。
+ *   现在已用次数只用于判断服务端本周期上限是否已达，不再从设置值里扣减。
  *
  * 仍然会跳过两类关卡（强制只针对「还能提升星数」的关卡）：
  *   · 已达 3 星：星数已满，再打没有任何收益
- *   · 服务端本关次数已满：starFightCntMap 累计到 5 次后无法再挑战
+ *   · 服务端本周期次数已满：starFightCntMap 累计到上限后无法再挑战
  *
  * 读写方式与账号设置弹窗完全一致（同一个字段、同一条记录），
  * 所以「勾选账号批量设置」与「单个账号在设置里手改」互不冲突、后写的生效。
@@ -101,11 +101,11 @@ export function saveStarChallengeAttempts(value, tokenId) {
 }
 
 /**
- * 计算某一关本轮实际可以挑战的次数（同一天重复执行只补差额）
+ * 计算某一关本次执行实际可以挑战的次数
  * @param {object} opts
- * @param {number} opts.setting 账号设置值（0=不启用强制）
- * @param {number} opts.usedCount 本关今日已用次数（starFightCntMap，每次执行前重新拉取）
- * @returns {number} 本轮可挑战次数；0 表示本关今天不用再打
+ * @param {number} opts.setting 账号设置值（0=不启用强制，按旧逻辑最多 3 次）
+ * @param {number} opts.usedCount 本关服务端已累计次数（starFightCntMap，按周重置）
+ * @returns {number} 本次可挑战次数；0 表示本关已无可用次数
  */
 export function resolveLevelAttempts({ setting, usedCount = 0 }) {
   const used = Math.max(0, Number(usedCount) || 0);
@@ -116,9 +116,9 @@ export function resolveLevelAttempts({ setting, usedCount = 0 }) {
     // 未启用强制：沿用旧逻辑「每次执行最多尝试 3 次」，只受服务端剩余次数夹紧
     return Math.min(STAR_CHALLENGE_LEGACY_MAX_ATTEMPTS, remainingTotal);
   }
-  // 启用强制：设置值 = 每天每关的总额，扣掉今日已打次数后只补差额
-  //（同一天重复执行不会把已经打满的关卡再打一遍）
-  return Math.min(Math.max(0, value - used), remainingTotal);
+  // 启用强制：设置值 = 本次执行每关挑战次数，只受服务端剩余次数夹紧。
+  // （不要减去已用次数：starFightCntMap 是按周累计的，减了会让本周后续几天全部跳过）
+  return Math.min(value, remainingTotal);
 }
 
 /** 读取批量设置（starChallengeCommandDelay / defaultCommandTimeout / battleCommandTimeout 等） */
@@ -214,6 +214,6 @@ export function resolveStarChallengeBattleTimeout() {
 export function describeStarChallengeAttempts(value) {
   const v = normalizeStarChallengeAttempts(value);
   return v > 0
-    ? `强制挑战 ${v} 次/关（每天每关总额，重复执行只补差额）`
-    : `未启用强制挑战（每次每关最多 ${STAR_CHALLENGE_LEGACY_MAX_ATTEMPTS} 次，得星即停）`;
+    ? `强制挑战 ${v} 次/关（本次执行每关挑战 ${v} 次，受服务端本周期次数上限限制）`
+    : `未启用强制挑战（本次每关最多 ${STAR_CHALLENGE_LEGACY_MAX_ATTEMPTS} 次，得星即停）`;
 }

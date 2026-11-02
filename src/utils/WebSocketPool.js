@@ -26,6 +26,12 @@ export class WebSocketPool {
     // 等待队列
     this.waitingQueue = []
 
+    // ✅ 槽位持有者列表：acquire 时压入、release 时移除。
+    //    用于让 release 幂等 —— 同一个槽位被释放两次（ensureConnection 失败时已释放一次，
+    //    任务函数的 finally 又释放一次；25 分钟强制超时分支同理）会把 activeCount 打低，
+    //    实际并发悄悄超过 poolSize，服务端开始拒连，表现为「后面的账号一批批连不上被跳过」。
+    this.activeOwners = []
+
     // 统计信息
     this.stats = {
       totalAcquired: 0,
@@ -71,6 +77,7 @@ export class WebSocketPool {
         }
 
         this.activeCount++
+        this.activeOwners.push(tokenId ?? null)
         this.stats.totalAcquired++
 
         const waitTime = Date.now() - startTime
@@ -124,6 +131,14 @@ export class WebSocketPool {
    * @param {string} tokenId - Token ID（用于日志追踪）
    */
   release(tokenId) {
+    const owner = tokenId ?? null
+    const idx = this.activeOwners.lastIndexOf(owner)
+    if (idx === -1) {
+      // ✅ 重复释放 / 未持有槽位：不能再递减计数，否则并发上限形同虚设。
+      //    槽位已经在前一次 release 里交给等待者了，这里直接返回。
+      return
+    }
+    this.activeOwners.splice(idx, 1)
     if (this.activeCount > 0) {
       this.activeCount--
     }
@@ -147,6 +162,7 @@ export class WebSocketPool {
 
       // 尝试唤醒
       this.activeCount++
+      this.activeOwners.push(waiting.tokenId ?? null)
       this.stats.totalAcquired++
 
       const waitTime = Date.now() - waiting.startTime
@@ -177,6 +193,7 @@ export class WebSocketPool {
     }
 
     this.activeCount = 0
+    this.activeOwners = []
     this.isShuttingDown = false
   }
 

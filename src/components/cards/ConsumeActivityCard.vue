@@ -700,8 +700,8 @@ const fishQty = ref(persistedNum('consume_fish_qty', 100));
 watchPersist(fishQty, 'consume_fish_qty');
 const fishTarget = ref(persistedNum('consume_fish_target', 1250));
 watchPersist(fishTarget, 'consume_fish_target'); // 钓鱼目标消耗值
-const fishTargetType = ref(persistedNum('consume_fish_target_type', 2));
-watchPersist(fishTargetType, 'consume_fish_target_type'); // 钓鱼目标类型：1=普通鱼竿，2=黄金鱼竿（默认黄金）
+const fishTargetType = ref(persistedNum('consume_fish_target_type', 1));
+watchPersist(fishTargetType, 'consume_fish_target_type'); // 钓鱼目标类型：1=普通鱼竿，2=黄金鱼竿（默认普通，避免误耗黄金鱼竿）
 const fishTargetTypeOptions = [
   { label: '普通鱼竿', value: 1 },
   { label: '黄金鱼竿', value: 2 },

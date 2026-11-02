@@ -1931,7 +1931,12 @@ const handleStarChallenge = async () => {
         });
       }
 
-      while (challengeAttempts < maxAttempts && (starForced || !levelCompleted)) {
+      // 已满 3 星立即停止（3 星封顶，强制模式也不浪费次数）
+      while (
+        challengeAttempts < maxAttempts
+        && Math.max(starsMap[level] || 0, currentStars || 0) < 3
+        && (starForced || !levelCompleted)
+      ) {
         if (!isConnected.value) break;
 
         const attemptNum = challengeAttempts + 1;
@@ -1940,9 +1945,14 @@ const handleStarChallenge = async () => {
           type: "info",
         });
 
-        // 步骤1: typegetinfo ×2
-        const typeResArr = await sendCmdRepeat(tokenId, "presetteam_typegetinfo", { types: [typ] }, 2, CMD_DELAY, CMD_TIMEOUT);
+        // 步骤1: typegetinfo ×2（并行取宠物 UId：预设阵容带宠物，开战/算战力必须传，否则宠物会被下掉）
+        const [typeResArr, roleRes] = await Promise.all([
+          sendCmdRepeat(tokenId, "presetteam_typegetinfo", { types: [typ] }, 2, CMD_DELAY, CMD_TIMEOUT),
+          tokenStore.sendMessageWithPromise(tokenId, "role_getroleinfo", {}, CMD_TIMEOUT).catch(() => null),
+        ]);
         const typeRes = typeResArr.find((r) => r && !r.__error) || null;
+        const roleBody = roleRes?.role || roleRes?.body?.role || roleRes?.data?.role || roleRes || {};
+        const petUId = roleBody?.pet?.petUId || roleBody?.petUId || "";
         await sleep(CMD_DELAY);
 
         // 构造 battleTeam
@@ -1970,11 +1980,13 @@ const handleStarChallenge = async () => {
         }
 
         // 步骤2: 计算战力 ×2
-        await sendCmdRepeat(tokenId, "presetteam_typecalcpowerbyteam", { typ, battleTeam, lordWeaponId }, 2, CMD_DELAY, CMD_TIMEOUT);
+        await sendCmdRepeat(tokenId, "presetteam_typecalcpowerbyteam", { typ, battleTeam, lordWeaponId, petUId }, 2, CMD_DELAY, CMD_TIMEOUT);
         await sleep(CMD_DELAY);
 
-        // 步骤3: 保存预设阵容 typesetteam ×2，并以服务端回写为准刷新阵容
-        const setTeamResArr = await sendCmdRepeat(tokenId, "presetteam_typesetteam", { typ, battleTeam, lordWeaponId }, 2, CMD_DELAY, CMD_TIMEOUT);
+        // 步骤3: 不再改写预设阵容。
+        // presetteam_typesetteam 不接受 petUId，会把预设阵容的宠物清空 → 第 1 次后宠物下阵、后续只能 0 星。
+        // 预设阵容已在游戏里配好，直接按其数据挑战即可。
+        const setTeamResArr = [];
         await sleep(CMD_DELAY);
 
         let updatedBattleTeam = battleTeam;
@@ -1997,14 +2009,14 @@ const handleStarChallenge = async () => {
         }
 
         // 步骤4: 计算战力 ×4
-        await sendCmdRepeat(tokenId, "presetteam_typecalcpowerbyteam", { typ, battleTeam: updatedBattleTeam, lordWeaponId: updatedWeaponId }, 4, CMD_DELAY, CMD_TIMEOUT);
+        await sendCmdRepeat(tokenId, "presetteam_typecalcpowerbyteam", { typ, battleTeam: updatedBattleTeam, lordWeaponId: updatedWeaponId, petUId }, 4, CMD_DELAY, CMD_TIMEOUT);
         await sleep(CMD_DELAY);
 
         // 步骤5: 开始挑战 startboss ×2
         const bossResults = await sendCmdRepeat(
           tokenId,
           "nmext_startboss",
-          { bossId: level, battleTeam: updatedBattleTeam, lordWeaponId: updatedWeaponId, presetTeamType: typ },
+          { bossId: level, battleTeam: updatedBattleTeam, lordWeaponId: updatedWeaponId, presetTeamType: typ, petUId },
           2,
           CMD_DELAY,
           BOSS_TIMEOUT,
@@ -2070,9 +2082,9 @@ const handleStarChallenge = async () => {
           starsMap[level] = Math.max(starsMap[level] || 0, starCount);
           levelCompleted = true;
         } else {
-          // 挑战成功但 0 星，继续重试
+          // 挑战成功但没有新增星级（已达成的条件不重复给星），继续重试
           addLog({
-            message: `关卡 ${level} 挑战成功,获得 0 星,继续重试`,
+            message: `关卡 ${level} 挑战成功,当前 ${starsMap[level] || currentStars || 0} 星（本次无新增星级）,继续重试`,
             type: "warning",
           });
           if (challengeAttempts >= maxAttempts) {
@@ -3629,28 +3641,38 @@ const completeMonthlyFish = async () => {
     const fishNum = Number(myMonthInfo?.["2"]?.num || 0);
     const FISH_TARGET = 320; // 月度钓鱼目标次数（与MonthlyTasksCard保持一致）
 
-    // ✅ 预检：普通鱼竿数量是否足够完成月度达标（优先判断，不足则跳过）
-    let role = tokenStore.gameData?.roleInfo?.role;
-    if (!role) {
+    // ✅ 只用「普通鱼竿」（itemId 1011）完成任务，黄金鱼竿（1012，也就是金鱼竿）一根都不碰。
+    // ⚠️ 曾经的坑：这里读的是 tokenStore.gameData（全局缓存，可能是**另一个账号**或很久以前的快照），
+    //    一旦高估普通鱼竿库存就会一路把请求发下去；普通竿耗尽后服务端会改扣黄金鱼竿，
+    //    表现就是「一键钓鱼补齐把金鱼竿用掉了」。现在库存一律按**本账号实时拉取**，并按真实库存限流。
+    const readRodStock = (r) => ({
+      normal: Number(r?.items?.[1011]?.quantity || 0),
+      gold: Number(r?.items?.[1012]?.quantity || 0),
+    });
+    const fetchFreshRole = async () => {
       try {
-        const roleInfo = await tokenStore.sendGetRoleInfo(tokenId);
-        role = roleInfo?.role;
-      } catch (e) { /* ignore */ }
-    }
-    const rodCount = role?.items?.[1011]?.quantity || 0;
-    const remainingToFull = FISH_TARGET - fishNum;
+        const res = await tokenStore.sendMessageWithPromise(tokenId, "role_getroleinfo", {}, 15000);
+        return res?.role || res?.data?.role || res?.body?.role || null;
+      } catch (e) {
+        return null;
+      }
+    };
+    let role = await fetchFreshRole();
+    let rods = readRodStock(role);
+    const goldAtStart = rods.gold;
+    const remainingToFull = Math.max(0, FISH_TARGET - fishNum);
 
     addLog({
-      message: `🎣 ${tokenName} 普通鱼竿库存: ${rodCount}，当前进度: ${fishNum}/${FISH_TARGET}，尚需: ${remainingToFull}`,
+      message: `🎣 ${tokenName} 普通鱼竿库存: ${rods.normal}（黄金鱼竿 ${rods.gold}，本次不会使用），当前进度: ${fishNum}/${FISH_TARGET}，尚需: ${remainingToFull}`,
       type: "info",
     });
 
-    if (remainingToFull > rodCount) {
+    if (rods.normal <= 0) {
       addLog({
-        message: `⚠️ ${tokenName} 普通鱼竿不足，跳过月度钓鱼补齐（需 ${remainingToFull} 次，仅剩 ${rodCount} 根）`,
+        message: `⚠️ ${tokenName} 普通鱼竿为 0，跳过月度钓鱼补齐（只用普通鱼竿，不动黄金鱼竿）`,
         type: "warning",
       });
-      message.warning(`${tokenName} 普通鱼竿不足（需${remainingToFull}次/仅剩${rodCount}根），跳过补齐`);
+      message.warning(`${tokenName} 普通鱼竿为 0，跳过补齐`);
       autoCloseLogs();
       return;
     }
@@ -3740,10 +3762,23 @@ const completeMonthlyFish = async () => {
       }
     }
 
-    // 2.2 重新计算剩余需要补齐的次数
-    const remainingAfterFree = Math.max(0, need - freeUsed);
-
-    if (remainingAfterFree <= 0) {
+    // 2.2 免费次数后重新拉一次本账号数据：按「真实普通鱼竿数量」限流，避免普通竿耗尽后服务端改扣黄金鱼竿
+    const roleAfterFree = await fetchFreshRole();
+    if (roleAfterFree) {
+      const freshRods = readRodStock(roleAfterFree);
+      if (freshRods.gold < goldAtStart) {
+        addLog({
+          message: `⚠️ ${tokenName} 检测到黄金鱼竿从 ${goldAtStart} 变成 ${freshRods.gold}（免费次数阶段被消耗），已立即停止`,
+          type: "error",
+        });
+        message.error("检测到黄金鱼竿被消耗，已停止钓鱼补齐");
+        autoCloseLogs();
+        return;
+      }
+      rods = freshRods;
+    }
+    const stillNeed = Math.max(0, need - freeUsed);
+    if (stillNeed <= 0) {
       addLog({
         message: `✅ ${tokenName} 已通过免费次数完成当日目标`,
         type: "success",
@@ -3752,60 +3787,77 @@ const completeMonthlyFish = async () => {
       autoCloseLogs();
       return;
     }
+    // 只用普通鱼竿：本次付费次数不能超过背包里真实的普通鱼竿数量
+    let remainingAfterFree = Math.min(stillNeed, rods.normal);
+    if (remainingAfterFree < stillNeed) {
+      addLog({
+        message: `${tokenName} 普通鱼竿仅剩 ${rods.normal} 根，本次只补 ${remainingAfterFree}/${stillNeed} 次（不动黄金鱼竿）`,
+        type: "warning",
+      });
+    }
 
     addLog({
-      message: `${tokenName} 开始付费钓鱼补齐：共需 ${remainingAfterFree} 次（每次最多10）`,
+      message: `${tokenName} 开始付费钓鱼补齐：共需 ${remainingAfterFree} 次（每次最多10，只用普通鱼竿）`,
       type: "info",
     });
 
-    // 2.3 批量钓鱼（每次10次）
-    const batches = Math.floor(remainingAfterFree / 10);
-    const remainder = remainingAfterFree % 10;
+    // 2.3 付费钓鱼：严格按「实时普通鱼竿库存(1011)」限流，耗尽即停；黄金鱼竿(1012)一根都不碰
     let successCount = freeUsed; // 从免费次数开始计数
+    let checked = 0;
+    let liveRod = rods.normal;
+    let liveGold = rods.gold;
 
-    for (let i = 0; i < batches; i++) {
+    while (remainingAfterFree > 0) {
+      if (liveRod <= 0) {
+        addLog({
+          message: `${tokenName} 普通鱼竿已用完，停止补齐（共完成 ${successCount}/${need} 次，黄金鱼竿未动用）`,
+          type: "warning",
+        });
+        break;
+      }
+      const batch = Math.min(10, remainingAfterFree, liveRod);
       try {
         await tokenStore.sendMessageWithPromise(
           tokenId,
           "artifact_lottery",
-          { type: 1, lotteryNumber: 10, newFree: true },
+          { type: 1, lotteryNumber: batch, newFree: true },
           12000,
         );
-        successCount += 10;
+        successCount += batch;
+        remainingAfterFree -= batch;
+        liveRod -= batch;
         addLog({
-          message: `${tokenName} 钓鱼进度: ${successCount}/${need}`,
+          message: `${tokenName} 钓鱼进度: ${successCount}/${need}（普通鱼竿剩 ${liveRod}）`,
           type: "info",
         });
-        // 延迟500ms
-        await new Promise(r => setTimeout(r, 500));
+        checked += 1;
+
+        // 每 5 批（约 50 次）复检库存 + 黄金鱼竿保护
+        if (remainingAfterFree > 0 && checked % 5 === 0) {
+          const fresh = await fetchFreshRole();
+          if (fresh) {
+            const s = readRodStock(fresh);
+            if (s.gold < liveGold) {
+              addLog({
+                message: `⚠️ ${tokenName} 检测到黄金鱼竿 ${liveGold} → ${s.gold}，已立即停止（本功能只用普通鱼竿）`,
+                type: "error",
+              });
+              message.error("检测到黄金鱼竿被消耗，已停止钓鱼补齐");
+              break;
+            }
+            liveRod = s.normal;
+            liveGold = s.gold;
+            if (liveRod < remainingAfterFree) remainingAfterFree = liveRod;
+          }
+        }
+
+        await new Promise((r) => setTimeout(r, 500));
       } catch (error) {
         addLog({
           message: `${tokenName} 钓鱼失败: ${error.message}`,
           type: "warning",
         });
         break;
-      }
-    }
-
-    // 2.4 剩余次数
-    if (remainder > 0) {
-      try {
-        await tokenStore.sendMessageWithPromise(
-          tokenId,
-          "artifact_lottery",
-          { type: 1, lotteryNumber: remainder, newFree: true },
-          12000,
-        );
-        successCount += remainder;
-        addLog({
-          message: `${tokenName} 钓鱼进度: ${successCount}/${need}`,
-          type: "info",
-        });
-      } catch (error) {
-        addLog({
-          message: `${tokenName} 钓鱼失败: ${error.message}`,
-          type: "warning",
-        });
       }
     }
 

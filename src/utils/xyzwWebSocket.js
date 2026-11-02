@@ -60,7 +60,6 @@ const errorCodeMap = {
   12800040: "已参与竞猜，无需重复参与",
   3200010: "档位未达标无法领取",
   3200020: "已领取消耗道具",
-  4100010: "当前竞技场报名已结束，请下周再来",
   [-10006]: "当前未满足无法领取",
   1100010: "道具已领取",
 };
@@ -233,7 +232,7 @@ export function registerDefaultCommands(reg) {
     .register("activity_lottery", { times: 1 }) // 玄武赐福抽奖（重复抽取直到报错停止）
     .register("activity_warordertaskclaim", { actId: 2609191 }) // 玄武活动-领取每日/本期任务奖励
     .register("activity_warorderrewardclaim", { actId: 2609191 }) // 玄武活动-领取通行证奖励（最后一步）
-    .register("activity_claimlotterycumulative", { id: 1 }) // 玄武活动-领取累抽奖励（累计抽奖次数达标奖励，档位 id 1~20，由 xuanwuActivity 逐档领取）
+    .register("activity_claimlotterycumulative", { id: 1 }) // 玄武活动-领取累抽奖励（累计抽奖次数达标奖励）
     .register("activity_claimweekactreward") // 宝箱周任务达标奖励
     .register("activity_claimweekactreward", { typ: 2, selectRewardsMap: { "0": 1 } }) // 万能红将碎片
     .register("activity_claimweekactreward", { typ: 2, selectRewardsMap: { "1": 1 } }) // 梦魇晶石
@@ -251,7 +250,7 @@ export function registerDefaultCommands(reg) {
     // 胶卷活动（相片）：默认体为抓包值，调用方会按当天推导出的 activityId 覆盖
     .register("activity_photo", { activityId: 2610168, num: 10, pieceId: 11 }) // 放入胶卷（消耗胶卷 5290）
     .register("activity_claimphotoreward", { activityId: 2610168, pieceId: 11 }) // 出片领奖（产出满天星 5293）
-    .register("autumn_useitem") // 消耗助威道具消耗
+    .register("autumn_useitem") // 挥鼓助威消耗
     .register("collection_exchange") // 图鉴积分珍宝阁商店购买
 
     // 折扣
@@ -600,7 +599,8 @@ export function registerDefaultCommands(reg) {
     // 竞技大厅（逐鹿盐山）
     .register("apex_taskclaim", { confId: 1 })
 
-    // 咸鱼神杯（卡包使用功能已移除，保留竞猜）
+    // 咸鱼神杯
+    .register("saltcup26_openstarpack", { packId: 5501, starId: 0, cnt: 1 })
     .register("SaltCup26_GetBetInfo")
     .register("saltcup26_placebet", { matchId: "", pick: 1 })
 
@@ -1349,19 +1349,25 @@ export class XyzwWebSocketClient {
     // 设置定期心跳
     this.heartbeatTimer = setInterval(() => {
       if (this.connected && this.socket?.readyState === WebSocket.OPEN) {
-        // ✅ 仅发送心跳，维持长连接不被服务端回收（告知本端存活）。
-        //    不再依据「一段时间无入站消息」主动 disconnect：
-        //    服务端自身会下发 heart_beat，而十殿卡点等待 / 回合冷却 / 后台挂机等
-        //    长空闲的沉默窗口常常远大于 30s，原 30s×6 的判定会把【活着但空闲】的连接
-        //    误判为死亡并主动断开，随后被上层重连 → 表现为「重复连接 / 心跳时间对不上」。
-        //    真实断连由浏览器 onclose 触发；僵死连接的回收交由上层（send 超时 / 重连逻辑）处理。
-        this.sendHeartbeat();
-
-        // 仅做诊断：长时间（5 分钟）无任何入站消息才记一条告警，不主动断开
+        // 检查上一次心跳是否有响应（超过 30 秒无任何消息算丢失）
         const timeSinceLastAck = Date.now() - this.lastHeartbeatAck;
-        if (timeSinceLastAck > 5 * 60 * 1000) {
-          wsLogger.warn(`心跳长时间无响应（${Math.round(timeSinceLastAck / 1000)}s），可能为僵死连接，等待上层重连处理`);
+        if (timeSinceLastAck > 30000) {
+          this.heartbeatMissCount++;
+          wsLogger.warn(`心跳超时: ${timeSinceLastAck}ms 未收到任何消息, 连续丢失 ${this.heartbeatMissCount} 次`);
+
+          if (this.heartbeatMissCount >= 6) {
+            wsLogger.error(`连续 ${this.heartbeatMissCount} 次心跳无响应，判定连接已死，主动断开`);
+            this.heartbeatMissCount = 0;
+            this.disconnect();
+            // 重连由 tokenStore onDisconnect 回调或 pushMapRunner 循环统一处理
+            return;
+          }
+        } else {
+          // 收到响应，重置计数
+          this.heartbeatMissCount = 0;
         }
+
+        this.sendHeartbeat();
       } else {
         wsLogger.warn("心跳检查失败: 连接状态异常");
       }
