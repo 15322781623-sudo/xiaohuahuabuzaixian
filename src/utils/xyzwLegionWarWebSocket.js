@@ -41,6 +41,9 @@ const formatBodyForLog = (body) => {
 const LEGION_WAR_ERROR_HINTS = {
   2300390: "当前俱乐部属于进阶赛无需报名",
   200320: "当前不在开放时间内，无法进行。",
+  // 与 xyzwWebSocket.errorCodeMap 保持一致：该码是「今日击败次数已达标」，不是未知错误
+  13000090: "无法挑战，已完成3次击败挑战",
+  13000150: "攻营令旗数量不足无法升级",
 };
 
 const formatLegionWarError = (code, hint) => {

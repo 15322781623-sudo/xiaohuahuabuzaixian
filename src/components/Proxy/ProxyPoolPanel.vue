@@ -57,7 +57,24 @@
       <n-button size="small" type="warning" secondary :disabled="testing" @click="removeDead">
         🧹 删除无效
       </n-button>
-      <n-button size="small" type="error" secondary @click="clearAll"> 🗑 清空列表 </n-button>
+      <!-- 清空列表不可恢复，二次确认防误点 -->
+      <n-popconfirm
+        trigger="click"
+        positive-text="确认清空"
+        negative-text="再想想"
+        :disabled="proxyList.length === 0"
+        @positive-click="clearAll"
+      >
+        <template #trigger>
+          <n-button size="small" type="error" secondary :disabled="proxyList.length === 0">
+            🗑 清空列表
+          </n-button>
+        </template>
+        <div class="pp-confirm">
+          确定清空全部 {{ proxyList.length }} 个代理？
+          <div class="pp-confirm__tip">清空后需要重新导入 IP，且账号会回落到直连。</div>
+        </div>
+      </n-popconfirm>
     </div>
 
     <!-- 定时巡检 -->
@@ -127,7 +144,7 @@
       ⚠ 本地隧道服务未运行 (127.0.0.1:1810){{
         isNativeApp
           ? " — APK 已内置该服务，开启开关时会自动拉起；若持续失败请重启应用"
-          : " — 请双击运行 xyzw-proxy-tunnel.exe（网页版 / 桌面版通用，运行时保持窗口开启）"
+          : " — 请双击运行 xyzw-proxy-tunnel.exe（桌面端内置服务已停用，运行时保持窗口开启）"
       }}
     </div>
 
@@ -404,17 +421,26 @@ const subColumns = [
 ];
 
 const columns = [
-  { title: "代理", key: "url", ellipsis: { tooltip: true } },
+  {
+    title: "代理",
+    key: "url",
+    ellipsis: { tooltip: true },
+    // 点击表头按代理地址排序
+    sorter: (a, b) => String(a.url || "").localeCompare(String(b.url || "")),
+  },
   {
     title: "类型",
     key: "type",
     width: 80,
+    sorter: (a, b) => String(a.type || "").localeCompare(String(b.type || "")),
     render: (row) => h(NTag, { size: "small", bordered: false }, { default: () => row.type }),
   },
   {
     title: "状态",
     key: "alive",
     width: 76,
+    // 升序：存活在前（alive=true 比较结果更小）
+    sorter: (a, b) => Number(b.alive) - Number(a.alive),
     render: (row) =>
       h(
         NTag,
@@ -426,12 +452,15 @@ const columns = [
     title: "延迟",
     key: "latency",
     width: 90,
+    // 升序：延迟小的在前；无延迟(0/未测)排最后
+    sorter: (a, b) => (a.latency || 999999) - (b.latency || 999999),
     render: (row) => (row.latency ? `${row.latency}ms` : "-"),
   },
   {
     title: "上次测试",
     key: "lastTestAt",
     width: 120,
+    sorter: (a, b) => (a.lastTestAt || 0) - (b.lastTestAt || 0),
     render: (row) => (row.lastTestAt ? fmtTime(row.lastTestAt) : "-"),
   },
   {
@@ -781,6 +810,19 @@ function removeSub(sub) {
 .pp-btns {
   display: flex;
   gap: 8px;
+}
+
+/* 清空列表二次确认气泡 */
+.pp-confirm {
+  max-width: 240px;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.pp-confirm__tip {
+  margin-top: 4px;
+  font-size: 11px;
+  color: #94a3b8;
 }
 
 .pp-list-header {

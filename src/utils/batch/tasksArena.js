@@ -1081,9 +1081,10 @@ export function createTasksArena(deps) {
               tokenStatus.value[tokenId] = "retrying";
 
               // 先关闭旧连接，然后重新连接
+              // ⚠️ 这里不能 releaseConnectionSlot()：本轮任务 finally 早已归还过一次槽位，
+              //    此处并无持有，再还一次会扣掉别的账号的名额（并发悄悄超限 → 一批账号连不上）
               tokenStore.closeWebSocketConnection(tokenId);
-              releaseConnectionSlot();
-              await new Promise((r) => setTimeout(r, 4000)); // 等待2秒确保连接关闭
+              await new Promise((r) => setTimeout(r, 4000)); // 等待4秒确保连接关闭
 
               await ensureConnection(tokenId);
 

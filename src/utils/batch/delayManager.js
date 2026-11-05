@@ -40,12 +40,12 @@ export const MODULE_DELAY_GROUP_MAP = {
   store: 'fast',     // 黑市/商店购买
   bottle: 'fast',    // 罐子（重置/领取）
   hangup: 'fast',    // 挂机/签到/答题
+  apex: 'fast',      // 竞技大厅道具领取（apex_taskclaim，即「领取逐鹿奖励」）
 
   // === 标准操作 (normal) ===
   daily: 'normal',   // 日常任务
   hero: 'normal',    // 英雄/鱼灵/宠物升级
   legacy: 'normal',  // 功法残卷
-  apex: 'normal',    // 竞技大厅道具领取（apex_taskclaim）
   xuanwu: 'normal',  // 玄武活动奖励领取
   default: 'normal', // 默认回退
 
@@ -78,7 +78,7 @@ export const DELAY_GROUP_LABELS = {
 
 /** 延迟分组的描述说明 */
 export const DELAY_GROUP_DESCRIPTIONS = {
-  fast: '商店购买、罐子、挂机签到等轻量操作',
+  fast: '商店购买、罐子、挂机签到、领取逐鹿奖励等轻量操作',
   normal: '日常任务、英雄升级、功法等标准操作',
   battle: '竞技场、爬塔、宝库、俱乐部、发车等战斗/刷新操作',
   heavy: '消耗活动、十殿抽奖等复杂耗时操作',
@@ -86,7 +86,7 @@ export const DELAY_GROUP_DESCRIPTIONS = {
 
 /** 延迟分组中涵盖的功能模块（用于UI提示） */
 export const DELAY_GROUP_MODULES = {
-  fast: ['黑市商店', '罐子', '挂机/签到/答题'],
+  fast: ['黑市商店', '罐子', '挂机/签到/答题', '领取逐鹿奖励'],
   normal: ['日常任务', '英雄/鱼灵/宠物升级', '功法残卷', '玄武活动领取'],
   battle: ['竞技场', '爬塔/怪塔', '宝库/梦境', '俱乐部', '智能发车'],
   heavy: ['消耗活动', '十殿抽奖', '周年庆换皮活动', '胶卷领取'],

@@ -5,7 +5,7 @@ package com.xyzw.webhelper;
  *
  * ★ WX_UA 必须与以下位置保持完全一致（同一台"设备"身份，版本不一致更易被风控命中）：
  *   - src-tauri/tauri.conf.json → app.windows[0].userAgent
- *   - src-tauri/src/proxy.rs    → WX_UA
+ *   - src-tauri/src/lib.rs      → GAME_WINDOW_UA
  *   - src/utils/wxUserAgent.ts  → WX_MINI_1_UA
  */
 public final class WxHeaders {
@@ -38,20 +38,38 @@ public final class WxHeaders {
 
     /**
      * 是否为需要走原生伪装转发的游戏请求。
-     * 注意：只应命中游戏域名，本地资源（Capacitor 的 http://localhost）必须放行，
+     * 注意：只应命中游戏域名，本地资源（Capacitor 的 http://localhost / capacitor://）必须放行，
      * 否则应用自身加载会被破坏。
+     *
+     * <p>判定基于 URL 的 host，而不是整串字符串 contains：
+     * 否则 {@code http://localhost/api/x?u=https://a.hortorgames.com} 这类地址会被误接管，
+     * 把本地页面请求打到线上服务器。</p>
      */
     public static boolean isGameUrl(String url) {
-        if (url == null) return false;
-        String lower = url.toLowerCase();
+        if (url == null || url.isEmpty()) return false;
+        String host;
+        String path;
+        try {
+            java.net.URL parsed = new java.net.URL(url);
+            host = parsed.getHost();
+            path = parsed.getPath();
+        } catch (Throwable t) {
+            return false;
+        }
+        if (host == null) return false;
+
+        host = host.toLowerCase();
         boolean matched = false;
         for (String suffix : GAME_HOST_SUFFIXES) {
-            if (lower.contains(suffix)) {
+            if (host.equals(suffix) || host.endsWith("." + suffix)) {
                 matched = true;
                 break;
             }
         }
         if (!matched) return false;
-        return !STATIC_RES.matcher(lower).find();
+
+        // 静态资源只按 path 判定，避免 query 里带 ".png" 之类的参数被误放行
+        String target = path != null ? path.toLowerCase() : "";
+        return !STATIC_RES.matcher(target).find();
     }
 }

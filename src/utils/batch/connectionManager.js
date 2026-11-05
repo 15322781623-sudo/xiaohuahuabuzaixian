@@ -45,15 +45,22 @@ export function createConnectionManager({ tokenStore, batchSettings, addLog }) {
    */
   const waitForConnection = async (tokenId, timeout = batchSettings.connectionTimeout) => {
     const start = Date.now();
+    // 连接层明确失败（error / disconnected）后给 2 秒缓冲就判定本次握手失败，
+    // 不再空等到 connectionTimeout（默认 30s），否则用户会看到「卡 30 秒才刷新 Token 重连」
+    const FAIL_FAST_GRACE_MS = 2000;
+    let failedSince = 0;
     while (Date.now() - start < timeout) {
       const status = tokenStore.getWebSocketStatus(tokenId);
       if (status === "connected")
         return true;
-      // ✅ 提前失败：连接被服务端拒绝/异常断开后不再干等到 30 秒满，5 秒即判定本次握手失败，
-      //    让上层快速进入退避重试，避免几十个账号排队各耗满一轮超时（与 BatchDailyTasks 口径一致）
-      if (status === "disconnected" && Date.now() - start > 5000)
-        return false;
-      await new Promise((r) => setTimeout(r, 500));
+      if (status === "error" || status === "disconnected") {
+        if (!failedSince) failedSince = Date.now();
+        if (Date.now() - failedSince >= FAIL_FAST_GRACE_MS)
+          return false;
+      } else {
+        failedSince = 0;
+      }
+      await new Promise((r) => setTimeout(r, 200));
     }
     return false;
   };

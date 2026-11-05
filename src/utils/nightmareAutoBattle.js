@@ -570,9 +570,12 @@ export class NightmareAutoBattleService {
       // 出战
       const fightOk = await this._fight(attacker);
       if (fightOk === 'already_fought') {
-        // 6100070 / 7100020：成员已在出战状态，说明本关/本轮在服务器侧实际已完成。
-        // 必须及时刷新房间信息并判定通关，否则会逐个成员空转、始终不遣散房间，
-        // 表现为「挑战已打完却一直在转、成员卡在出战状态」。
+        // 6100070 / 7100020：成员已在出战状态，说明本关/本轮在服务器侧实际已出战（可能已完成）。
+        // 卡点（凌晨整点服务器结算延迟）时，roomInfo 会短暂返回陈旧状态：成员仍显示「未出战/阵亡」、
+        // 怪物 curHp 仍满血、甚至 curMonsterCfgId=0（_parseRoomInfo 会保留旧状态不刷新），
+        // 导致 _checkCompletion 永远不成立 → 本循环反复挑这些「旧状态未出战」成员出战、又收到
+        // already_fought、再挑……无限空转（表现：重复出战一直报错、实际已挑战结束）。
+        // 此时应以服务端信号为准：该成员已被服务器确认出战过。
         await sleep(1000);
         if (this._stopped) return;
         // 刷新服务器房间状态，据此尝试判定是否已通关
@@ -586,8 +589,50 @@ export class NightmareAutoBattleService {
           this._onStatusChange({ status: 'completed', presetName: this._presetData?.name });
           return;
         }
-        // 兜底：当前关卡所有成员都已标记出战（服务器确认全部已打），视为本关已完成
+        // ✅ 修复：以「本关应出战成员」的稳定 roleId 集合为准（解析 priority 后过滤出确实在房间里的成员，
+        //    避免卡点时 parsedMembers 抖动导致 _members 内容变化、用 length 比对失效）。
+        //    若所有应出战成员都已被服务器确认出战（本地 foughtList 全覆盖），说明本关实际已结束。
+        const levelPriority = this._presetData?.levelConfig?.[this._currentLevel]?.priority || [];
+        const refRoleIds = new Set();
+        for (const entry of levelPriority) {
+          const rid = this._resolveRoleId(entry);
+          if (rid && this._members.some(m => String(m.roleId) === rid)) refRoleIds.add(rid);
+        }
+        const refList = refRoleIds.size > 0 ? [...refRoleIds] : this._members.map(m => String(m.roleId));
         const foughtList = this._attackRecords[this._currentLevel] || [];
+        const allFought = refList.length > 0 && refList.every(rid => foughtList.includes(rid));
+        // 连续 already_fought 累计保护：抖动导致 refList 比对始终差一个时也强制收尾，避免无限空转
+        this._alreadyFoughtCount = this._alreadyFoughtCount || {};
+        this._alreadyFoughtCount[this._currentLevel] = (this._alreadyFoughtCount[this._currentLevel] || 0) + 1;
+        const afThreshold = Math.max(6, refList.length * 3);
+
+        if (allFought || this._alreadyFoughtCount[this._currentLevel] >= afThreshold) {
+          if (!allFought) {
+            this._onLog(`⚠️ 已连续 ${this._alreadyFoughtCount[this._currentLevel]} 次收到「已出战」但仍未判定通关，可能房间状态陈旧抖动，转入等待服务器结算`, 'warning');
+          }
+          // 给服务器结算留出时间：轮询刷新，最多等待约 60s
+          let settled = false;
+          for (let i = 0; i < 12; i++) {
+            await sleep(5000);
+            if (this._stopped) return;
+            const ok = await this._fetchRoomInfo();
+            if (ok && this._checkCompletion()) { settled = true; break; }
+          }
+          if (settled) {
+            this._onLog('🎉 十殿阎罗挑战已通关（服务器结算后判定），遣散房间', 'success');
+          } else {
+            // 超时仍未刷新到通关状态，但所有应出战成员均已出战（服务器已确认完成），
+            // 保守判定本关完成并收尾，避免无限空转（下次进入会重新校验，不会误伤）
+            this._onLog('⚠️ 所有应出战成员均已出战，但服务器房间状态未刷新到通关，保守判定本关已完成并收尾', 'warning');
+          }
+          this._isCompleted = true;
+          await this._dismissRoom(this._activeBattles);
+          this._status = 'completed';
+          this._onComplete({ level: this._currentLevel, presetName: this._presetData?.name });
+          this._onStatusChange({ status: 'completed', presetName: this._presetData?.name });
+          return;
+        }
+        // 兜底：当前关卡所有成员都已标记出战（服务器确认全部已打），视为本关已完成
         if (this._members.length > 0 && foughtList.length >= this._members.length) {
           this._isCompleted = true;
           this._onLog('🎉 当前关卡成员均已出战（服务器确认已完成），判定通关并遣散房间', 'success');
@@ -915,7 +960,11 @@ export class NightmareAutoBattleService {
     // 关卡推进时重置重建重试计数
     if (this._currentLevel !== prevLevel && this._currentLevel > 0) {
       this._reopenRetryCount = 0;
-      
+      // ✅ 重置每关状态：陈旧「阵亡/已出战」标记与 already_fought 计数都只针对当前关卡，推进后需清零
+      this._deadSkip = new Set();
+      this._alreadyFoughtCount = this._alreadyFoughtCount || {};
+      this._alreadyFoughtCount[this._currentLevel] = 0;
+
       // ✅ 关键修复：关卡推进时清理上一关的出战记录
       if (prevLevel > 0 && this._attackRecords[prevLevel]) {
         this._onLog(`清理第${prevLevel}关出战记录: ${this._attackRecords[prevLevel].join(', ')}`, 'info');
@@ -1047,9 +1096,18 @@ export class NightmareAutoBattleService {
       if (member.isAllHeroesDead) {
         // ✅ 修复：阵亡但本关配置了恢复的成员不能跳过，选中后主循环会先恢复再出战（每关每人只尝试一次，防恢复失败死循环）
         const recoverKey = `${this._currentLevel}:${roleId}`;
-        if (this._shouldAutoRecover(member, entry) && !(this._recoverAttempts = this._recoverAttempts || new Set()).has(recoverKey)) {
+        this._deadSkip = this._deadSkip || new Set();
+        if (this._shouldAutoRecover(member, entry) && !this._deadSkip.has(recoverKey)) {
+          this._recoverAttempts = this._recoverAttempts || new Set();
           this._recoverAttempts.add(recoverKey);
           this._onLog(`${member.name} 全部阵亡，但本关配置了恢复，选中并先恢复`, 'info');
+          return { member, entry };
+        }
+        // ✅ 卡点时服务器可能返回陈旧的「阵亡」标记（实际已出战完成 → 出战会收到 already_fought）：
+        //    允许该成员在本关尝试一次出战，由服务端裁决；若真阵亡则 _fight 失败并记入 deadSkip 不再尝试，避免误判卡死
+        if (!this._deadSkip.has(recoverKey)) {
+          this._deadSkip.add(recoverKey);
+          this._onLog(`${member.name} 显示阵亡但状态可能陈旧，尝试出战由服务器裁决`, 'info');
           return { member, entry };
         }
         this._onLog(`${member.name} 全部阵亡，跳过`, 'warning');
@@ -1065,9 +1123,17 @@ export class NightmareAutoBattleService {
       if (member.isAllHeroesDead) {
         // ✅ 修复：阵亡但本关配置了恢复的成员，兆底路径同样先恢复再出战
         const recoverKey = `${this._currentLevel}:${String(member.roleId)}`;
-        if (this._shouldAutoRecover(member, null) && !(this._recoverAttempts = this._recoverAttempts || new Set()).has(recoverKey)) {
+        this._deadSkip = this._deadSkip || new Set();
+        if (this._shouldAutoRecover(member, null) && !this._deadSkip.has(recoverKey)) {
+          this._recoverAttempts = this._recoverAttempts || new Set();
           this._recoverAttempts.add(recoverKey);
           this._onLog(`${member.name} 全部阵亡，但本关配置了恢复，选中并先恢复（兆底）`, 'info');
+          return { member, entry: null };
+        }
+        // ✅ 同上：陈旧「阵亡」状态允许尝试一次出战，由服务端裁决
+        if (!this._deadSkip.has(recoverKey)) {
+          this._deadSkip.add(recoverKey);
+          this._onLog(`${member.name} 显示阵亡但状态可能陈旧，尝试出战由服务器裁决（兆底）`, 'info');
           return { member, entry: null };
         }
         continue;
@@ -1132,11 +1198,7 @@ export class NightmareAutoBattleService {
   }
 
   // ====== 出战 ======
-  async _fight(member) {
-    if (member.isAllHeroesDead) {
-      this._onLog(`${member.name} 武将全部阵亡，无法出战`, 'warning');
-      return false;
-    }
+  async   _fight(member) {
     this._status = 'fighting';
     this._onLog(`${member.name} 出战！（第${this._currentLevel}关 ${BOSS_NAME[this._currentLevel] || ''}）`, 'info');
     try {
@@ -1179,6 +1241,11 @@ export class NightmareAutoBattleService {
         return false;
       }
       this._onLog(`出战失败: ${errMsg}`, 'error');
+      // ✅ 显示阵亡的成员出战失败（真阵亡而非陈旧状态）：记入 deadSkip，避免 _getAutoAttacker 反复选中浪费次数
+      if (member.isAllHeroesDead) {
+        this._deadSkip = this._deadSkip || new Set();
+        this._deadSkip.add(`${this._currentLevel}:${String(member.roleId)}`);
+      }
       return false;
     }
   }

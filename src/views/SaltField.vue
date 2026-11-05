@@ -92,10 +92,36 @@ const addLog = (entry: any) => {
 };
 const safeDelay = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-const { ensureConnection } = createConnectionManager({ tokenStore, batchSettings, addLog });
+const { ensureConnection, releaseConnectionSlot } = createConnectionManager({ tokenStore, batchSettings, addLog });
+
+// 槽位记账：connectionManager 的 ensureConnection 每次调用都会占一个槽位（即便账号已连接），
+// 刨地过程中断线重连还会再占。这里按 tokenId 累计次数，任务结束时精确归还；
+// 否则点几次「开始」就能把 globalPool(24) 占满，后续账号一直卡在「等待连接槽位超时(60s)」
+const slotHeldCount = new Map<string, number>();
+
 // connectionManager 签名为 (tokenId, tokens, maxRetries)；任务内调用为 (tokenId, maxRetries)
 const wrappedEnsureConnection = async (tokenId: string, maxRetries = 1) => {
+  // ensureConnection 内部失败时会自己归还槽位并抛错，只有成功返回才计一次
   await ensureConnection(tokenId, tokenStore.gameTokens || [], maxRetries);
+  slotHeldCount.set(tokenId, (slotHeldCount.get(tokenId) || 0) + 1);
+};
+
+/** 关闭该账号连接并归还本次任务占用的全部槽位 */
+const releaseTokenConn = (tokenId: string) => {
+  try {
+    tokenStore.closeWebSocketConnection(tokenId);
+  } catch (e) {
+    /* 忽略关闭异常 */
+  }
+  const held = slotHeldCount.get(tokenId) || 0;
+  slotHeldCount.delete(tokenId);
+  for (let i = 0; i < held; i++) {
+    try {
+      releaseConnectionSlot();
+    } catch (e) {
+      /* 忽略槽位释放异常 */
+    }
+  }
 };
 
 const sf = createTasksSaltField({
@@ -235,17 +261,30 @@ async function startOne(tokenId: string) {
   stopMap[tokenId] = stopRef;
   statusMap.value[tokenId] = { status: 'running', lastMsg: '启动中...' };
 
-  const success = await sf.saltFieldDigForToken(tokenId, token, {
-    stopRef,
-    skipWindowCheck: true,
-  });
-
-  statusMap.value[tokenId] = {
-    status: success ? 'completed' : 'failed',
-    lastMsg: success ? '刨地结束' : '刨地失败',
-  };
-  runningMap.value = { ...runningMap.value, [tokenId]: false };
-  delete stopMap[tokenId];
+  let success = false;
+  try {
+    success = await sf.saltFieldDigForToken(tokenId, token, {
+      stopRef,
+      skipWindowCheck: true,
+    });
+  } catch (e: any) {
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: `⛏️ ${token.name || tokenId} 刨地异常：${e?.message || e}`,
+      type: 'error',
+    });
+  } finally {
+    // 任务无论成功/失败/抛错都要归还连接与槽位：saltFieldDigForToken 的失败路径不一定断开连接，
+    // 且 connectionManager 每次 ensureConnection 都占一个槽位，不还就会逐步占满连接池
+    releaseTokenConn(tokenId);
+    statusMap.value[tokenId] = {
+      status: success ? 'completed' : 'failed',
+      lastMsg: success ? '刨地结束' : '刨地失败',
+    };
+    // 异常也要复位，否则该账号的「开始」按钮会一直卡在运行中
+    runningMap.value = { ...runningMap.value, [tokenId]: false };
+    delete stopMap[tokenId];
+  }
 }
 
 function stopOne(tokenId: string, name: string) {

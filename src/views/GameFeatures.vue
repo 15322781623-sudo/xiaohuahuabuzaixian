@@ -380,7 +380,11 @@ const connectWebSocket = () => {
 const disconnectWebSocket = () => {
   if (tokenStore.selectedToken) {
     const tokenId = tokenStore.selectedToken.id;
-    tokenStore.closeWebSocketConnection(tokenId);
+    // 手动断开：关闭保活并强制断开（否则保活会拦住断开并自动重连）
+    if (tokenStore.isTokenKeepAlive?.(tokenId)) {
+      tokenStore.setTokenKeepAlive(tokenId, false);
+    }
+    tokenStore.closeWebSocketConnection(tokenId, { force: true });
     message.info("WebSocket连接已断开");
   }
 };

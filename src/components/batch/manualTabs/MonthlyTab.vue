@@ -1,4 +1,5 @@
 <template>
+  <div class="monthly-tab">
               <n-space>
                 <n-button
                   size="small"
@@ -66,7 +67,22 @@
                 >
                   逐鹿盐山竞猜领奖
                 </n-button>
+                <n-button size="small" @click="showApexScheduler = true">
+                  逐鹿盐山·定时
+                </n-button>
               </n-space>
+
+    <!-- 逐鹿盐山 · 定时：按官方赛程在开赛前自动助威 / 竞猜 / 领奖（调度常驻，关窗不影响） -->
+    <n-modal
+      v-model:show="showApexScheduler"
+      preset="card"
+      title="逐鹿盐山 · 定时"
+      style="width: 94%; max-width: 880px;"
+      :bordered="false"
+    >
+      <ApexSchedulePanel v-if="showApexScheduler" />
+    </n-modal>
+  </div>
 </template>
 
 <script setup>
@@ -77,8 +93,12 @@
  * 因此模板内的表达式与主页面完全一致（未做任何改写）。
  * 组件本身不含业务逻辑，由 defineAsyncComponent 异步加载，配合 n-tab-pane 懒渲染。
  */
-import { inject } from "vue";
+import { defineAsyncComponent, inject, ref } from "vue";
 import { MANUAL_TASK_CTX } from "../manualTaskContext.js";
+
+// 逐鹿盐山定时面板（按钮打开，按需加载）
+const ApexSchedulePanel = defineAsyncComponent(() => import("../ApexSchedulePanel.vue"));
+const showApexScheduler = ref(false);
 
 const {
   batchAddHangUpTime,

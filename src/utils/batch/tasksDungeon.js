@@ -99,8 +99,8 @@ export function createTasksDungeon(deps) {
             type: "warning",
           });
           tokenStatus.value[tokenId] = "completed";
-          tokenStore.closeWebSocketConnection(tokenId);
-          releaseConnectionSlot();
+          // 连接与槽位统一交给 finally 收尾；这里再关一次会让 finally 重复释放槽位，
+          // 而 releaseConnectionSlot 用的是共享 owner 键，重复释放会扣掉别的账号正在用的名额
           return;
         }
 
@@ -112,8 +112,8 @@ export function createTasksDungeon(deps) {
             type: "info",
           });
           tokenStatus.value[tokenId] = "completed";
-          tokenStore.closeWebSocketConnection(tokenId);
-          releaseConnectionSlot();
+          // 连接与槽位统一交给 finally 收尾；这里再关一次会让 finally 重复释放槽位，
+          // 而 releaseConnectionSlot 用的是共享 owner 键，重复释放会扣掉别的账号正在用的名额
           return;
         }
 
@@ -128,8 +128,8 @@ export function createTasksDungeon(deps) {
             type: "warning",
           });
           tokenStatus.value[tokenId] = "completed";
-          tokenStore.closeWebSocketConnection(tokenId);
-          releaseConnectionSlot();
+          // 连接与槽位统一交给 finally 收尾；这里再关一次会让 finally 重复释放槽位，
+          // 而 releaseConnectionSlot 用的是共享 owner 键，重复释放会扣掉别的账号正在用的名额
           return;
         }
 

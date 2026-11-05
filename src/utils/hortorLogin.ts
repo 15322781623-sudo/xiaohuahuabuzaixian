@@ -593,3 +593,232 @@ export const hortorLoginWithPhone = async (
   const cred = findCredentialHolder(json);
   return await generateBinFromCombUser(cred ?? combUser);
 };
+
+// ============================================================================
+// 应用宝扫码：`yyb-go` 引擎经 MMTLS 铸造的 wx.login code → combUser → BIN
+//
+// 接入自生产实现「肝王」：
+//   client/assets/www/yyb-scan.html  L1283-1343（yybLoginMini / encodeLoginMini / yybMakeInput）
+//   client/assets/www/yyb-scan.html  L1667-1675（BIN 载荷）
+//   server/game.cjs                 L18-37（makeInput / loginFromCode）
+//
+// 关键：这类 code 属于「微信小程序 appid」，必须走 crypt/mix 动态码本 + minigame
+// 通道 + loginTag=code；旧的 xyzwapp/app-we 固定码本只认应用宝 OAuth code，
+// 会把 code 拒成 10001 / combUser 降级，最终 serverlist 返回 -10001、
+// 「无法获取到任何角色数据」。这正是本项目应用宝对接拿不到数据的根因。
+// ============================================================================
+
+const MINI_LOGIN_VERSION = "2.38.3-83b1da64559f8c96-wx";
+
+/** 生产实现同款 PC 微信小游戏 UA / 小程序 Origin（原生直连时生效） */
+const MINI_HORTOR_HEADERS: Record<string, string> = {
+  "User-Agent":
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 MicroMessenger/3.7.6 MiniProgramEnv/Windows",
+  Accept: "*/*",
+  "Content-Type": "text/plain; charset=utf-8",
+  Origin: "https://servicewechat.com",
+  Referer: "https://servicewechat.com/wx0840558555a454ed/331/page-frame.html",
+  "X-Requested-With": "XMLHttpRequest",
+  xweb_xhr: "1",
+};
+
+/** GET（crypt/mix）不带 Content-Type：部分原生 HTTP 实现会给无 body 的 GET 附加空 body 或直接拒绝 */
+const MINI_GET_HEADERS: Record<string, string> = (() => {
+  const h = { ...MINI_HORTOR_HEADERS };
+  delete h["Content-Type"];
+  return h;
+})();
+
+/**
+ * 按 crypt/mix 下发的规则加密登录明文（精确对齐 yyb-scan.html 的 encodeLoginMini）。
+ * 不能复用 encodePayloadWithRule：它最后一步 encodeBase64 走 UTF-8 包装，
+ * XOR 结果落在 0x80-0xFF 时会变成双字节，与生产实现的单层 btoa 不一致，
+ * 服务端会报 illegal base64。这里逐字节 & 0xff 后再 btoa。
+ */
+const encodeMiniLoginPayload = (payload: unknown, rule: CryptRule): string => {
+  if (
+    !rule?.codeBook ||
+    !Number.isInteger(rule.keySkip) ||
+    rule.keySkip < 1 ||
+    rule.swapTimes < 0 ||
+    rule.swapTimes > 12 ||
+    rule.keyOffset < 0 ||
+    rule.keyOffset > 30
+  ) {
+    throw new Error("游戏编码规则无效");
+  }
+  const book = transCode(rule.codeBook, rule.swapTimes);
+  if (!book) throw new Error("编码规则长度不支持");
+  // key 抽取必须 floor（与 Math.floor(book.length / keySkip) 一致），ceil 会错位
+  const key = getCodeKey(book, rule.keySkip);
+  const input = encodeBase64(JSON.stringify(payload));
+  if (!input || !key) throw new Error("编码失败，无法生成登录请求");
+
+  const w = key.split("");
+  let idx = w.length >> rule.keyOffset;
+  const bytes = new Uint8Array(input.length);
+  for (let i = 0; i < input.length; i++) {
+    if (idx >= w.length) idx = 0;
+    bytes[i] = ((input.charCodeAt(i) || 0) ^ (w[idx].charCodeAt(0) || 0)) & 0xff;
+    idx++;
+  }
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin);
+};
+
+/** 小程序登录明文（对齐 yyb-scan.html 的 yybMakeInput，字段一个都不能少） */
+const makeMiniLoginInput = (code: string, gameId: string) => {
+  const query: Record<string, unknown> = {};
+  const referrerInfo: Record<string, unknown> = {};
+  const sysInfo = {
+    SDKVersion: "3.10.3",
+    brand: "microsoft",
+    model: "microsoft",
+    system: "Windows 10 x64",
+    version: "3.7.6",
+    screenHeight: 736,
+    screenWidth: 415,
+    pixelRatio: 1,
+    benchmarkLevel: -1,
+    hortorSDKVersion: "1.10.47",
+    scene: 1168,
+    referrerInfo,
+    query,
+    shareTicket: "",
+    custom: {
+      channel: "hortor",
+      origChannel: "",
+      activityId: "",
+      h_shareCode: "",
+      pageQuery: "",
+      boxCode: "",
+    },
+    hideDuration: 0,
+    coldStart: true,
+  };
+  return {
+    gameTp: "minigame",
+    origGameId: "",
+    origUniqueId: "",
+    version: "1.10.47",
+    gameId,
+    channel: "hortor",
+    origChannel: "",
+    query: "",
+    queryRaw: "{}",
+    shareConfigId: "",
+    activityId: "",
+    h_shareCode: "",
+    boxCode: "",
+    isWeak: true,
+    forceAuth: false,
+    code,
+    sysInfo: JSON.stringify(sysInfo),
+    scene: 1168,
+    rawData: JSON.stringify({ scene: 1168, referrerInfo, query, shareTicket: "" }),
+  };
+};
+
+/**
+ * 应用宝引擎铸造的 wx.login code 换取登录态并生成 BIN。
+ * 与 hortorLoginWithCode 的区别：动态码本 + minigame + combUser 对象直放 info。
+ */
+export const hortorLoginMiniWithCode = async (code: string): Promise<Uint8Array> => {
+  if (!code || typeof code !== "string") {
+    throw new Error("游戏登录 code 为空（应用宝服务未铸造出 code）");
+  }
+
+  let deviceId: string;
+  try {
+    deviceId = (crypto as any).randomUUID();
+  } catch {
+    deviceId = "DID-" + Date.now() + "-" + Math.floor(Math.random() * 1e9);
+  }
+
+  const query =
+    `version=${MINI_LOGIN_VERSION}&cryptVersion=1.1.0&gameTp=minigame&system=wx` +
+    `&deviceUniqueId=${encodeURIComponent(deviceId)}&packageName=`;
+  const base = useDirectRequest
+    ? "https://comb-platform.hortorgames.com"
+    : "/api/hortor";
+  // Web 端由 /api/hortor 代理覆盖请求头；原生直连才用生产实现同款伪装头
+  const headers = useDirectRequest ? MINI_HORTOR_HEADERS : HORTOR_HEADERS;
+  const getHeaders = useDirectRequest ? MINI_GET_HEADERS : HORTOR_HEADERS;
+
+  // ① 动态下发加密码本（每次登录都取，服务端会轮换）
+  const mixUrl =
+    `${base}/comb-login-server/api/v1/login/crypt/mix` +
+    `?combGameId=xyzw_mix&timestamp=${Date.now()}&${query}`;
+  const mixRes = await requestFetch(mixUrl, { method: "GET", headers: getHeaders });
+  if (!mixRes.ok) throw new Error("获取编码规则失败 (HTTP " + mixRes.status + ")");
+  const mixJson: any = await mixRes.json();
+  const rule = mixJson?.data?.cryptRule;
+  const subGameId = mixJson?.data?.subGameId;
+  if (Number(mixJson?.meta?.errCode) !== 0 || !rule?.codeBook || !subGameId) {
+    throw new Error(
+      "获取游戏编码规则失败：" + (mixJson?.meta?.errMsg || "响应不完整"),
+    );
+  }
+  const cryptRule: CryptRule = {
+    codeBook: String(rule.codeBook),
+    swapTimes: Number(rule.swapTimes ?? 6),
+    keySkip: Number(rule.keySkip ?? 3),
+    keyOffset: Number(rule.keyOffset ?? 1),
+  };
+
+  // ② crypt/mix 规则加密登录明文，单层 base64 后 POST /login
+  const body = encodeMiniLoginPayload(makeMiniLoginInput(code, subGameId), cryptRule);
+  if (!body) throw new Error("编码失败，无法生成登录请求");
+
+  const loginUrl =
+    `${base}/comb-login-server/api/v1/login` +
+    `?gameId=${encodeURIComponent(subGameId)}&${query}&loginTag=code`;
+  const loginRes = await requestFetch(loginUrl, { method: "POST", headers, body });
+  if (!loginRes.ok) throw new Error("HTTP 状态码：" + loginRes.status);
+  const loginJson: any = await loginRes.json();
+  if (Number(loginJson?.meta?.errCode) !== 0) {
+    throw new Error(
+      "游戏登录失败：" +
+        (loginJson?.meta?.errMsg || "未知错误") +
+        "（" + loginJson?.meta?.errCode + "）",
+    );
+  }
+
+  // ③ combUser 必须是对象（BON tag 8）；字符串形态要先 JSON.parse，
+  //    否则服务端按字符串解析 → -10001、角色列表全空
+  let combUser = loginJson?.data?.combUser;
+  if (!combUser) throw new Error("游戏登录未返回 combUser，不能生成 BIN");
+  if (typeof combUser === "string") {
+    try {
+      combUser = JSON.parse(combUser);
+    } catch {
+      throw new Error("combUser 不是可解析的对象，不能生成 BIN");
+    }
+  }
+  if (!combUser || typeof combUser !== "object") {
+    throw new Error("combUser 格式异常，不能生成 BIN");
+  }
+
+  // ④ 生成 BIN：info 直接放 combUser 对象，serverId 必须是数字 0（null 会 200020），
+  //    deviceUniqueId 必须存在；最后 copy 出独立 Uint8Array，避免带上尾部多余的 0 字节
+  const { ensureXyzwEngine } = await import("@/utils/xyzwEngineLoader");
+  await ensureXyzwEngine();
+  const dm = (window as any).__require?.("13");
+  if (!dm?.encMsg || !dm?.lz4XorEncode) {
+    throw new Error("游戏加密模块未加载，不能生成bin");
+  }
+  const buf = dm.encMsg(
+    {
+      platform: "hortor",
+      platformExt: "mix",
+      info: combUser,
+      serverId: 0,
+      scene: 0,
+      referrerInfo: "",
+      deviceUniqueId: "",
+    },
+    { decrypt: dm.lz4XorDecode, encrypt: dm.lz4XorEncode },
+  );
+  return new Uint8Array(new Uint8Array(buf));
+};

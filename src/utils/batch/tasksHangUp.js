@@ -222,11 +222,16 @@ export function createTasksHangUp(deps) {
    * 安全关闭连接
    */
   const safeCloseConnection = async (tokenId, tokenName) => {
+    // 关闭与释放分开 try：close 抛异常时槽位也必须归还，否则会泄漏
     try {
       tokenStore.closeWebSocketConnection(tokenId);
-      releaseConnectionSlot();
     } catch (err) {
       // 忽略关闭失败
+    }
+    try {
+      releaseConnectionSlot();
+    } catch (err) {
+      // 忽略释放失败
     }
   };
 
@@ -1437,7 +1442,11 @@ export function createTasksHangUp(deps) {
             await waitStep();
             await claimCurrentLevel();
           } catch (e) {
-            logMsg(`营地声望升级停止：${e.message || "未知错误"}`);
+            const errMsg = String(e?.message || "未知错误");
+            // 13000150 = 攻营令旗（升级材料）不足，属于正常终态：直接给结论，不显示错误码前缀
+            logMsg(
+              `营地声望升级停止：${errMsg.includes("13000150") ? "攻营令旗数量不足无法升级" : errMsg}`,
+            );
             break;
           }
         }

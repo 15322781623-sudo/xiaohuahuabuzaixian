@@ -1019,7 +1019,9 @@ export function createTasksSaltField(deps) {
       addLog({ time: new Date().toLocaleTimeString(), message: `${tokenStore.gameTokens.find(t => t.id === tokenId)?.name || tokenId} 未连接，正在建立...`, type: "warning" });
       if (typeof ensureConnection === 'function') {
         // 盐场时间窗短(20:00-21:00)，重试1次即可，避免30s+退避耗尽时间窗
-        await ensureConnection(tokenId, 1);
+        // skipSlot=true：槽位已在 saltFieldDigForToken 入口占过，这里重连不再二次占位
+        // （盐场页面传入的 ensureConnection 只接 2 个参数，第三参会被忽略）
+        await ensureConnection(tokenId, 1, true);
       } else {
         await tokenStore.createWebSocketConnection(tokenId);
       }
@@ -1056,6 +1058,13 @@ export function createTasksSaltField(deps) {
 
     let wsClient = null;
     try {
+      // ✅ 每个账号进入任务先占一个连接槽位；后续 callWithRetry 里的重连统一用
+      //    skipSlot=true 复用这个槽位。原先只在 callWithRetry 里按需 ensureConnection，
+      //    每断线重连一次就多占一个槽，而收尾只按账号归还一次 → 连接池被逐步吃满。
+      if (typeof ensureConnection === 'function') {
+        await ensureConnection(tokenId, 1);
+      }
+
       // 阶段1: 获取盐场入口
       addLog({ time: new Date().toLocaleTimeString(), message: `${name} 获取盐场入口...`, type: "info" });
       let sid, battlefieldId;

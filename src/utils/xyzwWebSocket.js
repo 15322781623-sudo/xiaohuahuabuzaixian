@@ -18,6 +18,8 @@ const errorCodeMap = {
   3300060: "扫荡条件不满足",
   1300050: "请修改您的采购次数",
   13000030: "当前营地未报名，无法挑战，请先执行营地报名",
+  13000090: "无法挑战，已完成3次击败挑战",
+  13000150: "攻营令旗数量不足无法升级",
   200020: "出了点小问题，请尝试重启游戏解决～",
   200160: "模块未开启",
   7500140: "请先输入密码",
@@ -33,6 +35,7 @@ const errorCodeMap = {
   2300070: "未加入俱乐部",
   3500020: "没有可领取的奖励",
   12000030: "发车频率过高，请稍后重试",
+  12800050: "不在助威时间内",
 12000050: "今日发车次数已达上限",
   12000060: "不在发车时间内",
   400190: "没有可领取的签到奖励",
@@ -651,10 +654,14 @@ export function registerDefaultCommands(reg) {
  * XYZW WebSocket 客户端
  */
 export class XyzwWebSocketClient {
-  constructor({ url, utils, heartbeatMs = 5000 }) {
+  constructor({ url, utils, heartbeatMs = 5000, idleTimeout = 5 * 60 * 1000 }) {
     this.url = url;
     this.utils = utils || g_utils;
     this.enc = this.utils?.getEnc ? this.utils.getEnc("auto") : undefined;
+    // 僵死判定阈值：多久（ms）收不到任何入站报文才认为连接已死。
+    // 之前用写死的 30s × 连续 6 次，在 5s 心跳下实际约 1 分钟就会主动断开，
+    // 把「活着但空闲」的连接（后台挂机/保活/排队等待/长回合结算）误杀 → 表现为连接频繁失败重连
+    this.idleTimeout = idleTimeout;
 
     this.socket = null;
     this.ack = 0;
@@ -1349,22 +1356,22 @@ export class XyzwWebSocketClient {
     // 设置定期心跳
     this.heartbeatTimer = setInterval(() => {
       if (this.connected && this.socket?.readyState === WebSocket.OPEN) {
-        // 检查上一次心跳是否有响应（超过 30 秒无任何消息算丢失）
+        // 只有当「长时间（默认 5 分钟）完全没有任何入站报文」时才判定僵死并主动断开。
+        // 不再用「30 秒阈值 + 连续 6 次」：本端心跳 5 秒一次，那相当于约 1 分钟无消息就自杀，
+        // 而服务端自身的 heart_beat、任务间隙、后台挂机都可能静默更久，
+        // 误杀后上层只看到「连接断了」→ 触发刷新 Token / 重连，表现为账号连接频繁失败。
         const timeSinceLastAck = Date.now() - this.lastHeartbeatAck;
+        if (timeSinceLastAck > this.idleTimeout) {
+          wsLogger.error(
+            `已 ${Math.round(timeSinceLastAck / 1000)}s 未收到任何入站报文（阈值 ${Math.round(this.idleTimeout / 1000)}s），判定连接已死，主动断开`,
+          );
+          this.disconnect();
+          // 重连由 tokenStore onDisconnect 回调或 pushMapRunner 循环统一处理
+          return;
+        }
         if (timeSinceLastAck > 30000) {
-          this.heartbeatMissCount++;
-          wsLogger.warn(`心跳超时: ${timeSinceLastAck}ms 未收到任何消息, 连续丢失 ${this.heartbeatMissCount} 次`);
-
-          if (this.heartbeatMissCount >= 6) {
-            wsLogger.error(`连续 ${this.heartbeatMissCount} 次心跳无响应，判定连接已死，主动断开`);
-            this.heartbeatMissCount = 0;
-            this.disconnect();
-            // 重连由 tokenStore onDisconnect 回调或 pushMapRunner 循环统一处理
-            return;
-          }
-        } else {
-          // 收到响应，重置计数
-          this.heartbeatMissCount = 0;
+          // 仅诊断，不断开
+          wsLogger.debug(`心跳等待中: 已 ${Math.round(timeSinceLastAck / 1000)}s 无入站报文`);
         }
 
         this.sendHeartbeat();

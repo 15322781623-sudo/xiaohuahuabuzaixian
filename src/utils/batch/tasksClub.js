@@ -200,9 +200,18 @@ export function createTasksClub(deps) {
           throw error;
         }
       } finally {
-        const status = tokenStore.getWebSocketStatus(tokenId);
-        if (status === "connected" && !isConnectionManaged.value) {
-          tokenStore.closeWebSocketConnection(tokenId);
+        // ✅ 收尾「无条件」断连 + 归还槽位：
+        //    原先只有 status === 'connected' 才执行，账号中途被顶号 / 掉线 / 正处 connecting（保活重连中）时
+        //    连接既不关、连接池槽位也不还 → 槽位泄漏，跑几轮后新账号全卡在「等待连接槽位超时(60s)」，
+        //    表现就是「点一下功能按钮连接就不稳定」。
+        if (!isConnectionManaged.value) {
+          try {
+            if (tokenStore.wsConnections?.[tokenId]) {
+              tokenStore.closeWebSocketConnection(tokenId);
+            }
+          } catch (e) {
+            /* 关闭失败也不影响槽位归还 */
+          }
           releaseConnectionSlot();
           addLog({
             time: new Date().toLocaleTimeString(),
@@ -316,9 +325,16 @@ export function createTasksClub(deps) {
           throw error;
         }
       } finally {
-        const status = tokenStore.getWebSocketStatus(tokenId);
-        if (status === "connected" && !isConnectionManaged.value) {
-          tokenStore.closeWebSocketConnection(tokenId);
+        // 收尾必须归还槽位：原来只有 status === 'connected' 才关，
+        // 账号掉线 / 被顶号 / 保活重连中时槽位不还，跑几轮后新账号会卡在「等待连接槽位超时(60s)」
+        if (!isConnectionManaged.value) {
+          try {
+            if (tokenStore.wsConnections?.[tokenId]) {
+              tokenStore.closeWebSocketConnection(tokenId);
+            }
+          } catch (e) {
+            /* 关闭失败也不影响槽位归还 */
+          }
           releaseConnectionSlot();
           addLog({
             time: new Date().toLocaleTimeString(),
@@ -435,9 +451,16 @@ export function createTasksClub(deps) {
           throw error;
         }
       } finally {
-        const status = tokenStore.getWebSocketStatus(tokenId);
-        if (status === "connected" && !isConnectionManaged.value) {
-          tokenStore.closeWebSocketConnection(tokenId);
+        // 收尾必须归还槽位：原来只有 status === 'connected' 才关，
+        // 账号掉线 / 被顶号 / 保活重连中时槽位不还，跑几轮后新账号会卡在「等待连接槽位超时(60s)」
+        if (!isConnectionManaged.value) {
+          try {
+            if (tokenStore.wsConnections?.[tokenId]) {
+              tokenStore.closeWebSocketConnection(tokenId);
+            }
+          } catch (e) {
+            /* 关闭失败也不影响槽位归还 */
+          }
           releaseConnectionSlot();
           addLog({
             time: new Date().toLocaleTimeString(),
@@ -550,9 +573,18 @@ export function createTasksClub(deps) {
           throw error;
         }
       } finally {
-        const status = tokenStore.getWebSocketStatus(tokenId);
-        if (status === "connected" && !isConnectionManaged.value) {
-          tokenStore.closeWebSocketConnection(tokenId);
+        // ✅ 收尾「无条件」断连 + 归还槽位：
+        //    原先只有 status === 'connected' 才执行，账号中途被顶号 / 掉线 / 正处 connecting（保活重连中）时
+        //    连接既不关、连接池槽位也不还 → 槽位泄漏，跑几轮后新账号全卡在「等待连接槽位超时(60s)」，
+        //    表现就是「点一下功能按钮连接就不稳定」。
+        if (!isConnectionManaged.value) {
+          try {
+            if (tokenStore.wsConnections?.[tokenId]) {
+              tokenStore.closeWebSocketConnection(tokenId);
+            }
+          } catch (e) {
+            /* 关闭失败也不影响槽位归还 */
+          }
           releaseConnectionSlot();
           addLog({
             time: new Date().toLocaleTimeString(),
@@ -647,9 +679,18 @@ export function createTasksClub(deps) {
           });
         }
       } finally {
-        const status = tokenStore.getWebSocketStatus(tokenId);
-        if (status === "connected" && !isConnectionManaged.value) {
-          tokenStore.closeWebSocketConnection(tokenId);
+        // ✅ 收尾「无条件」断连 + 归还槽位：
+        //    原先只有 status === 'connected' 才执行，账号中途被顶号 / 掉线 / 正处 connecting（保活重连中）时
+        //    连接既不关、连接池槽位也不还 → 槽位泄漏，跑几轮后新账号全卡在「等待连接槽位超时(60s)」，
+        //    表现就是「点一下功能按钮连接就不稳定」。
+        if (!isConnectionManaged.value) {
+          try {
+            if (tokenStore.wsConnections?.[tokenId]) {
+              tokenStore.closeWebSocketConnection(tokenId);
+            }
+          } catch (e) {
+            /* 关闭失败也不影响槽位归还 */
+          }
           releaseConnectionSlot();
           addLog({
             time: new Date().toLocaleTimeString(),
@@ -871,9 +912,18 @@ export function createTasksClub(deps) {
           throw error;
         }
       } finally {
-        const status = tokenStore.getWebSocketStatus(tokenId);
-        if (status === "connected" && !isConnectionManaged.value) {
-          tokenStore.closeWebSocketConnection(tokenId);
+        // ✅ 收尾「无条件」断连 + 归还槽位：
+        //    原先只有 status === 'connected' 才执行，账号中途被顶号 / 掉线 / 正处 connecting（保活重连中）时
+        //    连接既不关、连接池槽位也不还 → 槽位泄漏，跑几轮后新账号全卡在「等待连接槽位超时(60s)」，
+        //    表现就是「点一下功能按钮连接就不稳定」。
+        if (!isConnectionManaged.value) {
+          try {
+            if (tokenStore.wsConnections?.[tokenId]) {
+              tokenStore.closeWebSocketConnection(tokenId);
+            }
+          } catch (e) {
+            /* 关闭失败也不影响槽位归还 */
+          }
           releaseConnectionSlot();
           addLog({
             time: new Date().toLocaleTimeString(),
@@ -1133,9 +1183,18 @@ export function createTasksClub(deps) {
           throw error;
         }
       } finally {
-        const status = tokenStore.getWebSocketStatus(tokenId);
-        if (status === "connected" && !isConnectionManaged.value) {
-          tokenStore.closeWebSocketConnection(tokenId);
+        // ✅ 收尾「无条件」断连 + 归还槽位：
+        //    原先只有 status === 'connected' 才执行，账号中途被顶号 / 掉线 / 正处 connecting（保活重连中）时
+        //    连接既不关、连接池槽位也不还 → 槽位泄漏，跑几轮后新账号全卡在「等待连接槽位超时(60s)」，
+        //    表现就是「点一下功能按钮连接就不稳定」。
+        if (!isConnectionManaged.value) {
+          try {
+            if (tokenStore.wsConnections?.[tokenId]) {
+              tokenStore.closeWebSocketConnection(tokenId);
+            }
+          } catch (e) {
+            /* 关闭失败也不影响槽位归还 */
+          }
           releaseConnectionSlot();
           addLog({
             time: new Date().toLocaleTimeString(),
@@ -1372,9 +1431,18 @@ export function createTasksClub(deps) {
           throw error;
         }
       } finally {
-        const status = tokenStore.getWebSocketStatus(tokenId);
-        if (status === "connected" && !isConnectionManaged.value) {
-          tokenStore.closeWebSocketConnection(tokenId);
+        // ✅ 收尾「无条件」断连 + 归还槽位：
+        //    原先只有 status === 'connected' 才执行，账号中途被顶号 / 掉线 / 正处 connecting（保活重连中）时
+        //    连接既不关、连接池槽位也不还 → 槽位泄漏，跑几轮后新账号全卡在「等待连接槽位超时(60s)」，
+        //    表现就是「点一下功能按钮连接就不稳定」。
+        if (!isConnectionManaged.value) {
+          try {
+            if (tokenStore.wsConnections?.[tokenId]) {
+              tokenStore.closeWebSocketConnection(tokenId);
+            }
+          } catch (e) {
+            /* 关闭失败也不影响槽位归还 */
+          }
           releaseConnectionSlot();
           addLog({
             time: new Date().toLocaleTimeString(),
@@ -1408,17 +1476,19 @@ export function createTasksClub(deps) {
       tokenStatus.value[id] = "waiting";
     });
 
-    // 跨账号共享的「守军已阵亡/不可挑战」黑名单（campKey → Set<nodeId>）：
-    // 同俱乐部多个账号并发挑战同一批守军时，某个账号确认守军被击败至上限（wins>=5）
-    // 或被服务器拒绝（13000070）后立即广播，其他账号不再选中该节点，
-    // 避免「守卫已阵亡仍触发挑战」导致的重复报错与无效请求
-    const campDownedMap = new Map();
+    // ⚠️ 「守军已阵亡 / 不可挑战」黑名单改为每个账号各自一份（见 processToken 内 downedNodes）。
+    //    原先按「星期 + 对阵营地」跨账号共享：前面账号（含 13000070 误判、wins 本地推演）标黑节点后，
+    //    后面账号的候选被全部过滤 → selectTarget 判「没有可挑战的真人对手」→ 整账号零挑战却标 completed，
+    //    表现就是「批量营地挑战老漏账号」。真正已阵亡的节点服务端会回 13000070，各自处理即可。
 
     // 单个账号的完整营地挑战流程（由下方并发调度按设置的最大并发数执行）
     const processToken = async (tokenId) => {
       if (shouldStop.value) return;
       const token = tokens.value.find((t) => t.id === tokenId);
       tokenStatus.value[tokenId] = "running";
+      // 是否因 400340 限流而中止：命中后不计入本地 requestFail、不进行 3 次请求，
+      // 标记后跳出挑战循环，交由「批量重试机制」（tokenStore 命令层已对 400340 切路由 + 打「待重建连接」标记，下次建连即换 IP）
+      let camp400340 = false;
 
       // 每账号独立营地挑战预设：定时任务内配置(customSettings) > 账号任务设置里的营地挑战预设 > 应用默认（未单独保存时出战阵容=盐场蟠桃预设）
       const settings = {
@@ -1430,6 +1500,10 @@ export function createTasksClub(deps) {
         settings.formation = "peach";
         settings.maxConsecutiveFail = 2;
       }
+
+      // ✅ 行为「挑战次数全部打真人」：击败数达标（3/3、5/5）就说明任务已完成，任何行为都要跳过执行；
+      //    只有击败未达标的账号才需要跑。该行为仅表示「挑战次数全部用于真人、不为收尾空投预留次数、
+      //    不设连败保护」——空投本就不占挑战次数。次数打完仍未达标，收尾才用最多 3 次空投补足。
 
       // 出战阵容切换/还原状态（与竞技场战斗逻辑一致，finally 中还原）
       let campFormationSwitched = false;
@@ -1527,7 +1601,11 @@ export function createTasksClub(deps) {
                 await delay();
                 await claimCurrentLevel();
               } catch (e) {
-                logMsg(`营地声望升级停止：${e.message || "未知错误"}`);
+                const errMsg = String(e?.message || "未知错误");
+                // 13000150 = 攻营令旗（升级材料）不足，属于正常终态：直接给结论，不显示错误码前缀
+                logMsg(
+                  `营地声望升级停止：${errMsg.includes("13000150") ? "攻营令旗数量不足无法升级" : errMsg}`,
+                );
                 break;
               }
             }
@@ -1639,6 +1717,12 @@ export function createTasksClub(deps) {
         const maxAttack = hasPass ? 15 : 10;
         const maxKill = hasPass ? 5 : 3;
 
+        // ✅ 分阶段保底：10 次挑战里前 7 次按策略选目标，累计真人挑战失败达到
+        //    maxAttack - 3（无通行证 7 次 / 通行证 12 次）后，剩余 3 次全部改挑全营最弱守军；
+        //    最弱守军仍打不过（次数用尽且击败未达标）→ 收尾最多 3 次空投补足（空投不占次数）
+        const weakestReserve = 3;
+        const forceFailLimit = Math.max(1, maxAttack - weakestReserve);
+
         addLog({
           time: new Date().toLocaleTimeString(),
           message: `${token.name} 营地通行证${hasPass ? "有效" : "无效"}：上限 攻击${maxAttack}次 / 击败${maxKill}人，自身战力 ${fmtPower(selfPower)}，总红淬炼 ${selfRedQuench}`,
@@ -1668,7 +1752,7 @@ export function createTasksClub(deps) {
           now.getMonth() + 1,
         ).padStart(2, "0")}${String(now.getDate()).padStart(2, "0")}`;
 
-        const clubInfo = unwrap(await send("club_getinfo", {}, 8000));
+        let clubInfo = unwrap(await send("club_getinfo", {}, 8000));
         // 顺手记录当天成员篝火快照（面板与批量任务共用同一份基线）：
         // 成员今日篝火 = 当前累计 − 昨天收盘快照，服务端不下发，只能靠每天落一份快照
         try {
@@ -1676,19 +1760,52 @@ export function createTasksClub(deps) {
         } catch (snapErr) {
           console.warn("[营地挑战] 记录成员篝火快照失败:", snapErr);
         }
-        const oppoDay = clubInfo?.club?.oppoMap?.[dayKey];
-        const defendersRaw = oppoDay?.defenders || {};
 
-        // 并发黑名单键：按「星期 + 对阵营地」区分——同一天对阵同一敌方俱乐部的账号共享，
-        // 不同敌方（legionId 不同）的节点编号互不影响
-        const downedKey = `${dayKey}:${
-          oppoDay?.legionId || clubInfo?.club?.legionId || tokenId
-        }`;
-        let downedNodes = campDownedMap.get(downedKey);
-        if (!downedNodes) {
-          downedNodes = new Set();
-          campDownedMap.set(downedKey, downedNodes);
+        // ---------- 开局检测：只取「今日已击败次数」这一个值 ----------
+        // 例如「已攻击 9/10、已击败 3/3」：击败已达上限即视为任务完成，立即跳过执行、领奖收场。
+        // 攻击次数（哪怕还剩 1 次）不参与判定，也不再拉守军 / 判断有无对手 / 切换阵容，
+        // 避免多打一次 club_getinfo 或留下「没有可挑战的真人对手」这类误导日志
+        const siegeMap = clubInfo?.siege?.attackMap || {};
+        const siegeToday = siegeMap[todayKey] || siegeMap[todayKeyFull] || {};
+        let attackCnt = Number(siegeToday.attackCnt || 0);
+        let killCnt = Number(siegeToday.aSuccessCnt || 0);
+        if (killCnt >= maxKill) {
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `${token.name} 开局检测：今日已击败 ${killCnt}/${maxKill}，击败已达标，跳过执行直接领奖（不参考攻击次数）`,
+            type: "success",
+          });
+          await claimCampTaskRewards(clubInfo);
+          tokenStatus.value[tokenId] = "completed";
+          return;
         }
+
+        let oppoDay = clubInfo?.club?.oppoMap?.[dayKey];
+        let defendersRaw = oppoDay?.defenders || {};
+        // 服务端偶发返回空 defenders（活动刚开 / 接口抖动），再拉一次确认：
+        // 原先只拉一次，空结果直接被判定成「今日没有可挑战的真人对手」，整账号跳过挑战
+        if (Object.keys(defendersRaw).length === 0) {
+          try {
+            const retryInfo = unwrap(await send("club_getinfo", {}, 8000));
+            const retryRaw = retryInfo?.club?.oppoMap?.[dayKey]?.defenders || {};
+            if (Object.keys(retryRaw).length > 0) {
+              clubInfo = retryInfo;
+              oppoDay = retryInfo?.club?.oppoMap?.[dayKey];
+              defendersRaw = retryRaw;
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `${token.name} 首次拉取营地守军为空，重试获取成功（${Object.keys(retryRaw).length} 人）`,
+                type: "info",
+              });
+            }
+          } catch (retryErr) {
+            /* 重试仍为空则沿用原结果，下方会给出「没有可挑战的真人对手」提示 */
+          }
+        }
+
+        // 本账号会话内的「已阵亡 / 不可挑战」节点集合：只影响自己，不扩散到同批其它账号
+        // （误判或本地 wins 推演一旦共享，会把后面账号的可选守军清空，导致整账号被跳过）
+        const downedNodes = new Set();
 
         // 今日是否没有真人守军可挑战（不影响空投：空投打的是虚拟对手）
         const noDefenders = Object.keys(defendersRaw).length === 0;
@@ -1700,25 +1817,8 @@ export function createTasksClub(deps) {
           });
         }
 
-        // 今日已用次数与营地任务进度
-        const siegeMap = clubInfo?.siege?.attackMap || {};
-        const siegeToday = siegeMap[todayKey] || siegeMap[todayKeyFull] || {};
-        let attackCnt = Number(siegeToday.attackCnt || 0);
-        let killCnt = Number(siegeToday.aSuccessCnt || 0);
-        // 挑战目标 = 通行证对应的击败上限（无通行证 3 杀 / 有效通行证 5 杀）。
-        // 开局检测：今日击败已达上限 → 无需挑战直接领奖；
-        // 仅挑战次数（10/15 次）用尽但击败未达标 → 跳过真人挑战，
+        // 击败未达标才会走到这里：仅挑战次数（10/15 次）用尽时跳过真人挑战，
         // 收尾阶段用空投补足击败数（空投不占用挑战次数，仅成功后计入成功击败次数）
-        if (killCnt >= maxKill) {
-          addLog({
-            time: new Date().toLocaleTimeString(),
-            message: `${token.name} 开局检测：今日已击败 ${killCnt}/${maxKill}、攻击 ${attackCnt}/${maxAttack}，跳过挑战直接领奖`,
-            type: "success",
-          });
-          await claimCampTaskRewards(clubInfo);
-          tokenStatus.value[tokenId] = "completed";
-          return;
-        }
         if (attackCnt >= maxAttack) {
           addLog({
             time: new Date().toLocaleTimeString(),
@@ -2079,11 +2179,12 @@ export function createTasksClub(deps) {
           abandoned,
           skipRegionLock = false,
           ignoreTargetFilter = false,
+          ignoreDowned = false,
         ) => {
           let list = Object.values(defenders).filter(
             (d) =>
               d.attackable &&
-              !downedNodes.has(d.nodeId) &&
+              (ignoreDowned || !downedNodes.has(d.nodeId)) &&
               !abandoned.has(d.nodeId) &&
               (ignoreTargetFilter || passesTargetFilter(d)),
           );
@@ -2192,7 +2293,11 @@ export function createTasksClub(deps) {
             const fresh = unwrap(await send("club_getinfo", {}, 8000));
             await delay();
             const freshRaw = fresh?.club?.oppoMap?.[dayKey]?.defenders || {};
-            if (Object.keys(freshRaw).length === 0) return false;
+            if (Object.keys(freshRaw).length === 0) {
+              // 服务端偶发返回空 defenders：清掉可能误判的本地标记，别让它留到后续选目标
+              downedNodes.clear();
+              return false;
+            }
             defenders = buildDefenders(freshRaw);
             // 以服务器最新数据为准重建并发黑名单：清除刷新前可能已过期的阵亡标记，
             // 仅保留新快照中确实已阵亡（击败满 5 次）的节点
@@ -2256,7 +2361,22 @@ export function createTasksClub(deps) {
         };
 
         const selectTarget = async (applyFilters) => {
-          const candidates = orderedCandidates(abandoned);
+          let candidates = orderedCandidates(abandoned);
+          if (candidates.length === 0) {
+            // ✅ 兜底：本地「已阵亡」标记 / 目标筛选把守军全部过滤掉时，不能直接判「无对手」跳过整账号。
+            //    以服务端 club_getinfo 快照为准，清空本地标记并放宽筛选重新选一次。
+            //    原先这里直接 return null，下面的 wait / 跨区域 / 最弱守军兜底全都执行不到，
+            //    主循环随即 break → 只空投领奖 → 标 completed，账号就这么被"漏"掉了
+            downedNodes.clear();
+            candidates = orderedCandidates(abandoned, true, true, true);
+            if (candidates.length > 0) {
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `${token.name} 本地标记/筛选把守军过滤空了，已按服务端最新守军放宽筛选（可挑战 ${candidates.length} 人），继续挑战`,
+                type: "info",
+              });
+            }
+          }
           if (candidates.length === 0) return null;
 
           if (applyFilters) {
@@ -2329,13 +2449,45 @@ export function createTasksClub(deps) {
           return { def, team };
         };
 
+        // 剩余次数的保底目标：直接挑全营战力/红淬最低的可挑战守军（忽略目标筛选与区域锁定，
+        // 仍尊重「排除阵容」）。累计真人失败达到 forceFailLimit（10 次→7 次）后，剩余 3 次都用它选目标
+        const selectWeakestTarget = async () => {
+          let list = orderedCandidates(abandoned, true, true);
+          if (list.length === 0) {
+            downedNodes.clear();
+            list = orderedCandidates(abandoned, true, true, true);
+          }
+          let weakest = null;
+          for (const def of list) {
+            const team = await fetchTargetTeam(def);
+            if (team?.error || lineupExcluded(team)) continue;
+            const power = Number(team.power || 0);
+            const quench = Number(team.redQuench || 0);
+            if (
+              !weakest ||
+              power < weakest.power ||
+              (power === weakest.power && quench < weakest.quench)
+            ) {
+              weakest = { def, team, power, quench };
+            }
+          }
+          return weakest ? { def: weakest.def, team: weakest.team } : null;
+        };
+
         const syncCounts = (resp) => {
           const am = resp?.siege?.attackMap || {};
           const t = am[todayKey] || am[todayKeyFull];
+          let attackSynced = false;
           if (t) {
-            if (t.attackCnt != null) attackCnt = Number(t.attackCnt);
+            if (t.attackCnt != null) {
+              attackCnt = Number(t.attackCnt);
+              attackSynced = true;
+            }
             if (t.aSuccessCnt != null) killCnt = Number(t.aSuccessCnt);
           }
+          // ✅ 服务端偶尔不在 club_attack 响应里带 attackMap（或日期键格式不同）：
+          //    本地兜底 +1，否则 attackCnt 一直不涨，「打满 10 次」会退化成空转到 guard 上限
+          if (!attackSynced) attackCnt += 1;
         };
         // 空投专用：空投不占用挑战次数（attackCnt 不变），
         // 仅成功后由服务端累加「成功击败次数」（aSuccessCnt）
@@ -2423,6 +2575,17 @@ export function createTasksClub(deps) {
                   "当前营地未报名，无法挑战，请先执行「营地报名」（13000030）",
                 );
               }
+              // 13000090 = 服务端判定今日击败次数已达标（本地计数与服务端不同步）。
+              // 这是「已完成」而不是失败：置为达标后停止空投，收尾照常领奖
+              if (String(e?.message || "").includes("13000090")) {
+                killCnt = maxKill;
+                addLog({
+                  time: new Date().toLocaleTimeString(),
+                  message: `${token.name} 服务端提示已完成 ${maxKill} 次击败挑战（13000090），击败已达标，停止空投并领奖`,
+                  type: "success",
+                });
+                break;
+              }
               // 2600040=挑战次数已用完：空投每日上限 3 次已打满（服务端计数为准）
               if (String(e?.message || "").includes("2600040")) {
                 airdropUsed = CAMP_AIRDROP_MAX;
@@ -2454,13 +2617,14 @@ export function createTasksClub(deps) {
 
         // 「挑战奖励优先」专用分阶段保底流程（畏首畏尾/屡战屡败/无失败余地判定均不参与）：
         //  阶段A 按挑战奖励积分从高到低强制挑战真人（不限对手强弱），每次失败即放弃该守军
-        //        换下一个，累计真人失败达到 maxAttack-6（无通行证10次→4、有通行证15次→9）后停止硬打；
-        //  阶段B 改挑全营红淬炼/战力最低的守军冲击杀（最容易赢的补击败数），
+        //        换下一个，累计真人失败达到 maxAttack-3（无通行证10次→7、有通行证15次→12）后停止硬打；
+        //  阶段B 剩余 3 次改挑全营红淬炼/战力最低的守军冲击杀（最容易赢的补击败数），
         //        名额用尽但仍有挑战次数时继续挑下一个最弱守军，直到次数打满；
         //  收尾 真人挑战次数用尽/提前收手后仍未打满击败 → 空投补足
         //        （空投不占用挑战次数，仅成功后计入成功击败次数，上限 3 次）。
         const runRewardFirstFlow = async () => {
-          const forceFailLimit = Math.max(1, maxAttack - 6);
+          // 失败预算统一为 maxAttack - 3（无通行证 7 次）：达到后剩余 3 次全部改打最弱守军。
+          // forceFailLimit 在外层按通行证次数算好，这里与「清空区域优先」主循环共用同一口径
           let phase = "force"; // force硬打高分真人 | weakest挑最弱守军
           let forceFails = 0;
           let weakestLeft = 3;
@@ -2538,6 +2702,21 @@ export function createTasksClub(deps) {
                   });
                 }
               }
+              if (!target) {
+                // 与 selectTarget 一致：本地「已阵亡」标记把守军过滤空时，
+                // 不能直接判「无可挑战守军」而整账号跳过，按服务端快照放宽再选一次
+                downedNodes.clear();
+                target = await pickFirst(
+                  orderedCandidates(abandoned, true, true, true),
+                );
+                if (target) {
+                  addLog({
+                    time: new Date().toLocaleTimeString(),
+                    message: `${token.name} 本地标记把守军过滤空了，已按服务端最新守军放宽筛选继续挑战`,
+                    type: "info",
+                  });
+                }
+              }
               if (!target && !defendersRefreshed) {
                 if (await refreshDefenders()) continue;
               }
@@ -2602,20 +2781,48 @@ export function createTasksClub(deps) {
                   "当前营地未报名，无法挑战，请先执行「营地报名」（13000030）",
                 );
               }
+              // 13000090 = 服务端判定今日击败次数已达标（本地计数与服务端不同步）。
+              // 这是「已完成」而不是失败：置为达标后自然退出循环，收尾不空投、直接领奖，
+              // 不再当普通网络错误重试 3 次 / 换守军继续刷屏
+              if (String(e?.message || "").includes("13000090")) {
+                delete requestFail[def.nodeId];
+                killCnt = maxKill;
+                addLog({
+                  time: new Date().toLocaleTimeString(),
+                  message: `${token.name} 服务端提示已完成 ${maxKill} 次击败挑战（13000090），击败已达标，跳过后续挑战直接领奖`,
+                  type: "success",
+                });
+                break;
+              }
               // 已被击败/不可挑战：放弃该守军，换下一个
               if (String(e?.message || "").includes("13000070")) {
                 delete requestFail[def.nodeId];
-                def.wins = Math.max(def.wins, 5);
-                def.attackable = false;
+                // ⚠️ 13000070 不等于「守军已阵亡」：镜像守军参数缺失、账号自身状态等也会返回该码。
+                //    原来无条件写死 wins=5 且 attackable=false，等于把可能还能打的节点永久判死
+                //    （共享黑名单下还会广播给整批账号）。现在只在本账号会话内跳过该节点，
+                //    真实状态交给下次 club_getinfo 刷新为准。
                 downedNodes.add(def.nodeId);
                 abandoned.add(def.nodeId);
                 addLog({
                   time: new Date().toLocaleTimeString(),
-                  message: `${token.name} ${def.name}(节点${def.nodeId}) 已被击败或当前不可挑战(13000070)，放弃并重新选择`,
+                  message: `${token.name} ${def.name}(节点${def.nodeId}) 本次不可挑战(13000070)，跳过并重新选择`,
                   type: "warning",
                 });
                 await delay();
                 continue;
+              }
+              // 400340 = 服务器限流/内部错误：本地立即重试只会加重限流，且换 IP 依赖
+              // 「批量重试机制」（tokenStore 命令层已对 400340 切路由 + 打「待重建连接」标记，
+              // 下次建连即换 IP）。此处不计入本地 requestFail、不进行 3 次请求，
+              // 标记后跳出本关挑战循环，交由上层走批量重试（等待冷却后换 IP 重试）。
+              if (String(e?.message || "").includes("400340")) {
+                camp400340 = true;
+                addLog({
+                  time: new Date().toLocaleTimeString(),
+                  message: `${token.name} 挑战 ${def.name} 命中400340限流，不立即重试（避免加重限流），交由批量重试机制（等待后换IP重试）`,
+                  type: "warning",
+                });
+                break;
               }
               requestFail[def.nodeId] = (requestFail[def.nodeId] || 0) + 1;
               addLog({
@@ -2700,9 +2907,12 @@ export function createTasksClub(deps) {
                 if (forceFails >= forceFailLimit) {
                   addLog({
                     time: new Date().toLocaleTimeString(),
-                    message: `${token.name} 真人挑战累计失败 ${forceFails} 次，停止硬打，改挑红淬/战力最低守军冲击杀（最多3次）`,
+                    message: `${token.name} 真人挑战累计失败 ${forceFails} 次，停止硬打，剩余 ${maxAttack - attackCnt} 次改挑红淬/战力最低守军冲击杀`,
                     type: "warning",
                   });
+                  // 阶段A 打输即 abandoned，最弱守军可能恰好被排除掉：
+                  // 进入保底阶段要清空放弃记录，让全营最弱守军重新可选
+                  abandoned.clear();
                   phase = "weakest";
                 }
               } else {
@@ -2744,13 +2954,14 @@ export function createTasksClub(deps) {
           });
           await doAirdrop();
         } else if (killCnt >= maxKill || attackCnt >= maxAttack || noDefenders) {
+          // 击败达标 / 次数用完 / 没有真人守军都直接跳过真人挑战；
+          // 次数用完但击败未达标时，收尾阶段会用空投补足（空投不占挑战次数）
+          let skipReason = "击败数已达标";
+          if (noDefenders) skipReason = "今日无可挑战的真人守军";
+          else if (attackCnt >= maxAttack) skipReason = "已达今日挑战次数上限";
           addLog({
             time: new Date().toLocaleTimeString(),
-            message: `${token.name} ${
-              noDefenders
-                ? "今日无可挑战的真人守军"
-                : "已达今日挑战次数上限"
-            }，跳过真人挑战`,
+            message: `${token.name} ${skipReason}，跳过真人挑战`,
             type: "info",
           });
         } else if (settings.strategy === "rewardFirst") {
@@ -2760,7 +2971,7 @@ export function createTasksClub(deps) {
           // 收尾 仍未打满击败数则用最多 3 次空投补足（空投不占用挑战次数）。
           addLog({
             time: new Date().toLocaleTimeString(),
-            message: `${token.name} 策略：挑战奖励优先（先硬打真人，累计失败 ${Math.max(1, maxAttack - 6)} 次后转最弱守军，收尾空投补足）`,
+            message: `${token.name} 策略：挑战奖励优先（先硬打真人，累计失败 ${forceFailLimit} 次后剩余 ${weakestReserve} 次改打最弱守军，仍失败收尾空投补足）`,
             type: "info",
           });
           await runRewardFirstFlow();
@@ -2777,6 +2988,9 @@ export function createTasksClub(deps) {
           let guard = 0;
           let current = null; // 当前目标（失败未达上限时保持连续挑战同一对手）
           let regionWaitGuard = 0; // 指定区域未清空时原地重试计数（防死等）
+          // 累计真人挑战失败次数：达到 forceFailLimit（10 次→7 次）后，剩余 3 次全部改打最弱守军
+          let totalRealFails = 0;
+          let weakestPhase = false;
           // 指定区域长时间无进展（守军始终不可挑战）时，放弃该区域剩余守军、
           // 转去挑战其他区域的守军。达到该次数即转移（避免一直循环重试本区域）
           const MAX_REGION_WAIT = 10;
@@ -2789,7 +3003,17 @@ export function createTasksClub(deps) {
           ) {
             guard++;
             if (!current) {
-              current = await selectTarget(true);
+              if (weakestPhase) {
+                current = await selectWeakestTarget();
+                if (current) {
+                  addLog({
+                    time: new Date().toLocaleTimeString(),
+                    message: `${token.name} 剩余 ${maxAttack - attackCnt} 次改挑战全营最弱守军 ${current.def.name}(节点${current.def.nodeId})`,
+                    type: "warning",
+                  });
+                }
+              }
+              if (!current) current = await selectTarget(true);
               // 指定区域尚未清空且当前无合适目标：原地等待/刷新后重试本区域，不跳到其他区域
               if (current && current.wait) {
                 if (++regionWaitGuard >= MAX_REGION_WAIT) {
@@ -2849,7 +3073,7 @@ export function createTasksClub(deps) {
                 // 与「挑战奖励优先」保持一致的分阶段保底——不再因最弱守军连败
                 // maxConsecutiveFail 次就提前空投收场，而是转入 runRewardFirstFlow：
                 // 先按奖励积分强制轮换剩余真人（畏首畏尾不再设限，累计失败预算
-                // maxAttack-6），再挑全营最弱守军≤3 次，剩余攻击次数一律留到最后
+                // maxAttack-3 = 7 次），剩余 3 次改挑全营最弱守军，仍打不过才由收尾
                 // 空投补足——杜绝「攻击次数还很多却先把每日 3 次空投用完就停」
                 addLog({
                   time: new Date().toLocaleTimeString(),
@@ -2912,22 +3136,48 @@ export function createTasksClub(deps) {
                   "当前营地未报名，无法挑战，请先执行「营地报名」（13000030）",
                 );
               }
+              // 13000090 = 服务端判定今日击败次数已达标（本地计数与服务端不同步）。
+              // 这是「已完成」而不是失败：置为达标后自然退出循环，收尾不空投、直接领奖，
+              // 不再当普通网络错误重试 3 次 / 换守军继续刷屏
+              if (String(e?.message || "").includes("13000090")) {
+                delete requestFail[def.nodeId];
+                killCnt = maxKill;
+                current = null;
+                addLog({
+                  time: new Date().toLocaleTimeString(),
+                  message: `${token.name} 服务端提示已完成 ${maxKill} 次击败挑战（13000090），击败已达标，跳过后续挑战直接领奖`,
+                  type: "success",
+                });
+                break;
+              }
               // 服务器业务拒绝 13000070：该守军已被击败至阵亡/当前不可挑战（批量并发时
               // 常见——其他账号已把该守军击败满 5 次）。重试无意义，立即放弃该守军并
               // 广播给同场账号，换下一个目标继续，不再当网络错误重复重试刷屏
               if (String(e?.message || "").includes("13000070")) {
                 delete requestFail[def.nodeId];
-                def.wins = Math.max(def.wins, 5);
-                def.attackable = false;
+                // 同上：不写死 wins/attackable，避免把可能还能打的节点判死（只在本账号内跳过）
                 downedNodes.add(def.nodeId);
                 current = null;
                 addLog({
                   time: new Date().toLocaleTimeString(),
-                  message: `${token.name} ${def.name}(节点${def.nodeId}) 已被击败或当前不可挑战(13000070)，放弃该守军并重新选择目标`,
+                  message: `${token.name} ${def.name}(节点${def.nodeId}) 本次不可挑战(13000070)，跳过该守军并重新选择目标`,
                   type: "warning",
                 });
                 await delay();
                 continue;
+              }
+              // 400340 = 服务器限流/内部错误：本地立即重试只会加重限流，且换 IP 依赖
+              // 「批量重试机制」（tokenStore 命令层已对 400340 切路由 + 打「待重建连接」标记，
+              // 下次建连即换 IP）。此处不计入本地 requestFail、不进行 3 次请求，
+              // 标记后跳出本关挑战循环，交由上层走批量重试（等待冷却后换 IP 重试）。
+              if (String(e?.message || "").includes("400340")) {
+                camp400340 = true;
+                addLog({
+                  time: new Date().toLocaleTimeString(),
+                  message: `${token.name} 挑战 ${def.name} 命中400340限流，不立即重试（避免加重限流），交由批量重试机制（等待后换IP重试）`,
+                  type: "warning",
+                });
+                break;
               }
               requestFail[def.nodeId] = (requestFail[def.nodeId] || 0) + 1;
               addLog({
@@ -3003,6 +3253,25 @@ export function createTasksClub(deps) {
                 message: `${token.name} 失败：挑战守军 ${def.name}（连续失败 ${failStreak[def.nodeId]}/${settings.maxConsecutiveFail}）`,
                 type: "error",
               });
+              // ✅ 累计失败达到阈值：剩余次数全部改挑全营最弱守军，仍打不过由收尾空投补足
+              totalRealFails += 1;
+              if (
+                !weakestPhase &&
+                totalRealFails >= forceFailLimit &&
+                attackCnt < maxAttack &&
+                killCnt < maxKill
+              ) {
+                weakestPhase = true;
+                current = null;
+                // 前面「屡战屡败切换对手」把打输的守军都放进 abandoned 了，
+                // 最弱守军可能恰好在其中：清空放弃记录，保证剩余次数能真正打到全营最弱
+                abandoned.clear();
+                addLog({
+                  time: new Date().toLocaleTimeString(),
+                  message: `${token.name} 已累计挑战失败 ${totalRealFails} 次，剩余 ${maxAttack - attackCnt} 次改打全营最弱守军，仍打不过再收尾空投补足`,
+                  type: "warning",
+                });
+              }
               // 最弱守军（纸面已高于畏首畏尾阈值）连败到上限仍赢不了 → 说明营地
               // 可挑战真人都没把握：按行为设置收手（airdrop 收尾空投补击败数 /
               // pause 暂停领奖），不再换一个同样打不过的目标反复白送攻击次数；
@@ -3078,6 +3347,20 @@ export function createTasksClub(deps) {
               });
             }
           }
+        }
+
+        // 命中400340限流：已标记 camp400340，不进收尾领奖，直接中止本账号挑战，
+        // 交由上层批量重试机制（tokenStore 命令层已切路由 + 打「待重建连接」标记，下次建连换 IP）
+        if (camp400340) {
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `${token.name} 营地挑战命中400340限流已中止，交由批量重试机制（等待后换IP重试）`,
+            type: "warning",
+          });
+          // ✅ 原来是直接 return：tokenStatus 停在 running、不领奖不空投，而且不抛错，
+          //    runStreaming 的失败登记与补跑完全接不到，这个账号本轮就悄悄漏掉了。
+          //    改为抛错，让 catch 标 failed 并进入补跑队列（下次建连会消费换IP标记）
+          throw new Error("营地挑战命中400340限流，等待换IP后补跑");
         }
 
         // ---------- 收尾保底：真人挑战（守卫）用尽/提前收手后仍未打满击败数 → 空投补足 ----------
@@ -3160,9 +3443,18 @@ export function createTasksClub(deps) {
             });
           }
         }
-        const status = tokenStore.getWebSocketStatus(tokenId);
-        if (status === "connected" && !isConnectionManaged.value) {
-          tokenStore.closeWebSocketConnection(tokenId);
+        // ✅ 收尾「无条件」断连 + 归还槽位：
+        //    原先只有 status === 'connected' 才执行，账号中途被顶号 / 掉线 / 正处 connecting（保活重连中）时
+        //    连接既不关、连接池槽位也不还 → 槽位泄漏，跑几轮后新账号全卡在「等待连接槽位超时(60s)」，
+        //    表现就是「点一下功能按钮连接就不稳定」。
+        if (!isConnectionManaged.value) {
+          try {
+            if (tokenStore.wsConnections?.[tokenId]) {
+              tokenStore.closeWebSocketConnection(tokenId);
+            }
+          } catch (e) {
+            /* 关闭失败也不影响槽位归还 */
+          }
           releaseConnectionSlot();
           addLog({
             time: new Date().toLocaleTimeString(),

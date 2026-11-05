@@ -175,43 +175,24 @@ export function parseProxyText(text) {
 // ────────────────────────── 隧道服务 ──────────────────────────
 
 /**
- * 内置隧道拉起（三端）：
- * 1. APK：通过原生插件 ProxyTunnel 拉起随包分发的 libproxytunnel.so。
- * 2. EXE（Tauri 桌面）：通过 invoke('start_proxy_tunnel_cmd') 让 Rust 侧拉起随包分发的
- *    xyzw-proxy-tunnel.exe（监听 127.0.0.1:1810）。
- * 3. 网页版：无内置服务，返回 false（需用户自行运行本地隧道）。
+ * APK 内置隧道：通过原生插件 ProxyTunnel 拉起随包分发的 libproxytunnel.so。
+ * 非原生环境（Web / 桌面版）直接返回 false —— 桌面端内置服务已停用，一律使用
+ * 用户手动运行的 xyzw-proxy-tunnel.exe（127.0.0.1:1810）。
  */
 export async function startBuiltinTunnel() {
-  // ① APK 原生环境
   try {
     const mod = await import("@capacitor/core");
     const Cap = mod?.Capacitor;
-    if (Cap && typeof Cap.isNativePlatform === "function" && Cap.isNativePlatform()) {
-      const ProxyTunnel = Cap.registerPlugin("ProxyTunnel");
-      const r = await ProxyTunnel.start();
-      return !!(r && r.running);
-    }
+    if (!Cap || typeof Cap.isNativePlatform !== "function" || !Cap.isNativePlatform()) return false;
+    const ProxyTunnel = Cap.registerPlugin("ProxyTunnel");
+    const r = await ProxyTunnel.start();
+    return !!(r && r.running);
   } catch (e) {
-    /* 继续尝试桌面端 */
+    return false;
   }
-
-  // ② EXE（Tauri）桌面环境
-  try {
-    const inv = window.__TAURI_INTERNALS__?.invoke;
-    if (typeof inv === "function") {
-      const r = await inv("start_proxy_tunnel_cmd");
-      // started=本次拉起；already-running=服务已在运行；not-found=未随包分发
-      return r === "started" || r === "already-running";
-    }
-  } catch (e) {
-    /* 桌面端拉起失败，回退 false */
-  }
-
-  // ③ 网页版：无内置服务
-  return false;
 }
 
-/** 隧道服务健康检查（结果缓存 30s）；APK 内未就绪时自动拉起内置服务 */
+/** 隧道服务健康检查（结果缓存 30s）；APK 内未就绪时自动拉起内置服务，桌面端不自动拉起 */
 export async function isTunnelAlive(force = false) {
   const now = Date.now();
   if (!force && now - _tunnelCheckedAt < 30000) return _tunnelAlive;
@@ -226,7 +207,7 @@ export async function isTunnelAlive(force = false) {
     alive = false;
   }
   // APK：端口不通 / 进程被回收时由原生插件重新拉起内置隧道（内部会等到端口就绪）
-  // Web / 桌面版：非原生环境直接返回 false
+  // Web / 桌面版：非原生环境直接返回 false，需用户手动运行 xyzw-proxy-tunnel.exe
   if (!alive) alive = await startBuiltinTunnel();
   _tunnelCheckedAt = now;
   _tunnelAlive = alive;
@@ -791,6 +772,7 @@ export function resetAssignments() {
   failCount.clear();
   routeOverrides.clear();
   avoidProxyMap.clear();
+  routeSwitchPending.clear();
 }
 
 // ────────────────────────── 建连失败上报（坏代理自动淘汰）──────────────────────────
@@ -923,6 +905,48 @@ export function switchRouteFor400340(tokenId) {
   // 直连中：切换为经代理（直连优先模式下，未标记的账号始终直连）
   routeOverrides.set(tokenId, "proxy");
   return { mode: "to-proxy" };
+}
+
+// ─────────── 400340 统一入口 / 状态查询（v2.59 兼容层，按 2.58.2 语义补齐）───────────
+// tokenStore / BatchDailyTasks 依赖以下导出；2.58.2 行为：无节流，
+// 每次 400340 都立即切换路由并打「待重建连接」标记，由建连时强制重建换 IP。
+
+/** tokenId → 待重建连接标记（400340 切换路由后，由 ensureConnection 取走并强制重建） */
+const routeSwitchPending = new Set();
+
+/**
+ * 400340 统一处理入口：切换代理路由（直连→代理 / 代理→避开旧 IP）+ 打「待重建连接」标记。
+ * @returns 切换结果对象；null 表示未切换（代理池未启用 / 无可用代理）
+ */
+export function handle400340ForToken(tokenId) {
+  if (!tokenId || !proxyEnabled.value) return null;
+  const switched = switchRouteFor400340(tokenId);
+  if (!switched) return null;
+  routeSwitchPending.add(tokenId);
+  return switched;
+}
+
+/** 取走「待重建连接」标记（ensureConnection 建连时调用，取走即消费） */
+export function consumeRouteSwitchPending(tokenId) {
+  if (!routeSwitchPending.has(tokenId)) return false;
+  routeSwitchPending.delete(tokenId);
+  return true;
+}
+
+/** 取该账号当前实际分配到的代理 */
+export function getAssignedProxyFor(tokenId) {
+  return assignedMap.get(tokenId) || null;
+}
+
+/** 取该账号已被限流（400340）、需要避开的出口 IP 列表 */
+export function getAvoidedProxies(tokenId) {
+  const set = avoidProxyMap.get(tokenId);
+  return set ? [...set] : [];
+}
+
+/** 该账号是否已被标记为「必须走代理」 */
+export function isProxyRouteForced(tokenId) {
+  return routeOverrides.get(tokenId) === "proxy";
 }
 
 /**

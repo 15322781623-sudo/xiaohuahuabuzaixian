@@ -17,7 +17,8 @@ const set = (key, val) => emit('update:modelValue', { ...props.modelValue, [key]
 // 挑战奖励优先走「分阶段保底」固定流程：先硬打高分真人（畏首畏尾不参与），
 // 累计真人失败达上限（无通行证10次→4、有通行证15次→9）后改挑最弱守军最多3次，最后空投补足。
 // 因此畏首畏尾/强度阈值/行为管理/屡战屡败在 rewardFirst 下不再生效，UI 置灰提示。
-const isRewardFirst = computed(() => form.strategy === 'rewardFirst');
+// form 是 computed，脚本里必须取 .value；漏掉会恒为 false，导致 rewardFirst 下的置灰与提示全部失效
+const isRewardFirst = computed(() => form.value.strategy === 'rewardFirst');
 
 const strategyOptions = [
   { label: '清空区域优先', value: 'clearArea' },
@@ -51,7 +52,7 @@ const behaviorOptions = [
 const behaviorHint = computed(() => {
   const { strategy, behavior, cowardEnabled } = form.value;
   // 空投不占用挑战次数（10/15次），仅成功后计入成功击败次数，每日上限 3 次
-  if (strategy === 'rewardFirst') return '挑战奖励优先：真人守军打完/打不动后，收尾用最多 3 次空投补足击败数（空投不占挑战次数）';
+  if (strategy === 'rewardFirst') return '挑战奖励优先：前 7 次（通行证 12 次）按积分硬打真人，累计失败到上限后剩余 3 次改打全营最弱守军，仍打不过收尾用最多 3 次空投补足（空投不占挑战次数）';
   if (strategy === 'airdropOnly') return '仅空投（挑战虚拟对手）：每日最多 3 次，不占用真人挑战次数，本项不生效';
   const cowardOn = cowardEnabled !== false;
   if (behavior === 'airdrop') {
@@ -62,7 +63,7 @@ const behaviorHint = computed(() => {
   if (behavior === 'pause') {
     return '出现无失败余地或营内无可挑战真人时停手，不使用空投，直接领奖收场';
   }
-  return '不设失败保护：挑战次数全部用于真人守军（打完 10/15 次），结束后若击败未达标仍用最多 3 次空投补足';
+  return '不设失败保护：挑战次数全部用于真人守军。击败达标（3/3）即跳过执行；只有未达标的账号才继续打，累计失败 7 次（通行证 12 次）后剩余 3 次改打全营最弱守军；次数用尽仍未达标，收尾才用最多 3 次空投补足（空投不占挑战次数）';
 });
 // 「清空区域优先」时可指定优先清空的区域（上/中/下），否则按剩余最少自动
 const regionFirstOptions = [
@@ -155,8 +156,8 @@ const regionFirstOptions = [
             isRewardFirst
               ? '挑战奖励优先已内置硬打流程（先强攻高分真人，累计失败到上限转最弱守军≤3次，再空投补足），此项不参与'
               : form.cowardEnabled !== false
-                ? '遇到强力对手会跳过后再选；若全营真人守军都过强：行为=空投时会转为「挑战奖励优先」式保底（先轮流硬打剩余真人，最后保留次数空投补足，不提前空投），行为=暂停/用完则先试打最弱守军再按行为收尾'
-                : '不因对手过强而退缩'
+                ? '已开启：遇到强力对手会跳过后再选；若全营真人守军都过强：行为=空投时会转为「挑战奖励优先」式保底（先轮流硬打剩余真人，最后保留次数空投补足，不提前空投），行为=暂停/用完则先试打最弱守军再按行为收尾'
+                : '已关闭：不因对手过强而退缩（下方倍数不生效）'
           }}
         </span>
       </div>
@@ -172,7 +173,7 @@ const regionFirstOptions = [
           :step="0.1"
           size="small"
           style="width: 110px"
-          :disabled="isRewardFirst"
+          :disabled="isRewardFirst || form.cowardEnabled === false"
           @update:value="set('powerRatio', $event)"
         />
         <span class="camp-ratio-label">倍时退缩</span>
@@ -186,7 +187,7 @@ const regionFirstOptions = [
           :step="0.1"
           size="small"
           style="width: 110px"
-          :disabled="isRewardFirst"
+          :disabled="isRewardFirst || form.cowardEnabled === false"
           @update:value="set('quenchRatio', $event)"
         />
         <span class="camp-ratio-label">倍时退缩</span>

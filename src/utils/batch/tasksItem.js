@@ -5083,6 +5083,14 @@ export function createTasksItem(deps) {
     isRunning.value = true;
     shouldStop.value = false;
 
+    // ★ 延迟控制：跟随「设置 → 延迟设置 → 快速操作」分组（模块 apex 映射到 fast）
+    const claimDelay = Math.max(0, Number(_getModuleDelay('apex')) || 0);
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: `📊 领取逐鹿奖励：共 ${selectedTokens.value.length} 个账号，奖励间隔 ${claimDelay}ms（跟随「快速操作」延迟设置）`,
+      type: "info",
+    });
+
     selectedTokens.value.forEach((id) => {
       tokenStatus.value[id] = "waiting";
     });
@@ -5122,7 +5130,8 @@ export function createTasksItem(deps) {
               addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} ${reward.name}: ${errMsg}`, type: "warning" });
             }
           }
-          await new Promise(r => setTimeout(r, _getModuleDelay('apex')));
+          // 每条奖励之间按「快速操作」延迟间隔，避免连续请求被服务端限流
+          if (claimDelay > 0) await new Promise(r => setTimeout(r, claimDelay));
         }
 
         tokenStatus.value[tokenId] = "completed";

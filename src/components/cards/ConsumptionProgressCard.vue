@@ -299,6 +299,10 @@ const waitForConnection = async (tokenId, timeout = 8000) => {
   return false;
 };
 
+// 本次扫描临时建立的连接：扫描结束后统一断开（原本已连着的账号不动）。
+// 不记录的话，扫几十个成员就会留下几十条常驻 WS，服务端连接数被占满 → 后续点按钮连不上
+const tempConnectedIds = new Set();
+
 // 扫描单个成员的消耗活动进度
 const scanMemberProgress = async (token) => {
   const name = token.name || token.server || token.id.slice(0, 8);
@@ -309,6 +313,8 @@ const scanMemberProgress = async (token) => {
   if (status !== 'connected') {
     try {
       await tokenStore.createWebSocketConnection(tokenId, token.token, token.wsUrl);
+      // 先登记再判断是否连上：连不上的客户端也建出来了，收尾时一并关掉
+      tempConnectedIds.add(tokenId);
       const connected = await waitForConnection(tokenId, 8000);
       if (!connected) {
         return { id: tokenId, name, error: true, recruit: 0, chest: 0, gold: 0, fish: 0, torch: 0, ordinaryItem: 0, goldItem: 0 };
@@ -378,28 +384,39 @@ const queryAllMembersProgress = async () => {
 
   const savedTokenId = tokenStore.selectedToken?.id;
 
-  // 并发池
-  const results = new Array(tokens.length);
-  let nextIdx = 0;
-  const worker = async () => {
-    while (nextIdx < tokens.length) {
-      const idx = nextIdx++;
-      results[idx] = await scanMemberProgress(tokens[idx]);
-      queryProgress.value.current = idx + 1;
+  try {
+    // 并发池
+    const results = new Array(tokens.length);
+    let nextIdx = 0;
+    const worker = async () => {
+      while (nextIdx < tokens.length) {
+        const idx = nextIdx++;
+        results[idx] = await scanMemberProgress(tokens[idx]);
+        queryProgress.value.current = idx + 1;
+      }
+    };
+    const workers = Array.from(
+      { length: Math.min(SCAN_CONCURRENCY, tokens.length) },
+      () => worker()
+    );
+    await Promise.all(workers);
+
+    memberProgressList.value = results.filter(Boolean);
+    message.success(`查询完成，共 ${memberProgressList.value.length} 个成员`);
+  } finally {
+    // 断开本次扫描临时建立的连接（异常中断也执行），避免连接堆积
+    for (const id of tempConnectedIds) {
+      try {
+        tokenStore.closeWebSocketConnection(id);
+      } catch {
+        /* 忽略关闭异常 */
+      }
     }
-  };
-  const workers = Array.from(
-    { length: Math.min(SCAN_CONCURRENCY, tokens.length) },
-    () => worker()
-  );
-  await Promise.all(workers);
-
-  memberProgressList.value = results.filter(Boolean);
-  message.success(`查询完成，共 ${memberProgressList.value.length} 个成员`);
-
-  // 恢复原选中Token
-  if (savedTokenId) tokenStore.selectToken(savedTokenId);
-  isQueryingMembers.value = false;
+    tempConnectedIds.clear();
+    // 恢复原选中Token
+    if (savedTokenId) tokenStore.selectToken(savedTokenId);
+    isQueryingMembers.value = false;
+  }
 };
 
 // 获取活动数据

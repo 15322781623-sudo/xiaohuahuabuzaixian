@@ -1551,9 +1551,10 @@ export function createTasksTower(deps) {
       const SINGLE_ACCOUNT_TIMEOUT = 8 * 60 * 1000; // 8分钟超时
       const startTime = Date.now();
       let timedOut = false; // ✅ 超时标记，供 finally 判断是否跳过连接操作
+      let _towerTimeoutId = null; // ✅ 超时定时器句柄：race 结束后在 finally 中清理，避免挂到超时点占着闭包
       
       const timeoutPromise = new Promise((_, reject) => {
-        setTimeout(() => reject(new Error(`单账号执行超时(${SINGLE_ACCOUNT_TIMEOUT/1000}s)，强制结束`)), SINGLE_ACCOUNT_TIMEOUT);
+        _towerTimeoutId = setTimeout(() => reject(new Error(`单账号执行超时(${SINGLE_ACCOUNT_TIMEOUT/1000}s)，强制结束`)), SINGLE_ACCOUNT_TIMEOUT);
       });
       
       const executePromise = async () => {
@@ -2102,12 +2103,21 @@ export function createTasksTower(deps) {
               const annivTowerId = buildAnnivActIds(deriveAnnivPrefix(activityRes))?.tower;
               if (annivTowerId) refreshActId = annivTowerId;
             }
-            const towerRes = await Promise.race([
-              refreshActId
-                ? callWithRetry(tokenId, "towers_getinfo", { actId: Number(refreshActId) })
-                : callWithRetry(tokenId, "towers_getinfo", {}),
-              new Promise((_, reject) => setTimeout(() => reject(new Error('刷新闯关状态超时(10s)')), TOWER_REFRESH_TIMEOUT))
-            ]);
+            let _refreshTimeoutId = null;
+            let towerRes;
+            try {
+              towerRes = await Promise.race([
+                refreshActId
+                  ? callWithRetry(tokenId, "towers_getinfo", { actId: Number(refreshActId) })
+                  : callWithRetry(tokenId, "towers_getinfo", {}),
+                new Promise((_, reject) => {
+                  _refreshTimeoutId = setTimeout(() => reject(new Error('刷新闯关状态超时(10s)')), TOWER_REFRESH_TIMEOUT);
+                })
+              ]);
+            } finally {
+              // ✅ 清理超时定时器（正常拿到结果后立刻释放，不挂到 10 秒后）
+              if (_refreshTimeoutId) { clearTimeout(_refreshTimeoutId); _refreshTimeoutId = null; }
+            }
             
             // 更新到 tokenStore 的 tokenGameDataMap，触发账号卡片自动刷新
             const towerData = towerRes.actId ? towerRes : (towerRes.towerData?.actId ? towerRes.towerData : towerRes);
@@ -2172,6 +2182,9 @@ export function createTasksTower(deps) {
         tokenStatus.value[tokenId] = "failed";
         // 尝试关闭可能卡住的连接
         try { await safeCloseConnection(tokenId, token.name); } catch {}
+      } finally {
+        // ✅ 清理超时定时器：任务正常结束也要清掉，否则定时器会挂到超时点才释放
+        if (_towerTimeoutId) { clearTimeout(_towerTimeoutId); _towerTimeoutId = null; }
       }
     };
 

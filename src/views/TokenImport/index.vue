@@ -128,6 +128,50 @@
               placeholder="可选：勾选后，本次导入的账号会自动加入这些分组"
             />
           </div>
+          <div v-if="importTaskOptions.length > 0" class="import-task-row">
+            <div class="import-task-head">
+              <span class="import-group-label">导入后加入定时任务</span>
+              <template v-if="!importTaskCollapsed">
+                <n-button text size="tiny" type="primary" @click="importTaskIds = scheduledTasks.filter(t => t.enabled).map(t => t.id)">全选</n-button>
+                <n-button text size="tiny" @click="importTaskIds = []">全不选</n-button>
+              </template>
+              <div class="import-task-head-right">
+                <span
+                  class="import-task-summary"
+                  :class="{ 'is-empty': importTaskIds.length === 0 }"
+                >
+                  已选 {{ importTaskIds.length }} / {{ enabledTaskCount }} 个任务
+                </span>
+                <n-button
+                  text
+                  size="tiny"
+                  class="import-task-toggle"
+                  @click="importTaskCollapsed = !importTaskCollapsed"
+                >
+                  <template #icon>
+                    <n-icon :class="{ expanded: !importTaskCollapsed }"><ChevronDown /></n-icon>
+                  </template>
+                  {{ importTaskCollapsed ? "展开" : "收起" }}
+                </n-button>
+              </div>
+            </div>
+            <template v-if="!importTaskCollapsed">
+              <n-checkbox-group v-model:value="importTaskIds">
+                <div class="import-task-list">
+                  <n-checkbox
+                    v-for="task in scheduledTasks"
+                    :key="task.id"
+                    :value="task.id"
+                    :disabled="!task.enabled"
+                    :label="task.name + (task.enabled ? '' : '（已关闭）')"
+                  />
+                </div>
+              </n-checkbox-group>
+              <span v-if="importTaskIds.length === 0" class="import-task-hint">
+                未勾选任何任务，导入的账号不会自动加入定时任务
+              </span>
+            </template>
+          </div>
           <ManualTokenForm
             v-if="importMethod === 'manual'"
             @cancel="() => (showImportForm = false)"
@@ -685,6 +729,7 @@ import PhoneTokenForm from "./phone.vue";
 import { selectedTokenId, tokenGroups, useTokenStore } from "@/stores/tokenStore";
 import {
   Add,
+  ChevronDown,
   Copy,
   Create,
   DownloadOutline,
@@ -745,6 +790,68 @@ const importGroupOptions = computed(() =>
   })),
 );
 
+// ===== 导入时选择定时任务：导入成功后把本次新增的账号加入所选定时任务（多账号 + 勾选）=====
+// 与批量日常页共用同一份 localStorage["scheduledTasks"]
+const importTaskIds = ref([]);
+const scheduledTasks = ref([]);
+// 定时任务勾选区默认收起：任务多时不再挤占导入表单的可视高度（勾选状态不受收起影响）
+const importTaskCollapsed = ref(true);
+const enabledTaskCount = computed(
+  () => (scheduledTasks.value || []).filter((t) => t.enabled).length,
+);
+const importTaskOptions = computed(() =>
+  (scheduledTasks.value || []).map((t) => ({
+    label: t.name + (t.enabled ? "" : "（已关闭）"),
+    value: t.id,
+    disabled: !t.enabled,
+  })),
+);
+
+const loadScheduledTasksFromStorage = () => {
+  try {
+    const saved = localStorage.getItem("scheduledTasks");
+    scheduledTasks.value = saved ? JSON.parse(saved) || [] : [];
+  } catch {
+    scheduledTasks.value = [];
+  }
+};
+
+const saveScheduledTasksToStorage = () => {
+  try {
+    localStorage.setItem("scheduledTasks", JSON.stringify(scheduledTasks.value));
+  } catch (e) {
+    console.error("保存定时任务失败", e);
+  }
+};
+
+/** 导入成功：把本次新增的账号加入所选定时任务（addedTokens 为快照差集算出的新账号） */
+const applyTasksToImportedTokens = (addedTokens) => {
+  const taskIds = [...(importTaskIds.value || [])];
+  if (taskIds.length === 0 || !addedTokens || addedTokens.length === 0) {
+    importTaskIds.value = [];
+    return;
+  }
+  const targetTasks = (scheduledTasks.value || []).filter((t) => taskIds.includes(t.id));
+  let affected = 0;
+  let total = 0;
+  for (const task of targetTasks) {
+    if (!task.selectedTokens) task.selectedTokens = [];
+    let added = 0;
+    for (const token of addedTokens) {
+      if (task.selectedTokens.includes(token.id)) continue;
+      task.selectedTokens.push(token.id);
+      added++;
+      total++;
+    }
+    if (added > 0) affected++;
+  }
+  importTaskIds.value = [];
+  if (total > 0) {
+    saveScheduledTasksToStorage();
+    message.success(`已将 ${addedTokens.length} 个新账号加入 ${affected} 个定时任务`);
+  }
+};
+
 /** 导入成功：把本次新增（导入前不存在的）账号加入所选分组 */
 const applyGroupsToImportedTokens = () => {
   const groupIds = [...(importGroupIds.value || [])];
@@ -768,21 +875,39 @@ const applyGroupsToImportedTokens = () => {
 
 /** 各导入方式成功后的统一回调（原来只是关闭弹窗） */
 const handleImportOk = () => {
+  // 用快照差集算出本次新增账号，先加入所选定时任务，再加入所选分组
+  const before = importSnapshotIds.value || new Set();
+  const addedTokens = (tokenStore.gameTokens || []).filter(
+    (token) => !before.has(token.id),
+  );
+  applyTasksToImportedTokens(addedTokens);
   applyGroupsToImportedTokens();
   showImportForm.value = false;
 };
 
 // 打开导入弹窗时记录当前账号快照，用于识别本次新增的账号
-watch(showImportForm, (visible) => {
-  if (visible) {
-    importSnapshotIds.value = new Set(
-      (tokenStore.gameTokens || []).map((token) => token.id),
-    );
-    return;
-  }
-  importGroupIds.value = [];
-  importSnapshotIds.value = new Set();
-});
+watch(
+  showImportForm,
+  (visible) => {
+    if (visible) {
+      importSnapshotIds.value = new Set(
+        (tokenStore.gameTokens || []).map((token) => token.id),
+      );
+      loadScheduledTasksFromStorage();
+      // 默认勾选全部「已开启」的定时任务（保留原「加入全部任务」行为，用户可手动取消勾选）
+      importTaskIds.value = (scheduledTasks.value || [])
+        .filter((t) => t.enabled)
+        .map((t) => t.id);
+      // 每次打开都回到「收起」状态（勾选结果不受影响，摘要里可见已选数量）
+      importTaskCollapsed.value = true;
+      return;
+    }
+    importGroupIds.value = [];
+    importSnapshotIds.value = new Set();
+    importTaskIds.value = [];
+  },
+  { immediate: true },
+);
 
 const refreshingTokens = ref(new Set());
 const connectingTokens = ref(new Set());
@@ -1876,7 +2001,11 @@ const cleanExpiredTokens = async () => {
 
 const disconnectAll = () => {
   tokenStore.gameTokens.forEach((token) => {
-    tokenStore.closeWebSocketConnection(token.id);
+    // 手动「断开全部」：关闭保活并强制断开，避免保活把连接又自动连回来
+    if (token.keepAlive) {
+      tokenStore.setTokenKeepAlive(token.id, false);
+    }
+    tokenStore.closeWebSocketConnection(token.id, { force: true });
   });
   message.success("所有连接已断开");
 };
@@ -2789,6 +2918,67 @@ onMounted(async () => {
 .import-group-select {
   flex: 1 1 260px;
   min-width: 220px;
+}
+
+.import-task-row {
+  padding: var(--spacing-sm) var(--spacing-md);
+  margin-bottom: var(--spacing-md);
+  background: var(--bg-tertiary);
+  border-radius: var(--border-radius-small);
+}
+
+.import-task-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px var(--spacing-md);
+  margin-bottom: 6px;
+}
+
+.import-task-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  max-height: 132px;
+  overflow-y: auto;
+  padding: 2px 0;
+}
+
+.import-task-hint {
+  display: block;
+  margin-top: 6px;
+  font-size: var(--font-size-sm);
+  color: #c9a25a;
+}
+
+.import-task-head-right {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  margin-left: auto;
+}
+
+.import-task-summary {
+  font-size: var(--font-size-sm);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.import-task-summary.is-empty {
+  color: #c9a25a;
+}
+
+.import-task-toggle {
+  flex: none;
+}
+
+.import-task-toggle :deep(.n-icon) {
+  transition: transform 0.2s ease;
+  transform: rotate(-90deg);
+}
+
+.import-task-toggle :deep(.n-icon.expanded) {
+  transform: rotate(0deg);
 }
 
 .token-display {

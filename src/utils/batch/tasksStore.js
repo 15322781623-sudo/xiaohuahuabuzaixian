@@ -2571,10 +2571,14 @@ export function createTasksStore(deps) {
       };
 
       // Promise.race 超时保护
+      // ✅ 定时器句柄提升到 try 之外，结束后在 finally 中清理，避免定时器挂到超时点才释放
+      let _taskTimeoutId = null;
       try {
         await Promise.race([
           runTask(),
-          new Promise((_, reject) => setTimeout(() => reject(new Error("任务执行超时（90秒）")), TASK_TIMEOUT)),
+          new Promise((_, reject) => {
+            _taskTimeoutId = setTimeout(() => reject(new Error("任务执行超时（90秒）")), TASK_TIMEOUT);
+          }),
         ]);
       } catch (timeoutErr) {
         addLog({
@@ -2583,8 +2587,11 @@ export function createTasksStore(deps) {
           type: "warning",
         });
         tokenStatus.value[tokenId] = "failed";
+        // 只催关连接，不再 releaseConnectionSlot：runTask 自己的 finally 一定会归还槽位，
+        // 这里再还一次会扣掉别的账号的名额；关掉连接可让卡住的命令立即抛错，促使 finally 尽快执行
         tokenStore.closeWebSocketConnection(tokenId);
-        releaseConnectionSlot();
+      } finally {
+        if (_taskTimeoutId) { clearTimeout(_taskTimeoutId); _taskTimeoutId = null; }
       }
     });
 
@@ -2707,10 +2714,14 @@ export function createTasksStore(deps) {
         }
       };
 
+      // ✅ 定时器句柄提升到 try 之外，结束后在 finally 中清理，避免定时器挂到超时点才释放
+      let _starpackTimeoutId = null;
       try {
         await Promise.race([
           runTask(),
-          new Promise((_, reject) => setTimeout(() => reject(new Error("任务执行超时（10分钟）")), TASK_TIMEOUT)),
+          new Promise((_, reject) => {
+            _starpackTimeoutId = setTimeout(() => reject(new Error("任务执行超时（10分钟）")), TASK_TIMEOUT);
+          }),
         ]);
       } catch (timeoutErr) {
         addLog({
@@ -2719,8 +2730,10 @@ export function createTasksStore(deps) {
           type: "warning",
         });
         tokenStatus.value[tokenId] = "failed";
+        // 只催关连接，槽位归还交给 runTask 的 finally（原因同 pkroom_appoint 超时分支）
         tokenStore.closeWebSocketConnection(tokenId);
-        releaseConnectionSlot();
+      } finally {
+        if (_starpackTimeoutId) { clearTimeout(_starpackTimeoutId); _starpackTimeoutId = null; }
       }
     });
 
@@ -2825,6 +2838,18 @@ export function createTasksStore(deps) {
   };
 
   /**
+   * 竞猜领奖的「无法领取」判定，必须区分两类，不能混为一谈：
+   * ① 明确表示该期次已结算 / 过期（服务端文案里带关键字）→ 该期次剩余队伍不再请求；
+   * ② 通用错误 200020（「出了点小问题」，很多场景都会返回：该场暂未结算、该队伍未猜中等）→
+   *    只跳过当前这一条，既不能认定整个期次不可领，更不能连带跳过其它期次。
+   */
+  const APEX_CLAIM_EXPIRED_RE = /已结算|已过期|过期|已结束|不可领取|无法领取|不能领取|不支持领取/i;
+  const APEX_CLAIM_GENERIC_RE = /200020/;
+  const isApexClaimExpired = (msg) => APEX_CLAIM_EXPIRED_RE.test(String(msg || ""));
+  const isApexClaimSoftSkip = (msg) =>
+    !isApexClaimExpired(msg) && APEX_CLAIM_GENERIC_RE.test(String(msg || ""));
+
+  /**
    * 批量领取逐鹿盐山竞猜奖励
    * 从 apex_getroleinfo 的 guessClaimMap 中收集猜中且未领奖的队伍（名称不以下划线开头且值为 false），
    * 循环发送 apex_guessclaim {scheduleId, teamId} 领取
@@ -2883,30 +2908,73 @@ export function createTasksStore(deps) {
           return;
         }
 
+        // ✅ 由近及远领取（新期次优先），但各期次互不牵连：某一期次不可领取只影响它自己
+        claimList.sort((a, b) => b.scheduleId - a.scheduleId);
+
         let successCount = 0;
         let failCount = 0;
+        let skippedCount = 0;
+        // 200020「暂不可领取」的软跳过数量：逐队伍打印会刷屏，改为账号结束时汇总
+        let softSkipCount = 0;
+        // 仅当服务端明确回复「已结算 / 过期」时才记录该期次，用于跳过它的剩余队伍；
+        // 通用 200020 不记录，避免一条 200020 把后面所有期次一并带走
+        const expiredSchedules = new Set();
+
+        const handleClaimError = (scheduleId, teamId, errMsg) => {
+          if (isApexClaimExpired(errMsg)) {
+            expiredSchedules.add(scheduleId);
+            skippedCount++;
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `${token.name} 跳过 ${decodeSchedule(scheduleId)}(${scheduleId})：该期次已结算/不可领取（${errMsg}）`,
+              type: "warning",
+            });
+          } else if (isApexClaimSoftSkip(errMsg)) {
+            // 200020「暂不可领取」属常见软跳过（该场未结算/未猜中等），
+            // 逐队伍打印会刷屏 → 不再逐条输出，改为账号领奖结束时汇总一条
+            skippedCount++;
+            softSkipCount++;
+          } else {
+            failCount++;
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `${token.name} 领奖失败(${decodeSchedule(scheduleId)}/${scheduleId}/${teamId}): ${errMsg}`,
+              type: "error",
+            });
+          }
+        };
+
         for (const { scheduleId, teamId } of claimList) {
           if (shouldStop.value) break;
+
+          // 该期次已被明确判定为已结算/过期 → 只跳过它的剩余队伍，其它期次照常尝试
+          if (expiredSchedules.has(scheduleId)) {
+            skippedCount++;
+            continue;
+          }
 
           try {
             const result = await tokenStore.sendMessageWithPromise(tokenId, "apex_guessclaim", { scheduleId, teamId }, 5000);
             if (result?.error) {
-              failCount++;
-              addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 领奖失败(${decodeSchedule(scheduleId)}/${scheduleId}/${teamId}): ${result.error}`, type: "error" });
+              handleClaimError(scheduleId, teamId, String(result.error));
             } else {
               successCount++;
               addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 领奖成功: ${decodeSchedule(scheduleId)}(${scheduleId}) 队伍${teamId}`, type: "success" });
             }
           } catch (e) {
-            failCount++;
-            addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 领奖异常(${decodeSchedule(scheduleId)}/${scheduleId}/${teamId}): ${e.message}`, type: "error" });
+            handleClaimError(scheduleId, teamId, String(e?.message || e || ""));
           }
 
           await new Promise(r => setTimeout(r, _getModuleDelay('club')));
         }
 
-        tokenStatus.value[tokenId] = successCount > 0 ? "completed" : "failed";
-        addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 领奖完成: 成功${successCount}个, 失败${failCount}个`, type: "info" });
+        // 只跳过、无失败时视为完成（已结算期次 / 暂不可领取不该把账号判失败）
+        tokenStatus.value[tokenId] = (successCount > 0 || (skippedCount > 0 && failCount === 0)) ? "completed" : "failed";
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `${token.name} 领奖完成: 成功${successCount}个, 失败${failCount}个${skippedCount > 0 ? `, 跳过${skippedCount}个(已结算${softSkipCount > 0 ? `/暂不可领取${softSkipCount}个` : ""})` : ""}`,
+          type: "info",
+        });
       } catch (error) {
         addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 领奖异常: ${error.message}`, type: "error" });
         tokenStatus.value[tokenId] = "failed";
@@ -3286,7 +3354,9 @@ export function createTasksStore(deps) {
                 message: `${token.name} 连接已断开，重新连接...`,
                 type: "warning",
               });
-              await ensureConnection(tokenId);
+              // skipSlot=true：本账号开头已占过槽位，这里重连只复用不二次占位，
+              // 否则每断线一次就多占一个槽，而 finally 只归还一次 → 连接池被逐步吃满
+              await ensureConnection(tokenId, 3, true);
             }
 
             // 直接购买商品，不需要每次都获取商品列表
@@ -3350,7 +3420,8 @@ export function createTasksStore(deps) {
                 type: "warning",
               });
               try {
-                await ensureConnection(tokenId);
+                // 同上：skipSlot=true 复用本账号已持有的槽位，避免多次占位
+                await ensureConnection(tokenId, 3, true);
                 addLog({
                   time: new Date().toLocaleTimeString(),
                   message: `${token.name} 重新连接成功，继续购买`,
@@ -6904,7 +6975,7 @@ export function createTasksStore(deps) {
         }
       } finally {
         tokenStore.closeWebSocketConnection(tokenId);
-        releaseConnectionSlot(tokenId);
+        releaseConnectionSlot(); // 该函数无参，传 tokenId 会被忽略
         addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 连接已关闭 (队列: ${connectionQueue.active}/${batchSettings.maxActive})`, type: "info" });
       }
     });

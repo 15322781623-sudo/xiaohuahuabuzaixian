@@ -58,7 +58,7 @@
         </n-input>
       </n-form-item>
       <n-form-item label="微信开放平台AppID" :show-label="true">
-        <n-input v-model:value="yybAppId" placeholder="wxfb0d5667e5cb1c44" @blur="saveYybConfig" />
+        <n-input v-model:value="yybAppId" placeholder="wx0840558555a454ed" @blur="saveYybConfig" />
       </n-form-item>
     </n-form>
 
@@ -90,9 +90,10 @@
     </div>
 
     <!-- 凭证被游戏服务器拒绝时的引导提示 -->
-    <n-alert v-if="credentialRejected" type="error" title="应用宝渠道无法获取角色数据" :show-icon="true">
-      应用宝免扫码登录产出的是小程序短凭证，游戏服务器不接受该凭证（错误码 -10001）。
-      请改用「微信扫码」方式导入，扫码后即可正常获取角色列表。
+    <n-alert v-if="credentialRejected" type="error" title="应用宝凭证未能换取角色数据" :show-icon="true">
+      游戏服务器拒绝了当前凭证（如 -10001）。常见原因：应用宝服务铸造的 wx.login code 已失效或凭证过期（需重新扫码）、
+      取码 AppID 与游戏小程序 appid 不一致（应为 wx0840558555a454ed）。
+      可先重新扫码重试；仍失败时可临时改用「微信扫码」导入。
       <div style="margin-top: 8px">
         <n-button size="small" type="primary" @click="switchToWxQrcode">切换到微信扫码</n-button>
       </div>
@@ -176,6 +177,7 @@ import {
   YYB_WEB_FALLBACK_SERVER,
   YYB_DEFAULT_APPID,
   YYB_LEGACY_MINIGAME_APPID,
+  YYB_PREVIOUS_DEFAULT_APPID,
   yybCreateQr,
   yybPollQr,
   yybConfirmQr,
@@ -224,8 +226,11 @@ const isPlainWebProd = !isTauriEnv && !isCapacitorEnv && !import.meta.env.DEV;
 const yybServer = ref(localStorage.getItem("yybServerUrl") || (isPlainWebProd ? YYB_WEB_FALLBACK_SERVER : YYB_DEFAULT_SERVER));
 const yybAppId = ref((() => {
   const stored = localStorage.getItem("yybAppId");
-  // 旧版小游戏 appid 产出的短凭证被游戏服拒绝（-10001），迁移到 app-we 通道的 APP appid
-  if (!stored || stored === YYB_LEGACY_MINIGAME_APPID) return YYB_DEFAULT_APPID;
+  // 旧版 app-we / APP 通道默认值自动迁移为游戏小程序 appid（生产实现引擎硬校验值）；
+  // 用户手动改过的其它值保持不变
+  if (!stored || stored === YYB_LEGACY_MINIGAME_APPID || stored === YYB_PREVIOUS_DEFAULT_APPID) {
+    return YYB_DEFAULT_APPID;
+  }
   return stored;
 })());
 const isCheckingServer = ref(false);
@@ -705,12 +710,12 @@ const saveAccount = async (arrBuf: ArrayBuffer, nickname = "") => {
     console.error("Failed to get server list", err);
     serverListData.value = [];
     const errMsg = String(err?.message || "未知错误");
-    // 游戏服务器拒绝凭证（如 -10001）：应用宝渠道产出的是小程序短凭证，
-    // 游戏服务器只接受微信开放平台扫码（app-we）产出的长凭证，需引导用户改用微信扫码
+    // 游戏服务器拒绝凭证（如 -10001）：现在已按生产实现走 minigame 动态码本通道，
+    // 仍失败通常是 code 失效 / 凭证过期 / 取码 appid 不配对，给出可操作提示而非直接判渠道不可用
     if (/\u9519\u8bef\u7801 -10001|\u62d2\u7edd\u8be5\u767b\u5f55\u51ed\u8bc1/.test(errMsg)) {
       credentialRejected.value = true;
-      message.error("应用宝渠道获取的凭证被游戏服务器拒绝，请改用「微信扫码」导入", { duration: 6000 });
-      updateStatus("应用宝渠道无法获取角色数据（登录凭证校验失败）", "error");
+      message.error("应用宝凭证未能换取角色数据，请重新扫码或检查 AppID 配置", { duration: 6000 });
+      updateStatus("应用宝凭证未能换取角色数据（登录凭证校验失败）", "error");
     } else {
       message.warning("获取服务器角色列表失败：" + errMsg);
       updateStatus("获取角色列表失败：" + errMsg, "error");

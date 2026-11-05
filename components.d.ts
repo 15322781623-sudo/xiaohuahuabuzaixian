@@ -18,6 +18,7 @@ declare module 'vue' {
     AInput: typeof import('@arco-design/web-vue')['Input']
     AList: typeof import('@arco-design/web-vue')['List']
     AListItem: typeof import('@arco-design/web-vue')['ListItem']
+    ApexSchedulePanel: typeof import('./src/components/batch/ApexSchedulePanel.vue')['default']
     ApkUpdateHandler: typeof import('./src/components/ApkUpdateHandler.vue')['default']
     ATag: typeof import('@arco-design/web-vue')['Tag']
     BatchNextTaskCountdown: typeof import('./src/components/BatchNextTaskCountdown.vue')['default']

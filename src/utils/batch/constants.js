@@ -161,6 +161,7 @@ export const availableTasks = [
   { label: "比赛竞猜", value: "batchSaltCupBet" },
   { label: "逐鹿盐山竞猜", value: "batchApexGuess" },
   { label: "逐鹿盐山竞猜领奖", value: "batchApexGuessClaim" },
+  { label: "逐鹿盐山定时", value: "apexSchedule" },
 ];
 
 // 黑市商品列表

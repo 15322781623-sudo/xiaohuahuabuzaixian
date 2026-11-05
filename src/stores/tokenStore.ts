@@ -18,6 +18,8 @@ import {
   reportProxyFailure,
   fetchTunnelError,
   markProxySuccess,
+  handle400340ForToken,
+  isProxied,
 } from "@/utils/proxyPool.js";
 import { emitPlus } from "./events/index.js";
 import router from "@/router";
@@ -37,6 +39,7 @@ declare interface TokenData {
   yybServer?: string; // 当importMethod为yybQrcode时，应用宝协议服务地址
   yybAppId?: string; // 当importMethod为yybQrcode时，小程序AppID
   avatar?: string; // 用户头像URL
+  keepAlive?: boolean; // 保活连接：开启后连接不随任务收尾/切页/连接池回收自动断开，被挤号或异常断开时自动重连
   upgradedToPermanent?: boolean; // 是否升级为长期有效
   upgradedAt?: string; // 升级时间
   updatedAt?: string; // 更新时间
@@ -47,6 +50,7 @@ declare interface TokenData {
 declare interface WebSocketConnection {
   status: "connecting" | "connected" | "disconnected" | "error";
   client: XyzwWebSocketClient | null;
+  origin?: "manual" | "batch" | string; // 连接发起方：manual=用户手动/页面入口，batch=批量/定时任务
   lastError: { timestamp: string; error: string } | null;
   tokenId: string;
   sessionId: string;
@@ -56,6 +60,13 @@ declare interface WebSocketConnection {
   randomSeedSynced?: boolean;
   lastRandomSeedSource?: number | null;
   lastRandomSeed?: number | null;
+  /** 当前连接对象的唯一标识（用于过滤「已被替换的旧连接」的迟到事件；
+   *  不能直接用 client 引用比较——wsConnections 是响应式对象，取出的 client 是 Proxy 而非原始实例） */
+  clientKey?: string;
+  /** 本次连接实际使用的明文 Token（用于判断能否复用现有连接） */
+  actualToken?: string;
+  /** 本次连接实际使用的 WebSocket 地址（可能已替换为代理隧道地址） */
+  wsUrl?: string;
 }
 
 declare type WebCtx = Record<string, Partial<WebSocketConnection>>;
@@ -329,9 +340,10 @@ export const useTokenStore = defineStore("tokens", () => {
   const removeToken = async (tokenId: string) => {
     gameTokens.value = gameTokens.value.filter((token) => token.id !== tokenId);
 
-    // 关闭对应的WebSocket连接
+    // 关闭对应的WebSocket连接（删除账号必须真正断开，忽略保活）
+    cancelKeepAliveReconnect(tokenId);
     if (wsConnections.value[tokenId]) {
-      closeWebSocketConnection(tokenId);
+      closeWebSocketConnection(tokenId, { force: true });
     }
 
     // 如果删除的是当前选中token，清除选中状态
@@ -688,6 +700,92 @@ export const useTokenStore = defineStore("tokens", () => {
   // onDisconnect 触发的自动刷新次数（防止无限重连循环）
   const disconnectRefreshCount = ref<Record<string, number>>({});
   const MAX_DISCONNECT_REFRESH = 3; // 最多允许 3 次握手失败后的自动刷新
+  // 连接稳定计时器：连接成功 30s 后才清零 disconnectRefreshCount，
+  // 避免「连上几秒又断」不断清零，使 MAX_DISCONNECT_REFRESH 失效 → 无限刷新 Token+重连
+  const disconnectRefreshResetTimers: Record<string, any> = {};
+
+  // ==================== 保活连接（Keep-Alive） ====================
+  // 开启保活的账号：连接建立后不随批量任务收尾 / 切换选中账号 / 连接池回收自动断开；
+  // 被顶号（_sys/fatal）或异常断开后按退避策略自动重连，直到用户手动断开或关闭保活。
+  const keepAliveReconnectTimers: Record<string, any> = {};
+  const keepAliveReconnectAttempts = ref<Record<string, number>>({});
+
+  /** 该账号是否开启保活 */
+  const isTokenKeepAlive = (tokenId: string) => !!gameTokens.value.find((t) => t.id === tokenId)?.keepAlive;
+
+  /** 取消待执行的保活重连 */
+  const cancelKeepAliveReconnect = (tokenId: string) => {
+    const timer = keepAliveReconnectTimers[tokenId];
+    if (timer) {
+      clearTimeout(timer);
+      delete keepAliveReconnectTimers[tokenId];
+    }
+  };
+
+  /** 安排一次保活重连（幂等：已有待执行重连 / 已在连接中时直接跳过） */
+  const scheduleKeepAliveReconnect = (tokenId: string, reason = "") => {
+    if (!isTokenKeepAlive(tokenId)) return;
+    if (intentionallyDisconnected.has(tokenId)) return; // 用户主动断开，不重连
+    if (keepAliveReconnectTimers[tokenId]) return;
+    const current = wsConnections.value[tokenId]?.status;
+    if (current === "connected" || current === "connecting") return;
+
+    const attempts = (keepAliveReconnectAttempts.value[tokenId] || 0) + 1;
+    keepAliveReconnectAttempts.value[tokenId] = attempts;
+    // ✅ 加重连上限与退避：2s 起、最长 60s；连续失败 60 次后停止自动重连，
+    //    避免坏出口/服务器不可达时无限重连刷屏，并放大「刷新 Token + 重连」循环。
+    const MAX_KEEPALIVE_RECONNECT = 60;
+    if (attempts > MAX_KEEPALIVE_RECONNECT) {
+      wsLogger.error(`[保活] ${tokenId} 连续自动重连已达上限(${MAX_KEEPALIVE_RECONNECT}次)，停止自动重连，请检查网络/代理后手动重连`);
+      return;
+    }
+    const delay = Math.min(60000, 2000 * Math.min(attempts, 30)); // 2s 起，最长 60s
+    wsLogger.info(
+      `[保活] ${tokenId} 连接已断开（${reason || "未知原因"}），${Math.round(delay / 1000)} 秒后第 ${attempts} 次自动重连`,
+    );
+
+    keepAliveReconnectTimers[tokenId] = setTimeout(async () => {
+      delete keepAliveReconnectTimers[tokenId];
+      if (!isTokenKeepAlive(tokenId) || intentionallyDisconnected.has(tokenId)) return;
+      const status = wsConnections.value[tokenId]?.status;
+      if (status === "connected" || status === "connecting") return;
+      const latest = gameTokens.value.find((t) => t.id === tokenId);
+      if (!latest) return;
+      try {
+        await createWebSocketConnection(tokenId, latest.token, latest.wsUrl);
+      } catch (e) {
+        wsLogger.warn(`[保活] ${tokenId} 自动重连异常: ${(e as Error)?.message || e}`);
+      }
+      // 连接结果是异步的：8 秒后复查，仍未连上则继续退避重连
+      setTimeout(() => {
+        const st = wsConnections.value[tokenId]?.status;
+        if (st === "connected" || st === "connecting") return;
+        scheduleKeepAliveReconnect(tokenId, "重连未成功");
+      }, 8000);
+    }, delay);
+  };
+
+  /** 开启/关闭账号保活 */
+  const setTokenKeepAlive = (tokenId: string, enabled: boolean) => {
+    const token = gameTokens.value.find((t) => t.id === tokenId);
+    if (!token) return false;
+    updateToken(tokenId, { keepAlive: !!enabled });
+
+    if (enabled) {
+      keepAliveReconnectAttempts.value[tokenId] = 0;
+      intentionallyDisconnected.delete(tokenId); // 允许自动重连
+      wsLogger.info(`[保活] 已开启 [${tokenId}]：连接不会随任务收尾/切页自动断开，被挤号或异常断开会自动重连`);
+      const st = wsConnections.value[tokenId]?.status;
+      if (st !== "connected" && st !== "connecting") {
+        scheduleKeepAliveReconnect(tokenId, "开启保活");
+      }
+    } else {
+      cancelKeepAliveReconnect(tokenId);
+      keepAliveReconnectAttempts.value[tokenId] = 0;
+      wsLogger.info(`[保活] 已关闭 [${tokenId}]`);
+    }
+    return true;
+  };
 
   // 尝试自动刷新Token（带重试机制）
   const attemptTokenRefresh = async (tokenId: string, forceReconnect = false, retryCount = 0) => {
@@ -704,7 +802,7 @@ export const useTokenStore = defineStore("tokens", () => {
 
     // 只在非重试情况下检查冷却（重试时应立即执行）
     if (retryCount === 0) {
-      const cooldownMs = Math.min(500 + failCount * 500, 1000); // 递增冷却：10秒 + 失败次数*5秒，最多20秒
+      const cooldownMs = Math.min(10000 + failCount * 5000, 20000); // 递增冷却：10秒 + 失败次数*5秒，最多20秒
       if (now - lastAttempt < cooldownMs) {
         wsLogger.warn(`Token刷新冷却中，跳过 [${tokenId}]，剩余${Math.ceil((cooldownMs - (now - lastAttempt)) / 1000)}秒`);
         return false;
@@ -947,8 +1045,13 @@ export const useTokenStore = defineStore("tokens", () => {
           || currentPath === "/tokens"
           || currentPath === "/admin/game-features";
 
-      // 批量任务页面不自动重连
-      if (shouldReconnect && currentPath !== "/batch-tasks") {
+      // 批量任务页面不自动重连（保活账号例外：无论当前在哪个页面都要连回去）
+      const intentionallyClosed = intentionallyDisconnected.has(tokenId);
+      const keepAliveReconnect = isTokenKeepAlive(tokenId) && !intentionallyClosed;
+      // ✅ 主动断开（任务收尾 / 手动断开 / 删除账号）的账号不再自动重连：
+      //    未开启保活的账号，任务执行完后必须断开连接，不能因 1006/握手失败在非批量页被 attemptTokenRefresh 重新连上；
+      //    真实掉线（未置 intentionallyDisconnected）仍可正常重连，不受此限制。
+      if (shouldReconnect && !intentionallyClosed && (currentPath !== "/batch-tasks" || keepAliveReconnect)) {
         wsLogger.info(`触发自动重连 [${tokenId}] - 原因: ${isCurrentToken ? "当前切换的Token" : (forceReconnect ? "强制重连" : "页面要求")}`);
 
         // 先彻底关闭旧连接
@@ -1426,13 +1529,54 @@ export const useTokenStore = defineStore("tokens", () => {
   };
 
   // WebSocket连接管理（重构版 - 防重连）
+  /**
+   * 连接复用判定：同一账号已连接、且 Token 未变化时，直接复用现有连接。
+   * 各功能卡片/按钮都是直接调用 createWebSocketConnection，原实现每调一次就
+   * 「优雅关闭旧连接 → 重新握手」，重建窗口内必然经历一次断连（任务在途的命令会失败），
+   * 断连还会进入刷新 Token 判定 → 用户感知就是「点个按钮连接就不稳定」。
+   * @returns 可复用则返回现有 client，否则 null
+   */
+  const reuseExistingConnection = (
+    tokenId: string,
+    base64Token: string,
+    onConnect?: () => void,
+  ) => {
+    const existing = wsConnections.value[tokenId];
+    if (!existing || existing.status !== "connected" || !existing.client) return null;
+    let incoming = base64Token;
+    try {
+      const parsed = parseBase64Token(base64Token);
+      incoming = parsed.success ? parsed.data.actualToken : base64Token;
+    } catch {
+      /* 解析异常时按原串比较 */
+    }
+    // Token 变了（刚刷新过）必须重建，否则会拿旧凭证的会话继续用
+    if (existing.actualToken && incoming && existing.actualToken !== incoming) return null;
+    wsLogger.debug(`复用已有连接，跳过重建: ${tokenId}`);
+    if (onConnect) {
+      try {
+        onConnect();
+      } catch {
+        /* 回调异常不影响复用 */
+      }
+    }
+    return existing.client;
+  };
+
   const createWebSocketConnection = async (
     tokenId: string,
     base64Token: string,
     customWsUrl = null,
     onConnect?: () => void,
+    options: { origin?: "manual" | "batch" | string; force?: boolean } = {},
   ) => {
     wsLogger.info(`开始创建连接: ${tokenId}`);
+
+    // ✅ 已连接且 Token 未变 → 直接复用（force=true 时跳过，用于换代理 / 400340 等确需重建的场景）
+    if (!options.force) {
+      const reused = reuseExistingConnection(tokenId, base64Token, onConnect);
+      if (reused) return reused;
+    }
 
     // 清除主动断开标记，允许后续自动重连
     intentionallyDisconnected.delete(tokenId);
@@ -1445,7 +1589,17 @@ export const useTokenStore = defineStore("tokens", () => {
     }
 
     try {
-      // 2. 检查跨标签页连接状态
+      // 2. 拿到锁后再判一次复用：等锁期间其它调用可能已经把连接建好了，
+      //    此时不应再把刚建好的连接拆掉重建（并发点多个功能按钮时最容易撞上）
+      if (!options.force) {
+        const reusedAfterLock = reuseExistingConnection(tokenId, base64Token, onConnect);
+        if (reusedAfterLock) {
+          releaseConnectionLock(tokenId, "connect");
+          return reusedAfterLock;
+        }
+      }
+
+      // 2.1 检查跨标签页连接状态
       const crossTabState = checkCrossTabConnection(tokenId);
       if (crossTabState) {
         wsLogger.debug(`跳过创建，其他标签页已有连接: ${tokenId}`);
@@ -1505,10 +1659,16 @@ export const useTokenStore = defineStore("tokens", () => {
       });
 
       // 8. 设置连接状态（带会话ID）
+      // 每次建连生成一个标识，供事件回调判断「事件是否属于当前连接」
+      const clientKey = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+      (wsClient as any).__connKey = clientKey;
       wsConnections.value[tokenId] = {
         client: wsClient,
+        clientKey,
         status: "connecting",
         tokenId,
+        // ✅ 记录连接发起方：批量/定时任务传 batch，其余（页面入口、手动按钮、保活重连）为 manual
+        origin: options.origin || "manual",
         wsUrl,
         actualToken,
         sessionId: currentSessionId,
@@ -1523,6 +1683,9 @@ export const useTokenStore = defineStore("tokens", () => {
 
       // 9. 设置事件监听（增强版）
       wsClient.onConnect = () => {
+        // ✅ 忽略已被替换掉的旧连接事件（重建连接时旧 socket 的 onopen 迟到）
+        const curKey = wsConnections.value[tokenId]?.clientKey;
+        if (curKey && curKey !== clientKey) return;
         wsLogger.wsConnect(tokenId);
         if (wsConnections.value[tokenId]) {
           wsConnections.value[tokenId].status = "connected";
@@ -1546,8 +1709,26 @@ export const useTokenStore = defineStore("tokens", () => {
             wsLogger.info(`[APK] 已启用入站报文诊断（前20条）: ${tokenId}`);
           }
         } catch (_e) { /* 诊断启用失败不影响正常流程 */ }
-        // 连接成功，重置断开刷新计数
-        disconnectRefreshCount.value[tokenId] = 0;
+        // ✅ 连接成功不立即清零断开刷新计数：若「连上几秒又断」会不断清零，
+        //    导致 MAX_DISCONNECT_REFRESH 失效，形成无限「刷新 Token + 重连」。
+        //    改为连接稳定 30s 后再清零；断开时取消计时器（见 onDisconnect）。
+        if (disconnectRefreshResetTimers[tokenId]) {
+          clearTimeout(disconnectRefreshResetTimers[tokenId]);
+        }
+        disconnectRefreshResetTimers[tokenId] = setTimeout(() => {
+          delete disconnectRefreshResetTimers[tokenId];
+          if (wsConnections.value[tokenId]?.status === "connected") {
+            disconnectRefreshCount.value[tokenId] = 0;
+          }
+        }, 30000);
+        // 保活重连成功 → 重置退避次数，下次断开仍从最短间隔开始
+        keepAliveReconnectAttempts.value[tokenId] = 0;
+        // ✅ 连接成功：清除该代理的失败累计（避免偶发抖动把可用代理误判为坏）
+        try { markProxySuccess(tokenId); } catch { /* 忽略 */ }
+        // ✅ 连接已成功建立，清除「主动断开」标记。
+        //    内部重建连接时会先 closeWebSocketConnectionAsync（它会写入该标记），
+        //    若不清除，后续断开会被当成"用户主动断开"，保活就不会自动重连了
+        intentionallyDisconnected.delete(tokenId);
         updateCrossTabConnectionState(tokenId, "connected");
         releaseConnectionLock(tokenId, "connect");
         localStorage.removeItem("xyzw_chat_msg_list");
@@ -1568,6 +1749,15 @@ export const useTokenStore = defineStore("tokens", () => {
       };
 
       wsClient.onDisconnect = async (event) => {
+        // ✅ 忽略「已被替换掉的旧连接」的迟到断开事件：
+        //    重建连接时旧 socket 的 onclose 可能在新连接对象就位之后才到达，
+        //    若不校验会直接把新连接改成 disconnected，甚至触发刷新 Token / 重连，
+        //    表现为「刚连上又失败、频繁刷新 Token」
+        const curKey = wsConnections.value[tokenId]?.clientKey;
+        if (curKey && curKey !== clientKey) {
+          wsLogger.debug(`忽略旧连接的断开事件（已被新连接替换） [${tokenId}]`);
+          return;
+        }
         const client = wsClient as any;
         const reason = event.code === 1006 ? "异常断开" : event.reason || "";
         wsLogger.wsDisconnect(tokenId, reason);
@@ -1576,12 +1766,32 @@ export const useTokenStore = defineStore("tokens", () => {
           conn.status = "disconnected";
           conn.randomSeedSynced = false;
 
+          // 断开即取消「稳定 30s 清零」计时器（本次未稳定，不应清零刷新次数）
+          if (disconnectRefreshResetTimers[tokenId]) {
+            clearTimeout(disconnectRefreshResetTimers[tokenId]);
+            delete disconnectRefreshResetTimers[tokenId];
+          }
+
           // 判断是否需要触发Token刷新
           const refreshCount = disconnectRefreshCount.value[tokenId] || 0;
           const gameToken = gameTokens.value.find((t) => t.id === tokenId);
+          // ✅ 保活账号：主动断开标记存在时不再自动重连
+          //    刷新 Token 仍保留原有次数上限（避免被顶号后高频刷新），
+          //    重连本身不走这里，而是交给下方 scheduleKeepAliveReconnect 的退避重连（最多 60 次）
+          const keepAliveActive = isTokenKeepAlive(tokenId) && !intentionallyDisconnected.has(tokenId);
           const canRefresh = (gameToken?.importMethod === "bin" || gameToken?.importMethod === "wxQrcode" || gameToken?.importMethod === "yybQrcode" || gameToken?.importMethod === "url")
             && !refreshingTokenIds.value.has(tokenId)
+            && !intentionallyDisconnected.has(tokenId) // ✅ 主动断开（任务收尾/手动断开/400340 强制重建）不刷新 Token
             && refreshCount < MAX_DISCONNECT_REFRESH;
+
+          // ✅ 是否经代理：经代理时 1006 更可能是出口 IP / 隧道问题，不能当 Token 失效去刷新
+          const proxied = isProxied(tokenId);
+
+          // ✅ 记录顶号时间：服务端以 other login 拒绝连接时（fatalError）打标，
+          //    即使连接对象随后被删除，批量任务仍能靠 isAccountConflict() 识别「被顶号」
+          if (client?.fatalError) {
+            markAccountConflict(tokenId, client.fatalReason);
+          }
 
           // 情况A: _sys/fatal 导致的断开（服务端拒绝连接，如Token无效）
           if (client?.fatalError && canRefresh) {
@@ -1589,30 +1799,52 @@ export const useTokenStore = defineStore("tokens", () => {
             wsLogger.warn(`[WS] 服务端拒绝连接(_sys/fatal): ${client.fatalReason || '未知原因'}，触发Token刷新 (${refreshCount + 1}/${MAX_DISCONNECT_REFRESH}) [${tokenId}]`);
             await attemptTokenRefresh(tokenId, true);
           }
-          // 情况B: 连接成功后极短时间内异常断开（<5秒，可能是Token无效）
+          // 情况B: 连接成功后极短时间内异常断开（<5秒）
           else if (event.code === 1006 && conn.connectedAt && canRefresh) {
             const connectedDuration = Date.now() - new Date(conn.connectedAt).getTime();
             if (connectedDuration < 5000) {
-              disconnectRefreshCount.value[tokenId] = refreshCount + 1;
-              wsLogger.warn(`[WS] 连接后${Math.round(connectedDuration)}ms内异常断开，触发Token刷新 (${refreshCount + 1}/${MAX_DISCONNECT_REFRESH}) [${tokenId}]`);
-              await attemptTokenRefresh(tokenId, true);
+              if (proxied) {
+                // 经代理：上报坏代理（累计到阈值自动淘汰 → 下次换出口），不刷新 Token
+                const r = reportProxyFailure(tokenId, "连接后极短时间内异常断开(1006)");
+                wsLogger.warn(`[WS] 经代理连接后${Math.round(connectedDuration)}ms内异常断开，判定为代理/出口问题，不刷新Token${r?.disabled ? "（该代理已拉黑）" : ""} [${tokenId}]`);
+              } else {
+                disconnectRefreshCount.value[tokenId] = refreshCount + 1;
+                wsLogger.warn(`[WS] 连接后${Math.round(connectedDuration)}ms内异常断开，触发Token刷新 (${refreshCount + 1}/${MAX_DISCONNECT_REFRESH}) [${tokenId}]`);
+                await attemptTokenRefresh(tokenId, true);
+              }
             }
           }
           // 情况C（原有逻辑）: 握手失败（socket.onopen未触发就断开）
           else if (event.code === 1006 && !conn.connectedAt && canRefresh) {
-            disconnectRefreshCount.value[tokenId] = refreshCount + 1;
-            wsLogger.warn(`检测到握手失败(1006)，尝试刷新Token (${refreshCount + 1}/${MAX_DISCONNECT_REFRESH}) [${tokenId}]`);
-            await attemptTokenRefresh(tokenId, true);
+            if (proxied) {
+              const r = reportProxyFailure(tokenId, "握手失败(1006)");
+              wsLogger.warn(`[WS] 经代理握手失败(1006)，判定为代理/出口问题，不刷新Token${r?.disabled ? "（该代理已拉黑）" : ""} [${tokenId}]`);
+            } else {
+              disconnectRefreshCount.value[tokenId] = refreshCount + 1;
+              wsLogger.warn(`检测到握手失败(1006)，尝试刷新Token (${refreshCount + 1}/${MAX_DISCONNECT_REFRESH}) [${tokenId}]`);
+              await attemptTokenRefresh(tokenId, true);
+            }
           }
-          else if (event.code === 1006 && refreshCount >= MAX_DISCONNECT_REFRESH) {
+          else if (event.code === 1006 && refreshCount >= MAX_DISCONNECT_REFRESH && !keepAliveActive) {
             wsLogger.error(`异常断开(1006)已达最大自动刷新次数(${MAX_DISCONNECT_REFRESH})，停止自动重连 [${tokenId}]，请手动重新连接`);
+          }
+
+          // ✅ 保活兜底：无论是否触发了 Token 刷新（手动导入的 token 无法刷新、刷新失败、上号优先等待等），
+          //    只要该账号开着保活且不是用户主动断开，就安排自动重连（已连上时 schedule 内部会跳过）
+          if (keepAliveActive) {
+            scheduleKeepAliveReconnect(tokenId, reason || "连接断开");
           }
         }
         updateCrossTabConnectionState(tokenId, "disconnected");
       };
 
       wsClient.onError = (error) => {
+        // ✅ 同上：旧连接的错误事件不再影响当前连接状态
+        const curKey = wsConnections.value[tokenId]?.clientKey;
+        if (curKey && curKey !== clientKey) return;
         wsLogger.wsError(tokenId, error);
+        // ✅ 顶号兜底：连接层报错文本里带 other login 时同样打标
+        markAccountConflict(tokenId, error?.message || String(error ?? ""));
         if (wsConnections.value[tokenId]) {
           wsConnections.value[tokenId].status = "error";
           wsConnections.value[tokenId].lastError = {
@@ -1702,7 +1934,15 @@ export const useTokenStore = defineStore("tokens", () => {
   };
 
   // 同步版本的关闭连接（保持向后兼容）
-  const closeWebSocketConnection = (tokenId: string) => {
+  // ✅ 保活：默认遵守保活开关——批量任务 finally、切换选中账号、卡片级功能收尾等"自动断开"会被跳过；
+  //    用户手动断开、删除账号、内部重建连接等必须真正断开的场景传 { force: true }
+  const closeWebSocketConnection = (tokenId: string, options: { force?: boolean } = {}) => {
+    if (!options.force && isTokenKeepAlive(tokenId)) {
+      wsLogger.info(`[保活] 跳过自动断开连接 [${tokenId}]（如需断开请手动点击断开或关闭保活）`);
+      return;
+    }
+    // 取消待执行的保活重连（真正断开后不再自动连回）
+    cancelKeepAliveReconnect(tokenId);
     // 同步标记主动断开，防止 refreshGameData 触发自动重连
     intentionallyDisconnected.add(tokenId);
     closeWebSocketConnectionAsync(tokenId).catch((error) => {
@@ -1768,6 +2008,68 @@ export const useTokenStore = defineStore("tokens", () => {
       wsLogger.error(`发送失败 [${tokenId}] ${cmd}:`, error.message);
       return false;
     }
+  };
+
+  // ==================== 命令级超时记录 ====================
+  // 供批量任务收尾时判断「哪些账号是本轮请求超时」以便冷却补跑。
+  // 注意：这两个方法必须真实存在并导出——批量页里曾用 tokenStore.getLastTimeoutError?.(...) 调用，
+  // 但 store 从未实现，dev 下可选调用静默失效，打包混淆后可选调用语义丢失，直接抛
+  // "_0x....[...] is not a function"（表现为任务结束时莫名报错）。
+  const lastTimeoutErrors = ref<Record<string, { cmd: string; at: number; message?: string }>>({});
+
+  const getLastTimeoutError = (tokenId: string) => lastTimeoutErrors.value[tokenId] || null;
+
+  const clearLastTimeoutError = (tokenId: string) => {
+    if (lastTimeoutErrors.value[tokenId]) {
+      delete lastTimeoutErrors.value[tokenId];
+    }
+  };
+
+  // ==================== 被顶号（other login）记录 ====================
+  // 服务端只在「建连被拒」时回 other login；任务执行中途被顶号往往表现为命令超时 / 连接断开，
+  // 错误文本里拿不到「顶号」字样。所以在连接层记录顶号时间，批量任务据此兜底判定
+  //（BatchDailyTasks 的双通道判定之一：连接层顶号记录 + 错误文本）。
+  // 记录独立于 wsConnections：连接对象被删除后仍能识别（覆盖「等待重连」等待窗口）。
+  const CONFLICT_PATTERNS = [
+    "other login",
+    "other device",
+    "顶号",
+    "其它地方登录",
+    "其他地方登录",
+    "账号已在别处登录",
+  ];
+  /** 顶号记录有效期：30 分钟（覆盖补跑 / 等待重连窗口） */
+  const CONFLICT_RECORD_TTL = 30 * 60 * 1000;
+  /** tokenId → 最近一次被顶号的时间戳（会话级） */
+  const conflictAtMap = new Map<string, number>();
+
+  /** 文本是否含顶号特征 */
+  const isConflictText = (text?: unknown) => {
+    const msg = String(text ?? "").toLowerCase();
+    if (!msg) return false;
+    return CONFLICT_PATTERNS.some((p) => msg.includes(p.toLowerCase()));
+  };
+
+  /** 记录一次被顶号（非顶号文本直接忽略） */
+  const markAccountConflict = (tokenId: string, reason?: unknown) => {
+    if (!tokenId || !isConflictText(reason)) return false;
+    conflictAtMap.set(tokenId, Date.now());
+    return true;
+  };
+
+  /**
+   * 查询该账号最近是否被顶号（30 分钟内有效）。
+   * 用于「错误文本里没有顶号字样」时也能识别被顶号（连接层记录，连接对象被删后仍有效）。
+   */
+  const isAccountConflict = (tokenId: string) => {
+    if (!tokenId) return false;
+    const at = conflictAtMap.get(tokenId);
+    if (!at) return false;
+    if (Date.now() - at > CONFLICT_RECORD_TTL) {
+      conflictAtMap.delete(tokenId);
+      return false;
+    }
+    return true;
   };
 
   // Promise版发送消息
@@ -1855,6 +2157,26 @@ export const useTokenStore = defineStore("tokens", () => {
       // 特殊日志：fight_starttower 错误
       if (cmd === "fight_starttower") {
         wsLogger.error(`🗼 [咸将塔] 爬塔请求失败 [${tokenId}]:`, error.message);
+      }
+      // 记录命令级超时（供批量任务收尾判断是否需要冷却补跑）
+      const messageText = String((error as any)?.message || error || "");
+      if (/超时|timeout|timed out/i.test(messageText)) {
+        lastTimeoutErrors.value[tokenId] = { cmd, at: Date.now(), message: messageText };
+      }
+      // ✅ 400340 统一换 IP（命令层挂载，覆盖所有执行路径）：
+      //    之前只在批量日常 runner（dailyTaskRunner）里检测 400340，定时任务 / 挂机 / 闯关等
+      //    独立任务模块完全没接 → 限流后永远直连（表现为「直连 N 次、代理 0 次」）。
+      //    所有任务的命令都经过本包装层，在这里检测并切换代理路由 + 打「待重建连接」标记，
+      //    由批量页 ensureConnection 建连时强制重建 → 重新分配代理 → 真正换出口 IP。
+      if (/服务器错误:\s*400340\b/.test(messageText)) {
+        try {
+          const switched = handle400340ForToken(tokenId);
+          if (switched) {
+            wsLogger.warn(
+              `🔁 [400340] [${tokenId}] 已切换代理路由（${switched.mode === "switch-proxy" ? `避开 ${switched.proxy}` : "直连→代理"}），下次建连生效`,
+            );
+          }
+        } catch { /* 换 IP 失败不影响原错误抛出 */ }
       }
       return Promise.reject(error);
     }
@@ -2097,9 +2419,10 @@ export const useTokenStore = defineStore("tokens", () => {
   };
 
   const clearAllTokens = async () => {
-    // 关闭所有WebSocket连接
+    // 关闭所有WebSocket连接（清空账号属强制操作，忽略保活）
     Object.keys(wsConnections.value).forEach((tokenId) => {
-      closeWebSocketConnection(tokenId);
+      cancelKeepAliveReconnect(tokenId);
+      closeWebSocketConnection(tokenId, { force: true });
     });
 
     gameTokens.value = [];
@@ -2655,6 +2978,15 @@ export const useTokenStore = defineStore("tokens", () => {
     createWebSocketConnection,
     closeWebSocketConnection,
     markIntentionalDisconnect,
+    // 命令级超时记录（批量任务收尾补跑判断用）
+    getLastTimeoutError,
+    clearLastTimeoutError,
+    // 被顶号（other login）记录：连接层打标 + 查询（批量任务兜底判定「被顶号」用）
+    markAccountConflict,
+    isAccountConflict,
+    // 保活连接
+    setTokenKeepAlive,
+    isTokenKeepAlive,
     getWebSocketStatus,
     getWebSocketClient,
     sendMessage,

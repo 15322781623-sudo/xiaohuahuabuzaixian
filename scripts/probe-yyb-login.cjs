@@ -8,7 +8,9 @@ const fs = require('fs');
 const path = require('path');
 
 const YYB = 'http://127.0.0.1:8000';
-const APP_ID = 'wx0840558555a454ed';
+/** 取码 appid，可用 --appid=wxXXXX 覆盖（默认沿用旧小游戏 appid） */
+const APP_ID_ARG = process.argv.find((a) => a.startsWith('--appid='));
+const APP_ID = APP_ID_ARG ? APP_ID_ARG.slice('--appid='.length) : 'wx0840558555a454ed';
 const HORTOR = 'https://comb-platform.hortorgames.com';
 
 // ---------- 从 hortorLogin.ts 提取 cipherTable ----------

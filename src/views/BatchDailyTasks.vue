@@ -2579,6 +2579,25 @@
       style="width: 95%; max-width: 850px;"
       :segmented="{ content: true }"
     >
+      <!-- 定时任务搜索：只过滤下方列表，不改变任务数据 -->
+      <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 10px; flex-wrap: wrap;">
+        <n-input
+          v-model:value="taskSearchKeyword"
+          placeholder="搜索任务名称 / 功能模块 / 账号 / 运行时间 / 状态"
+          clearable
+          size="small"
+          style="flex: 1; min-width: 220px"
+        >
+          <template #prefix><n-icon><SearchOutline /></n-icon></template>
+        </n-input>
+        <span v-if="taskSearchKeyword" style="font-size: 12px; color: var(--text-color-3); white-space: nowrap;">
+          匹配 {{ visibleScheduledTasks.length }} / {{ scheduledTasks.length }}
+        </span>
+      </div>
+      <div v-if="taskSearchKeyword" style="font-size: 12px; color: var(--text-color-3); margin: -4px 0 12px;">
+        搜索仅过滤列表展示，下方「启动/关闭所有任务、全选账号、批量删除」等全局操作仍作用于全部任务
+      </div>
+
       <!-- 全局操作按钮 -->
       <div v-if="scheduledTasks.length > 0" style="display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap;">
         <n-button
@@ -2632,9 +2651,21 @@
           </template>
         </n-empty>
 
+        <n-empty
+          v-else-if="visibleScheduledTasks.length === 0"
+          description="没有匹配的定时任务，换个关键词或清空搜索"
+          style="padding: 60px 0"
+        >
+          <template #icon>
+            <n-icon :size="48" color="#c0c4cc">
+              <SearchOutline />
+            </n-icon>
+          </template>
+        </n-empty>
+
         <div v-else class="tasks-grid">
           <div
-            v-for="task in scheduledTasks"
+            v-for="task in visibleScheduledTasks"
             :key="task.id"
             class="task-card"
           >
@@ -4105,6 +4136,34 @@
                     <n-radio value="cheer">押多助威</n-radio>
                     <n-radio value="predict">自动预测</n-radio>
                   </n-radio-group>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 逐鹿盐山定时选项 -->
+          <div v-if="taskForm.selectedTasks.includes('apexSchedule')" class="task-config-card">
+            <div class="config-card-header">
+              <span class="config-card-title">🏆 逐鹿盐山定时 - 配置执行项目</span>
+            </div>
+            <div class="config-card-content">
+              <n-alert type="info" size="small" style="margin-bottom: 12px;">
+                定时任务到点后登记到逐鹿盐山调度器，等到官方赛程窗口（开赛前提前量）真正到达时，按下方勾选项对所选账号执行助威 / 竞猜 / 领奖；到点后同一天同一场只执行一次。
+              </n-alert>
+              <div style="display: flex; gap: 16px; align-items: center; flex-wrap: wrap;">
+                <n-checkbox v-model:checked="taskForm.apexScheduleCheer">逐鹿助威投票</n-checkbox>
+                <n-checkbox v-model:checked="taskForm.apexScheduleGuess">龙巢竞猜（自动择队）</n-checkbox>
+                <n-checkbox v-model:checked="taskForm.apexScheduleClaimGuess">领取竞猜奖励</n-checkbox>
+                <n-checkbox v-model:checked="taskForm.apexScheduleClaimApex">领取逐鹿奖励</n-checkbox>
+                <div style="display: flex; align-items: center;">
+                  <span style="font-size: 14px; margin-right: 8px;">每号助威票数：</span>
+                  <n-input-number
+                    v-model:value="taskForm.apexScheduleCheerCount"
+                    :min="0"
+                    size="small"
+                    style="width: 120px;"
+                  />
+                  <span style="font-size: 12px; color: #999; margin-left: 8px;">0 = 全部投出</span>
                 </div>
               </div>
             </div>
@@ -5785,6 +5844,50 @@
             placeholder="可选：勾选后，本次导入的账号会自动加入这些分组"
           />
         </div>
+        <div v-if="scheduledTasks.length > 0" class="import-task-row">
+          <div class="import-task-head">
+            <span class="import-group-label">导入后加入定时任务</span>
+            <template v-if="!addTokenTaskCollapsed">
+              <n-button text size="tiny" type="primary" @click="addTokenTaskIds = scheduledTasks.filter(t => t.enabled).map(t => t.id)">全选</n-button>
+              <n-button text size="tiny" @click="addTokenTaskIds = []">全不选</n-button>
+            </template>
+            <div class="import-task-head-right">
+              <span
+                class="import-task-summary"
+                :class="{ 'is-empty': addTokenTaskIds.length === 0 }"
+              >
+                已选 {{ addTokenTaskIds.length }} / {{ addTokenEnabledTaskCount }} 个任务
+              </span>
+              <n-button
+                text
+                size="tiny"
+                class="import-task-toggle"
+                @click="addTokenTaskCollapsed = !addTokenTaskCollapsed"
+              >
+                <template #icon>
+                  <n-icon :class="{ expanded: !addTokenTaskCollapsed }"><ChevronDown /></n-icon>
+                </template>
+                {{ addTokenTaskCollapsed ? "展开" : "收起" }}
+              </n-button>
+            </div>
+          </div>
+          <template v-if="!addTokenTaskCollapsed">
+            <n-checkbox-group v-model:value="addTokenTaskIds">
+              <div class="import-task-list">
+                <n-checkbox
+                  v-for="task in scheduledTasks"
+                  :key="task.id"
+                  :value="task.id"
+                  :disabled="!task.enabled"
+                  :label="task.name + (task.enabled ? '' : '（已关闭）')"
+                />
+              </div>
+            </n-checkbox-group>
+            <span v-if="addTokenTaskIds.length === 0" class="import-task-hint">
+              未勾选任何任务，导入的账号不会自动加入定时任务
+            </span>
+          </template>
+        </div>
         <ManualTokenForm
           v-if="addTokenImportMethod === 'manual'"
           @cancel="() => (showAddTokenModal = false)"
@@ -6016,18 +6119,47 @@
       v-model:show="showPearlQuenchModal"
       preset="card"
       title="🐚 灵贝自动洗练"
-      style="width: 95%; max-width: 880px"
+      class="pqp-modal"
+      :style="{ width: 'min(1180px, 96vw)' }"
       :segmented="{ content: true }"
     >
       <div class="pqp">
-        <n-alert type="info" :bordered="false">
-          勾选账号并获取金鱼信息（未连接账号会自动连接）。洗练规则：按已有孔位词条洗到红；橙/红非目标自动确认放弃；灵贝用完自动领邮件补充后继续。多个账号可同时洗练。
-        </n-alert>
+        <!-- 顶部概览：标题 + 关键指标，避免整屏都是表单 -->
+        <div class="pqp-hero">
+          <div class="pqp-hero__main">
+            <span class="pqp-hero__title">批量灵贝洗练</span>
+            <span class="pqp-hero__desc">
+              勾选账号 → 扫描达标 → 获取金鱼信息 → 全部开始。按已有孔位词条洗到红；橙/红非目标自动确认放弃；灵贝用完自动领邮件补充后继续，多个账号可同时洗练。
+            </span>
+          </div>
+          <div class="pqp-stats">
+            <div class="pqp-stat">
+              <span class="pqp-stat__value">{{ pearlSelectedTokens.length }}</span>
+              <span class="pqp-stat__label">已选账号</span>
+            </div>
+            <div class="pqp-stat">
+              <span class="pqp-stat__value">{{ pearlEligibleTokenIds.length }}</span>
+              <span class="pqp-stat__label">达标</span>
+            </div>
+            <div class="pqp-stat">
+              <span class="pqp-stat__value">{{ pearlFishList.length }}</span>
+              <span class="pqp-stat__label">金色金鱼</span>
+            </div>
+            <div class="pqp-stat">
+              <span class="pqp-stat__value">{{ pearlRunningCount }}</span>
+              <span class="pqp-stat__label">进行中</span>
+            </div>
+            <div class="pqp-stat">
+              <span class="pqp-stat__value">{{ pearlDoneCount }}/{{ pearlAccountStates.length }}</span>
+              <span class="pqp-stat__label">完成</span>
+            </div>
+          </div>
+        </div>
 
         <section class="pqp-section">
           <div class="pqp-section__head">
             <span class="pqp-section__title">账号</span>
-            <span class="pqp-muted">已选 {{ pearlSelectedTokens.length }} / {{ pearlAvailableTokenOptions.length }}</span>
+            <span class="pqp-badge">已选 {{ pearlSelectedTokens.length }} / {{ pearlAvailableTokenOptions.length }}</span>
             <span class="pqp-flex"></span>
             <n-button text size="tiny" @click="pearlSelectedTokens = pearlAvailableTokenOptions.map((opt) => opt.value)">全选</n-button>
             <n-button text size="tiny" @click="clearPearlTokens">清空</n-button>
@@ -6044,7 +6176,7 @@
           />
           <div class="pqp-row">
             <span class="pqp-label">灵贝达标阈值</span>
-            <n-input-number v-model:value="pearlShellThreshold" size="small" :min="0" style="width:96px" />
+            <n-input-number v-model:value="pearlShellThreshold" size="small" :min="0" class="pqp-num" />
             <n-button size="small" type="warning" :loading="pearlScanning" :disabled="pearlRunning || pearlSelectedTokens.length === 0" @click="scanPearlTokens">扫描达标账号</n-button>
             <n-tag v-if="pearlScanResults.length > 0" size="small" type="success" :bordered="false">达标 {{ pearlEligibleTokenIds.length }} / {{ pearlScanResults.length }}</n-tag>
           </div>
@@ -6056,7 +6188,7 @@
               <span class="pqp-muted">勾选后点击「获取金鱼信息」</span>
             </div>
             <n-checkbox-group v-model:value="pearlSelectedTokens">
-              <div style="display:flex;flex-wrap:wrap;gap:4px 14px;">
+              <div class="pqp-eligible__list">
                 <n-checkbox
                   v-for="result in pearlScanResults.filter((item) => item.ok)"
                   :key="result.tokenId"
@@ -6073,61 +6205,81 @@
         </section>
 
         <section class="pqp-section">
-          <div class="pqp-row">
-            <n-button size="small" type="primary" :loading="pearlFetching" :disabled="pearlRunning || pearlSelectedTokens.length === 0" @click="fetchPearlFishList">获取金鱼信息</n-button>
-            <n-button size="small" :loading="pearlFetching" :disabled="pearlRunning || pearlFishList.length === 0" @click="refreshPearlFishList()">刷新金鱼信息</n-button>
-            <n-button size="small" type="success" :disabled="pearlSelectedAccountCount === 0" @click="startPearlQuench">全部开始（{{ pearlSelectedAccountCount }} 个账号）</n-button>
-            <n-button
-              size="small"
-              :loading="pearlMailClaiming"
-              :disabled="pearlRunning || isRunning || pearlSelectedTokens.length === 0"
-              title="对勾选的账号执行「日常模块 → 邮箱领取与清理」，领取后在卡片上刷新灵贝数量"
-              @click="claimPearlMailForQuench"
-            >
-              领取邮箱
-            </n-button>
-            <n-button size="small" type="error" :disabled="!pearlRunning" @click="stopPearlQuench">全部停止</n-button>
-            <n-tag size="small" :bordered="false">金鱼 {{ pearlFishList.length }} 条</n-tag>
+          <div class="pqp-toolbar">
+            <div class="pqp-toolbar__group">
+              <n-button size="small" type="primary" :loading="pearlFetching" :disabled="pearlRunning || pearlSelectedTokens.length === 0" @click="fetchPearlFishList">获取金鱼信息</n-button>
+              <n-button size="small" :loading="pearlFetching" :disabled="pearlRunning || pearlFishList.length === 0" @click="refreshPearlFishList()">刷新金鱼信息</n-button>
+              <n-button
+                size="small"
+                :loading="pearlMailClaiming"
+                :disabled="pearlRunning || isRunning || pearlSelectedTokens.length === 0"
+                title="对勾选的账号执行「日常模块 → 邮箱领取与清理」，领取后在卡片上刷新灵贝数量"
+                @click="claimPearlMailForQuench"
+              >
+                领取邮箱
+              </n-button>
+            </div>
+            <span class="pqp-flex"></span>
+            <div class="pqp-toolbar__group">
+              <n-tag size="small" :bordered="false">金鱼 {{ pearlFishList.length }} 条</n-tag>
+              <n-button size="small" type="success" :disabled="pearlSelectedAccountCount === 0" @click="startPearlQuench">全部开始（{{ pearlSelectedAccountCount }} 个账号）</n-button>
+              <n-button size="small" type="error" :disabled="!pearlRunning" @click="stopPearlQuench">全部停止</n-button>
+            </div>
           </div>
         </section>
 
         <section class="pqp-section">
           <div class="pqp-section__head">
             <span class="pqp-section__title">洗练设置</span>
+            <span class="pqp-badge">全局默认</span>
+            <span class="pqp-flex"></span>
             <span class="pqp-muted">账号未单独设置时沿用此处；有孔位词条时按已有词条洗到红</span>
           </div>
           <div class="pqp-settings">
-            <div class="pqp-field">
-              <span class="pqp-label">目标词条</span>
-              <div class="pqp-field__body">
+            <div class="pqp-item pqp-item--span2">
+              <span class="pqp-item__label">目标词条（最多 3 个）</span>
+              <div class="pqp-item__body">
                 <n-select
                   v-for="(_, index) in pearlTargetIds"
                   :key="index"
                   v-model:value="pearlTargetIds[index]"
                   :options="PEARL_ATTR_OPTIONS"
                   size="small"
+                  clearable
                   placeholder="选择词条"
-                  style="width:84px"
+                  class="pqp-ctl"
                 />
               </div>
             </div>
-            <div class="pqp-field">
-              <span class="pqp-label">最低颜色</span>
-              <n-select v-model:value="pearlMinColor" :options="PEARL_COLOR_OPTIONS" size="small" style="width:80px" />
-              <span class="pqp-label">最低数值</span>
-              <n-input-number v-model:value="pearlMinAttrNum" size="small" :min="0" style="width:68px" />
+            <div class="pqp-item">
+              <span class="pqp-item__label">最低颜色</span>
+              <n-select v-model:value="pearlMinColor" :options="PEARL_COLOR_OPTIONS" size="small" class="pqp-ctl" />
             </div>
-            <div class="pqp-field">
-              <span class="pqp-label" title="单轮最多洗多少次（游戏每轮上限 200）">每轮次数</span>
-              <n-input-number v-model:value="pearlMaxTimes" size="small" :min="1" style="width:88px" />
-              <span class="pqp-label" title="允许洗的轮数：默认 1 轮，洗满 200 次即结束；设为 2 轮及以上才会在本轮洗满后自动进入下一轮（进入下一轮要求背包还有灵贝，例如灵贝 230 时第 2 轮只能洗 30 次就结束）">轮数</span>
-              <n-input-number v-model:value="pearlRounds" size="small" :min="1" :max="50" style="width:64px" />
-              <span class="pqp-label">并发账号</span>
-              <n-input-number v-model:value="pearlConcurrency" size="small" :min="1" :max="20" style="width:64px" />
+            <div class="pqp-item">
+              <span class="pqp-item__label">最低数值</span>
+              <n-input-number v-model:value="pearlMinAttrNum" size="small" :min="0" class="pqp-ctl" />
             </div>
-            <div class="pqp-field" style="flex-wrap: wrap">
-              <span class="pqp-label" title="每条洗练/放弃/装配命令之间的等待时间(ms)，过低容易触发 200400「操作太快」">命令间隔(ms)</span>
-              <n-input-number v-model:value="pearlDelayMs" size="small" :min="0" :max="10000" :step="100" style="width:96px" />
+            <div class="pqp-item">
+              <span class="pqp-item__label" title="单轮最多洗多少次（游戏每轮上限 200）">每轮次数</span>
+              <n-input-number v-model:value="pearlMaxTimes" size="small" :min="1" class="pqp-ctl" />
+            </div>
+            <div class="pqp-item">
+              <span
+                class="pqp-item__label"
+                title="允许洗的轮数：默认 1 轮，洗满 200 次即结束；设为 2 轮及以上才会在本轮洗满后自动进入下一轮（进入下一轮要求背包还有灵贝，例如灵贝 230 时第 2 轮只能洗 30 次就结束）"
+              >轮数</span>
+              <n-input-number v-model:value="pearlRounds" size="small" :min="1" :max="50" class="pqp-ctl" />
+            </div>
+            <div class="pqp-item">
+              <span class="pqp-item__label">并发账号</span>
+              <n-input-number v-model:value="pearlConcurrency" size="small" :min="1" :max="20" class="pqp-ctl" />
+            </div>
+            <div class="pqp-item">
+              <span
+                class="pqp-item__label"
+                title="每条洗练/放弃/装配命令之间的等待时间(ms)，过低容易触发 200400「操作太快」"
+              >命令间隔(ms)</span>
+              <n-input-number v-model:value="pearlDelayMs" size="small" :min="0" :max="10000" :step="100" class="pqp-ctl" />
             </div>
           </div>
         </section>
@@ -6140,7 +6292,7 @@
               v-model:value="pearlCurrentTokenId"
               :options="pearlFetchedTokenOptions"
               size="small"
-              style="width:180px"
+              class="pqp-select-wide"
               placeholder="切换账号查看金鱼"
             />
             <n-button
@@ -6270,7 +6422,7 @@
                     :min="1"
                     :disabled="isPearlAccountRunning(acc)"
                     title="单轮最多洗多少次（游戏每轮上限 200）"
-                    style="width:84px"
+                    class="pqp-num"
                   />
                   <span class="pqp-label">轮数</span>
                   <n-input-number
@@ -6280,7 +6432,7 @@
                     :max="50"
                     :disabled="isPearlAccountRunning(acc)"
                     title="允许洗的轮数：默认 1 轮，洗完 200 次即结束；设为 2 轮及以上才会在本轮洗满后自动进入下一轮（需背包还有灵贝）"
-                    style="width:64px"
+                    class="pqp-num"
                   />
                   <n-button size="small" quaternary :disabled="isPearlAccountRunning(acc)" @click="resetPearlAccountCount(acc.tokenId)">
                     重置
@@ -6309,6 +6461,17 @@
                     @click="resetPearlAccountTargets(acc.tokenId)"
                   >
                     跟随全局
+                  </n-button>
+                  <n-button
+                    size="tiny"
+                    quaternary
+                    :disabled="isPearlAccountRunning(acc) || (acc.slotAttrIds || []).length === 0"
+                    :title="(acc.slotAttrIds || []).length > 0
+                      ? `把该金鱼孔位上已有的词条（${acc.slotAttrLabels || ''}）填入目标词条`
+                      : '该金鱼孔位上还没有洗练词条，无法跟随'"
+                    @click="applyPearlAccountSlotTargets(acc)"
+                  >
+                    跟随孔位词条
                   </n-button>
                 </div>
               </div>
@@ -6736,7 +6899,7 @@ import NightmareChallengeCard from "@/components/cards/NightmareChallengeCard.vu
 import StarTeamCard from "@/components/cards/StarTeamCard.vue";
 import ConsumeActivityCard from "@/components/cards/ConsumeActivityCard.vue";
 import GoldFishStatsCard from "@/components/cards/GoldFishStatsCard.vue";
-import { PEARL_ATTR_OPTIONS, PEARL_COLOR_OPTIONS, PEARL_COLOR_HEX, PEARL_ROUND_LIMIT, buildPearlFishList, buildPearlTargetIds, fetchRoleInfo, fetchPearlActivity, runPearlQuenchForFish, activatePearlForFish, formatSlot, getPearlSlots, getSlotSummary, getExistingAttrIds, getShellCount, getPearlProgress } from "@/utils/pearlQuench";
+import { PEARL_ATTR_OPTIONS, PEARL_COLOR_OPTIONS, PEARL_COLOR_HEX, PEARL_ROUND_LIMIT, buildPearlFishList, buildPearlTargetIds, describePearlSources, fetchRoleInfo, fetchPearlActivity, runPearlQuenchForFish, activatePearlForFish, formatSlot, getPearlSlots, getSlotSummary, getExistingAttrIds, getShellCount, getPearlProgress } from "@/utils/pearlQuench";
 import { NightmareAutoBattleService, getNightmareFailRetryLimit, isConnectionError } from "@/utils/nightmareAutoBattle";
 
 // Import batch task modules
@@ -6822,7 +6985,23 @@ import LazyMount from "@/components/LazyMount.vue";
 import BatchTaskCountdown from "@/components/BatchTaskCountdown.vue";
 import BatchNextTaskCountdown from "@/components/BatchNextTaskCountdown.vue";
 import ProxyPoolPanel from "@/components/Proxy/ProxyPoolPanel.vue";
+import { handle400340ForToken, consumeRouteSwitchPending, proxyEnabled, proxyDirectFirst, isProxied, isTunnelAlive, aliveProxies, getAssignedProxyFor, getAvoidedProxies, isProxyRouteForced } from "@/utils/proxyPool.js";
 import { getModuleDelay, loadDelayGroups, saveDelayGroups, DELAY_GROUPS, DELAY_GROUP_LABELS, DELAY_GROUP_DESCRIPTIONS, DELAY_GROUP_MODULES, MODULE_DELAY_GROUP_MAP, awaitBatchInterval } from "@/utils/batch/delayManager";
+import { formatBeijing } from "@/utils/apexSchedule";
+import {
+  setApexSchedulerLogger,
+  startApexScheduler,
+  wakeApexScheduler,
+  stopApexScheduler,
+  getApexSchedulerAccountIds,
+  getApexSchedulerCheerCount,
+  hasPendingWindow,
+  peekPendingWindow,
+  runApexSchedulerNow,
+  getUpcomingApexWindows,
+  registerPendingTask,
+  unregisterPendingTask,
+} from "@/composables/useApexScheduler";
 
 
 import { downloadFile } from "@/utils/imageExport";
@@ -7550,6 +7729,10 @@ const detectCurrentApexRound = async () => {
     message.error("探测期次失败：" + error.message);
   } finally {
     apexRoundDetecting.value = false;
+    // 只关本次探测自己建的连接，原本就连着的不动
+    if (!wasConnected) {
+      try { tokenStore.closeWebSocketConnection(tokenId); } catch (e) { /* ignore */ }
+    }
   }
 };
 
@@ -7953,11 +8136,14 @@ const applyApexVote = async () => {
   showApexCheerModal.value = false;
 };
 
-const applyApexVoteCore = async () => {
+const applyApexVoteCore = async (maxConcurrent = 0) => {
   const isAllVote = apexVoteCount.value === 0;
   const availableTokens = [...selectedTokens.value];
+  // 并发数：优先任务级显式传入，否则全局设置
+  const concurrency = maxConcurrent > 0 ? maxConcurrent : (batchSettings.maxActive || 5);
 
-  for (const tokenId of availableTokens) {
+  const voteOneToken = async (tokenId) => {
+    if (shouldStop.value) return;
     const token = tokens.value.find(t => t.id === tokenId);
     tokenStatus.value[tokenId] = 'running';
 
@@ -7975,7 +8161,8 @@ const applyApexVoteCore = async () => {
           message: `[${token.name}] ❌ 连接超时，跳过`,
           type: "error",
         });
-        continue;
+        tokenStatus.value[tokenId] = 'failed';
+        return;
       }
     } else if (status !== "connected") {
       addLog({
@@ -8002,7 +8189,8 @@ const applyApexVoteCore = async () => {
           message: `[${token.name}] ❌ 连接失败，跳过`,
           type: "error",
         });
-        continue;
+        tokenStatus.value[tokenId] = 'failed';
+        return;
       }
     }
 
@@ -8021,7 +8209,8 @@ const applyApexVoteCore = async () => {
             message: `[${token.name}] 助威币不足，跳过`,
             type: "warning",
           });
-          continue;
+          tokenStatus.value[tokenId] = 'completed';
+          return;
         }
         addLog({
           time: new Date().toLocaleTimeString(),
@@ -8029,6 +8218,23 @@ const applyApexVoteCore = async () => {
           type: "info",
         });
       } else {
+        // ✅ 固定数量投票：不超过该账号实际持有量，避免「棒槌道具数量不足」报错
+        try {
+          const roleInfo = await tokenStore.sendMessageWithPromise(tokenId, "apex_getroleinfo", {}, 10000);
+          const owned = Number(roleInfo?.apexRoleInfo?.voteItemCnt) || 0;
+          if (owned <= 0) {
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `[${token.name}] 助威币不足，跳过`,
+              type: "warning",
+            });
+            tokenStatus.value[tokenId] = 'completed';
+            return;
+          }
+          voteCnt = Math.min(voteCnt, owned);
+        } catch (_e) {
+          /* 读取失败则按原数量投票 */
+        }
         addLog({
           time: new Date().toLocaleTimeString(),
           message: `[${token.name}] 对队伍 ${selectedApexTeamId.value} 赠送 ${voteCnt} 次...`,
@@ -8055,8 +8261,6 @@ const applyApexVoteCore = async () => {
         type: "success",
       });
       tokenStatus.value[tokenId] = 'completed';
-
-      await new Promise(r => setTimeout(r, 500)); // 防止限流
     } catch (error) {
       let errMsg = error.message || '';
       if (errMsg.includes('物品数量不足')) {
@@ -8069,6 +8273,22 @@ const applyApexVoteCore = async () => {
       });
       tokenStatus.value[tokenId] = 'failed';
       tokenFailReasons.value[tokenId] = errMsg;
+    } finally {
+      // ✅ 每个账号执行完立即关闭连接：原先只在全部账号跑完后统一关闭，
+      //    并发批次执行期间连接会持续堆积，后面的账号容易因连接数上限而连不上。
+      //    （closeWebSocketConnection 默认对保活账号放行，不会破坏保活）
+      tokenStore.closeWebSocketConnection(tokenId);
+    }
+  };
+
+  // ✅ 分批并发执行（每批 concurrency 个账号同时助威）
+  for (let i = 0; i < availableTokens.length; i += concurrency) {
+    if (shouldStop.value) break;
+    const batch = availableTokens.slice(i, i + concurrency);
+    await Promise.all(batch.map((tokenId) => voteOneToken(tokenId)));
+    // 批次间小间隔，避免连续助威触发限流
+    if (i + concurrency < availableTokens.length) {
+      await new Promise(r => setTimeout(r, 500));
     }
   }
 
@@ -9037,7 +9257,10 @@ const loadPearlQuenchCache = () => {
     if (!raw) return;
     const data = JSON.parse(raw);
     const validIds = new Set((tokenStore.gameTokens || []).map((token) => token.id));
-    if (Array.isArray(data.targetIds) && data.targetIds.length === 3) pearlTargetIds.value = data.targetIds;
+    // 「不设置」选项已移除：历史配置里的 0 归一为 null（下拉显示为空，不会残留 0）
+    if (Array.isArray(data.targetIds) && data.targetIds.length === 3) {
+      pearlTargetIds.value = data.targetIds.map((id) => (Number(id) > 0 ? Number(id) : null));
+    }
     if (Number.isFinite(data.minColor)) pearlMinColor.value = data.minColor;
     if (Number.isFinite(data.minAttrNum)) pearlMinAttrNum.value = data.minAttrNum;
     if (Number.isFinite(data.maxTimes)) pearlMaxTimes.value = data.maxTimes;
@@ -9086,12 +9309,27 @@ const pearlFishColumns = [
     key: 'slots',
     render: (row) => {
       const slots = getPearlSlots(row.pearlData);
-      return h('div', { style: 'display:flex;gap:10px;flex-wrap:wrap;' }, slots.map((slot, index) => h('span', {
-        style: {
-          color: slot && slot.attrId ? (PEARL_COLOR_HEX[slot.colorId] || '#94a3b8') : '#64748b',
-          fontSize: '12px',
-        },
-      }, `${index + 1}:${formatSlot(slot)}`)));
+      return h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;' }, slots.map((slot, index) => {
+        const hasAttr = !!(slot && slot.attrId);
+        // 白/浅色词条在浅色主题下与底色几乎同色看不清，统一加一层深色胶囊底，文字仍保留词条色
+        const color = hasAttr ? (PEARL_COLOR_HEX[slot.colorId] || '#94a3b8') : '#94a3b8';
+        return h(
+          'span',
+          {
+            style: {
+              color,
+              background: 'rgba(15, 23, 42, 0.78)',
+              border: '1px solid rgba(148, 163, 184, 0.28)',
+              borderRadius: '999px',
+              padding: '1px 8px',
+              fontSize: '12px',
+              lineHeight: '1.6',
+              whiteSpace: 'nowrap',
+            },
+          },
+          `${index + 1}:${hasAttr ? formatSlot(slot) : '空孔位'}`,
+        );
+      }));
     },
   },
 ];
@@ -9108,6 +9346,9 @@ const PEARL_STATE_META = {
   stopped: { label: '已停止', color: '#fbbf24' },
   failed: { label: '失败', color: '#f87171' },
 };
+// 正常结束（非异常）的结束原因：轮数洗完、每轮次数洗完都算「完成」，
+// 之前只看 result.done（达标）才会标绿，导致「已完成 1 轮洗练」还被显示成「失败」
+const PEARL_BENIGN_END_RE = /^(已完成|达到洗练次数上限)/;
 const pearlAccountStatusLabel = (status) => (PEARL_STATE_META[status] || PEARL_STATE_META.idle).label;
 const pearlAccountStatusColor = (status) => (PEARL_STATE_META[status] || PEARL_STATE_META.idle).color;
 const isPearlAccountRunning = (state) => state && (state.status === 'running' || state.status === 'connecting');
@@ -9161,6 +9402,11 @@ const syncPearlAccountStates = () => {
       // 活动进度（0~200），扫描/洗练时更新，卡片上展示「活动进度 x/200」
       progress: prev?.progress ?? (scan && Number.isFinite(scan.progress) ? scan.progress : null),
       slots: getSlotSummary(selectedFish?.pearlData),
+      // 当前金鱼孔位上已有的词条（用于「跟随孔位词条」一键填入目标词条）
+      slotAttrIds: getExistingAttrIds(selectedFish?.pearlData),
+      slotAttrLabels: getExistingAttrIds(selectedFish?.pearlData)
+        .map((id) => PEARL_ATTR_OPTIONS.find((opt) => opt.value === id)?.label || id)
+        .join('/'),
       fishName: prev?.fishName || '',
       message: prev?.message || '',
     };
@@ -9173,6 +9419,10 @@ const onPearlAccountFishChange = async (account, fishKey) => {
   account.fishKey = fishKey;
   const fish = account.fishes.find((item) => item.key === fishKey);
   account.slots = getSlotSummary(fish?.pearlData);
+  account.slotAttrIds = getExistingAttrIds(fish?.pearlData);
+  account.slotAttrLabels = account.slotAttrIds
+    .map((id) => PEARL_ATTR_OPTIONS.find((opt) => opt.value === id)?.label || id)
+    .join('/');
   // 洗练进行中孔位由洗练流程实时更新，不另行拉取以免干扰运行状态
   if (!fish || isPearlAccountRunning(account)) return;
   // 选中金鱼后自动拉取该账号最新孔位数据（本地缓存可能已过期，例如该账号在别处洗练过）
@@ -9320,6 +9570,23 @@ const resetPearlAccountTargets = (tokenId) => {
   account.message = '目标词条已恢复跟随全局';
   pearlLog(`${account.tokenName} 目标词条已恢复跟随全局`, 'info');
 };
+// 跟随孔位词条：把当前金鱼孔位上已有的词条一键填成该账号的目标词条
+const applyPearlAccountSlotTargets = (account) => {
+  if (!account || isPearlAccountRunning(account)) return;
+  const fish = getPearlAccountFish(account);
+  const ids = getExistingAttrIds(fish?.pearlData).slice(0, PEARL_ACCOUNT_TARGET_LIMIT);
+  if (ids.length === 0) {
+    account.message = '该金鱼孔位暂无可跟随的词条';
+    pearlLog(`${account.tokenName} 孔位暂无可跟随的词条`, 'warn');
+    return;
+  }
+  onPearlAccountTargetChange(account, ids);
+  const label = ids
+    .map((id) => PEARL_ATTR_OPTIONS.find((opt) => opt.value === id)?.label || id)
+    .join('/');
+  account.message = `目标词条已跟随孔位：${label}`;
+  pearlLog(`${account.tokenName} 目标词条已跟随孔位词条：${label}`, 'info');
+};
 
 const pearlLog = (msg, type = 'info') => {
   pearlLogs.value.push({ time: new Date().toLocaleTimeString(), message: msg, type });
@@ -9384,6 +9651,48 @@ const openPearlQuenchModal = () => {
   }
 };
 
+/**
+ * 灵贝「临时连接」：只为读一次数据而建的短连接。
+ * 与任务用的 ensureConnection 区别（后者会刷新 Token + 30/60/90 秒阶梯退避 + 多次重试）：
+ * 这里只连一次、失败立刻抛出、不刷新 Token，避免某个连不上的账号把整批扫描卡住
+ * （表现为「扫完一个账号就不往下走 / 不断开连接」）。
+ * 返回 true 表示连接是本函数新建的，调用方用完需要关闭。
+ */
+const PEARL_TEMP_CONNECT_TIMEOUT = 15000;
+const PEARL_TEMP_FAIL_GRACE = 2500;
+const connectPearlTemp = async (tokenId) => {
+  const token = (tokenStore.gameTokens || []).find((t) => t.id === tokenId);
+  if (!token) throw new Error('账号不存在');
+  const client = await tokenStore.createWebSocketConnection(
+    tokenId,
+    token.token,
+    token.wsUrl,
+    undefined,
+    { origin: 'manual' },
+  );
+  if (!client) throw new Error('创建连接失败');
+  const start = Date.now();
+  let failedSince = 0;
+  while (Date.now() - start < PEARL_TEMP_CONNECT_TIMEOUT) {
+    const status = tokenStore.getWebSocketStatus(tokenId);
+    if (status === 'connected') return;
+    if (status === 'error' || status === 'disconnected') {
+      if (!failedSince) failedSince = Date.now();
+      if (Date.now() - failedSince >= PEARL_TEMP_FAIL_GRACE) throw new Error('连接失败');
+    } else {
+      failedSince = 0;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  throw new Error('连接超时');
+};
+/** 关闭灵贝临时连接：force 才能真正断开（保活账号的普通断开会被告知跳过） */
+const closePearlTemp = (tokenId) => {
+  try {
+    tokenStore.closeWebSocketConnection(tokenId, { force: true });
+  } catch (_e) { /* 忽略 */ }
+};
+
 // 扫描达标账号：连接账号读取背包灵贝(道具1033)数量，≥阈值判定达标；
 // 扫描后仅保留达标账号作为后续洗练选择，并自动拉取这些账号的金鱼信息。
 const scanPearlTokens = async () => {
@@ -9405,8 +9714,9 @@ const scanPearlTokens = async () => {
     try {
       if (!wasConnected) {
         pearlLog(`自动连接账号 ${tokenName}…`, 'info');
-        // skipSlot=true：并发由本函数控制，避免占用连接池槽位导致后续账号一直排队卡住
-        await ensureConnection(tokenId, 3, true);
+        // 用「临时连接」：只连一次、失败快速抛出，不走任务级的多轮重试 + 阶梯退避，
+        // 避免一个连不上的账号把整批扫描卡住（并发由本函数自己控制）
+        await connectPearlTemp(tokenId);
       }
       const role = await fetchRoleInfo(tokenStore, tokenId, 10000);
       const shell = getShellCount(role);
@@ -9423,10 +9733,8 @@ const scanPearlTokens = async () => {
       pearlScanResults.value.push({ tokenId, tokenName, shell: -1, ok: false });
       pearlLog(`扫描 ${tokenName} 失败：${(e.message || '').substring(0, 60)}`, 'error');
     } finally {
-      // 扫描用的临时连接用完即关，避免上百个连接堆积
-      if (!wasConnected) {
-        try { tokenStore.closeWebSocketConnection(tokenId); } catch (e) { /* ignore */ }
-      }
+      // 扫描用的临时连接用完即关，避免上百个连接堆积（force：保活账号也要释放这条临时连接）
+      if (!wasConnected) closePearlTemp(tokenId);
     }
   };
   try {
@@ -9501,10 +9809,16 @@ const refreshPearlShellForToken = async (tokenId, options = {}) => {
   }
   const tokenName = getTokenDisplayName(tokenId);
   const wasConnected = tokenStore.getWebSocketStatus(tokenId) === 'connected';
+  // 洗练收尾调用时连接可能已经被关掉：直接沿用上次数值，不再走「15s + 20s」两轮超时重试，
+  // 否则日志里会连续刷「WebSocket未连接」，收尾还要干等 30 多秒
+  if (fromQuench && !wasConnected) {
+    pearlLog(`${tokenName} 连接已断开，跳过灵贝数据刷新（沿用上次数值）`, 'info');
+    return;
+  }
   try {
     if (!wasConnected) {
       pearlLog(`自动连接账号 ${tokenName}…`, 'info');
-      await ensureConnection(tokenId, 3, true);
+      await connectPearlTemp(tokenId);
     }
     // 重新拉取角色信息，直接读背包里的灵贝道具（1033）数量。
     // ⚠️ 刚连上或网络抖动时 role_getroleinfo 很容易超时（日志里的「请求超时: role_getroleinfo」），
@@ -9513,6 +9827,12 @@ const refreshPearlShellForToken = async (tokenId, options = {}) => {
     let role = null;
     let lastErr = null;
     for (const timeout of [15000, 20000]) {
+      // 连接中途掉线（被顶号 / 已收尾断开）时不再发起下一轮：请求只会立刻返回「未连接」，
+      // 却还要白等本轮超时，收尾会被拖住十几秒
+      if (tokenStore.getWebSocketStatus(tokenId) !== 'connected') {
+        lastErr = new Error('WebSocket未连接');
+        break;
+      }
       try {
         role = await fetchRoleInfo(tokenStore, tokenId, timeout);
         lastErr = null;
@@ -9539,15 +9859,15 @@ const refreshPearlShellForToken = async (tokenId, options = {}) => {
       const scan = pearlScanResults.value.find((item) => item.tokenId === tokenId);
       if (scan) Object.assign(scan, { progress, full: progress >= PEARL_ROUND_LIMIT });
       pearlLog(`${tokenName} 角色数据超时，已只更新活动进度 ${progress}/${PEARL_ROUND_LIMIT}（灵贝沿用 ${shellBefore ?? '-'}）`, 'warn');
+    } else if (String(lastErr?.message || '').includes('未连接')) {
+      pearlLog(`${tokenName} 连接已断开，灵贝数量沿用上次值（${shellBefore ?? '-'}）`, 'info');
     } else {
       pearlLog(`刷新 ${tokenName} 灵贝数据失败：${(lastErr?.message || '').substring(0, 60)}（下次获取金鱼信息/洗练时会再刷新）`, 'warn');
     }
   } catch (e) {
     pearlLog(`刷新 ${tokenName} 灵贝数据失败：${(e.message || '').substring(0, 60)}`, 'warn');
   } finally {
-    if (!wasConnected) {
-      try { tokenStore.closeWebSocketConnection(tokenId); } catch (e) { /* ignore */ }
-    }
+    if (!wasConnected) closePearlTemp(tokenId);
     if (!fromQuench) pearlScanning.value = false;
   }
 };
@@ -9559,20 +9879,26 @@ const loadPearlFishForToken = async (tokenId) => {
   try {
     if (!wasConnected) {
       pearlLog(`自动连接账号 ${tokenName}…`, 'info');
-      await ensureConnection(tokenId, 3, true);
+      await connectPearlTemp(tokenId);
     }
     const role = await fetchRoleInfo(tokenStore, tokenId, 10000);
     // 获取金鱼数据时顺便刷新该账号的背包灵贝数量与活动进度
     applyPearlShellResult(tokenId, tokenName, getShellCount(role), await readPearlProgressSafely(tokenId, role));
     // 只取金色鱼灵；未激活灵贝的账号也一并列出（仅已激活的可以洗练）
-    return buildPearlFishList(role).map((fish) => ({ ...fish, tokenId, tokenName }));
+    const list = buildPearlFishList(role).map((fish) => ({ ...fish, tokenId, tokenName }));
+    // 诊断：未激活的金鱼没出现时，用它判断是接口没返回数据，还是列表构建时被过滤掉
+    const diag = describePearlSources(role);
+    const inactiveCount = list.filter((fish) => !fish.active).length;
+    pearlLog(
+      `${tokenName} 数据源：英雄槽金鱼 ${diag.heroGold} / 灵贝 ${diag.pearls} / 背包金鱼 ${diag.bagGold}（英雄 ${diag.heroSlots} 个）；列表 ${list.length} 条，未激活 ${inactiveCount} 条`,
+      inactiveCount > 0 ? 'info' : 'warn',
+    );
+    return list;
   } catch (e) {
     pearlLog(`获取 ${tokenName} 金鱼信息失败：${(e.message || '').substring(0, 60)}`, 'error');
     return null;
   } finally {
-    if (!wasConnected) {
-      try { tokenStore.closeWebSocketConnection(tokenId); } catch (e) { /* ignore */ }
-    }
+    if (!wasConnected) closePearlTemp(tokenId);
   }
 };
 
@@ -9715,7 +10041,8 @@ const claimPearlMailForAccount = async (acc) => {
     pearlLog(`${acc.tokenName} 开始领取邮箱…`, 'info');
     await batch_mail_claim_and_cleanup([acc.tokenId]);
     // 领取后刷新背包灵贝，卡片上的「灵贝」立即更新
-    await refreshPearlShellForToken(acc.tokenId, { fromQuench: true });
+    // 这里不用 fromQuench：领邮箱的批处理收尾会把连接关掉，需要让它自动重新建连取数
+    await refreshPearlShellForToken(acc.tokenId);
     pearlLog(`${acc.tokenName} 领取邮箱完成，灵贝 ${acc.shell ?? '-'}`, 'success');
   } catch (e) {
     pearlLog(`${acc.tokenName} 领取邮箱失败：${(e.message || '').substring(0, 60)}`, 'error');
@@ -9824,10 +10151,13 @@ const startPearlAccount = async (tokenId) => {
     });
     state.quenchTimes = result.quenchTimes;
     if (Number.isFinite(result.rounds)) state.roundIndex = result.rounds;
-    state.status = result.reason === '已停止' ? 'stopped' : (result.done ? 'done' : 'failed');
+    const stopped = result.reason === '已停止';
+    // done = 达标；轮数/次数洗完属于正常收尾，同样标记为完成（绿色），只有真正的异常才算失败
+    const finished = !stopped && (result.done || PEARL_BENIGN_END_RE.test(result.reason || ''));
+    state.status = stopped ? 'stopped' : (finished ? 'done' : 'failed');
     state.message = result.done ? `${fish.fishName} 达标` : `${fish.fishName} ${result.reason}`;
     const roundText = result.rounds > 1 ? `（共 ${result.rounds}/${state.rounds} 轮）` : '';
-    pearlLog(`结束：${fish.fishName} 洗练 ${result.quenchTimes} 次${roundText}，${result.done ? '达标' : result.reason}`, result.done ? 'success' : 'warn');
+    pearlLog(`结束：${fish.fishName} 洗练 ${result.quenchTimes} 次${roundText}，${result.done ? '达标' : result.reason}`, stopped ? 'warn' : (finished ? 'success' : 'warn'));
   } catch (e) {
     state.status = 'failed';
     state.message = (e.message || '洗练异常').substring(0, 40);
@@ -9838,11 +10168,13 @@ const startPearlAccount = async (tokenId) => {
     // 否则会把新任务刚建的连接关掉、并把新任务状态覆盖成 stopped，表现为「停止失效、按钮变回开始洗练」。
     const stillMine = pearlAccountStopFlags.get(tokenId) === stopFlag;
     if (stillMine) pearlAccountStopFlags.delete(tokenId);
+    // ⚠️ 顺序很重要：必须先刷新背包灵贝数量、再断开连接。
+    // 之前是先 close 再 refresh，刷新时连接已经没了 → 日志连续报「WebSocket未连接」，
+    // 还要干等 role_getroleinfo 15s + 20s 两轮超时，表现为「洗练跑完后卡住、读取和刷新一直失败」
+    await refreshPearlShellForToken(tokenId, { fromQuench: true });
     if (!wasConnected && stillMine) {
       try { tokenStore.closeWebSocketConnection(tokenId); } catch (e) { /* ignore */ }
     }
-    // 洗完后刷新该账号背包灵贝数量
-    await refreshPearlShellForToken(tokenId, { fromQuench: true });
     if (stillMine && (state.status === 'connecting' || state.status === 'running')) {
       state.status = pearlStopFlag.value ? 'stopped' : 'done';
     }
@@ -10865,6 +11197,46 @@ const scheduledTasks = ref([]); // List of all scheduled tasks
 const showTaskModal = ref(false); // Control the visibility of the add/edit task modal
 const showTasksModal = ref(false); // Control the visibility of the tasks list modal
 const editingTask = ref(null); // Currently editing task
+
+// 定时任务列表搜索：仅过滤展示，不改动 scheduledTasks，也不影响上方的全局操作按钮
+const taskSearchKeyword = ref("");
+const visibleScheduledTasks = computed(() => {
+  const keyword = String(taskSearchKeyword.value || "").trim().toLowerCase();
+  const list = scheduledTasks.value || [];
+  if (!keyword) return list;
+  const tokenNameMap = new Map((tokens.value || []).map((t) => [t.id, t.name]));
+  const taskLabelMap = new Map((availableTasks || []).map((t) => [t.value, t.label]));
+  return list.filter((task) => {
+    // 功能模块 / 账号同时按 id 与中文名匹配，可直接搜「营地挑战」或某个账号名
+    const moduleNames = (task.selectedTasks || []).flatMap((id) => [
+      String(id),
+      String(taskLabelMap.get(id) || ""),
+    ]);
+    const tokenNames = (task.selectedTokens || []).flatMap((id) => [
+      String(id),
+      String(tokenNameMap.get(id) || ""),
+    ]);
+    const fields = [
+      task.name,
+      task.id,
+      task.runType,
+      task.runType === "daily" ? "每天固定时间" : "Cron表达式",
+      task.runTime,
+      task.cronExpression,
+      task.taskType === "push_map" ? "批量推图" : "",
+      task.pushStartTime,
+      task.pushStopTime,
+      task.enabled ? "启用" : "禁用",
+      ...moduleNames,
+      ...tokenNames,
+    ];
+    return fields.some((v) => String(v || "").toLowerCase().includes(keyword));
+  });
+});
+// 关闭列表弹窗时清空搜索，避免下次打开还停留在上次的过滤结果
+watch(showTasksModal, (visible) => {
+  if (!visible) taskSearchKeyword.value = "";
+});
 const showCampChallengeModal = ref(false); // 营地挑战预设弹窗（批量保存到选中账号）
 const campChallengeForm = ref({ ...DEFAULT_CAMP_CHALLENGE_SETTINGS }); // 营地挑战预设编辑表单
 const showStarChallengeModal = ref(false); // 星级挑战预设弹窗（批量保存到选中账号）
@@ -11092,6 +11464,25 @@ const startDeepSeaChallengeModal = async () => {
   );
 };
 
+// ====== 逐鹿盐山竞猜策略：默认值迁移 ======
+// 默认策略由「押高战力(power)」改为「押多助威(cheer)」：每场对阵取两队中助威数更高的一方，
+// 与「竞技大厅自动助威」按助威数择队的口径保持一致。
+// 老任务没有版本号、且策略是历史默认值 power 的，加载/保存/执行时统一迁移为 cheer；
+// 迁移后写入版本号，用户之后在界面上主动选回 power 不会被再次改掉。
+const APEX_GUESS_STRATEGY_SCHEMA_VERSION = 2;
+const APEX_GUESS_STRATEGIES = ['left', 'right', 'power', 'cheer', 'predict'];
+const normalizeApexGuessStrategy = (task) => {
+  const saved = APEX_GUESS_STRATEGIES.includes(task?.apexGuessStrategy)
+    ? task.apexGuessStrategy
+    : 'cheer';
+  const schemaVersion = Number(task?.apexGuessStrategySchemaVersion) || 1;
+  if (schemaVersion >= APEX_GUESS_STRATEGY_SCHEMA_VERSION) return { strategy: saved, schemaVersion };
+  return {
+    strategy: saved === 'power' ? 'cheer' : saved,
+    schemaVersion: APEX_GUESS_STRATEGY_SCHEMA_VERSION,
+  };
+};
+
 const taskForm = reactive({
   name: "", // Task name
   taskType: "normal", // 'normal' | 'push_map'
@@ -11184,7 +11575,13 @@ const taskForm = reactive({
   saltCupBetPick: 1, // 比赛竞猜选项: 1=主胜, 2=平局, 3=客胜
   apexGuessScheduleId: 20, // 逐鹿盐山竞猜淘汰赛局部编号: 20=64强…26=决赛（真实scheduleId=期次序号*26+局部）
   apexGuessGroupId: 1, // 逐鹿盐山竞猜期次: 0=第一期, 1=第二期, 2=第三期…
-  apexGuessStrategy: 'power', // 逐鹿盐山竞猜策略: left=全押蓝方 right=全押红方 power=押高战力 cheer=押多助威
+  apexGuessStrategy: 'cheer', // 逐鹿盐山竞猜策略: left=全押蓝方 right=全押红方 power=押高战力 cheer=押多助威（默认，与自动助威同口径）
+  apexGuessStrategySchemaVersion: APEX_GUESS_STRATEGY_SCHEMA_VERSION, // 竞猜策略配置版本（用于老任务 power→cheer 迁移）
+  apexScheduleCheer: true, // 逐鹿盐山定时：助威投票
+  apexScheduleGuess: true, // 逐鹿盐山定时：竞猜（自动择队）
+  apexScheduleClaimGuess: true, // 逐鹿盐山定时：领取竞猜奖励
+  apexScheduleClaimApex: false, // 逐鹿盐山定时：领取逐鹿奖励
+  apexScheduleCheerCount: 5, // 逐鹿盐山定时：每号助威票数（0=全部投出）
   saltRoadBattlefieldId: '', // 天宫助威战场ID（已废弃，保留兼容）
   saltRoadSide: 1, // 天宫助威方向: 1=左军, 2=右军
   saltRoadVoteCount: 1, // 天宫助威次数
@@ -11289,7 +11686,7 @@ const taskGroupDefinitions = [
   { name: 'nightmare', label: '十殿', tasks: ['batchNightmareChallengePresets', 'nightmare_draw_lottery', 'nightmare_claim_book_reward', 'nightmare_take_kill_award', 'star_drawturntable', 'batch_star_challenge'] },
   { name: 'resource', label: '资源', tasks: ['batchOpenBox', 'batchOpenBoxByPoints', 'batchOpenDiamondBox', 'batchOpenFragmentPacks', 'batchClaimBoxWeeklyRewards', 'batchClaimBoxPointReward', 'batchFish', 'batchRecruit', 'legion_storebuygoods', 'legionStoreBuySkinCoins', 'weekly_market_buy', 'weekly_market_free_gift', 'store_purchase', 'manual_buy', 'collection_exchange', 'legion_buy_red_jade', 'salt_crystal_shop_buy', 'salt_ingot_shop_buy', 'apex_buy', 'batchGenieSweep', 'batchClaimCdkReward', 'batchClaimApexRewards', 'batchSaltCupBet'] },
   { name: 'legacy', label: '功法', tasks: ['batchLegacyHangup', 'batchLegacyClaim', 'batchLegacyGiftSendEnhanced', 'batchLegacyClaimGiftTask'] },
-  { name: 'monthly', label: '月度', tasks: ['batchTopUpFish', 'batchTopUpArena', 'claim_guess_coin', 'legion_buy_store_items', 'batchSaltRoadCheer', 'batchApexGuess', 'batchApexGuessClaim'] },
+  { name: 'monthly', label: '月度', tasks: ['batchTopUpFish', 'batchTopUpArena', 'claim_guess_coin', 'legion_buy_store_items', 'batchSaltRoadCheer', 'batchApexGuess', 'batchApexGuessClaim', 'apexSchedule'] },
   // 注：原列有 batchApexCheer，但代码里并不存在该函数（助威只能通过弹窗交互完成），
   // 且 availableTasks 也没有对应项，属死条目，移除以免误导
   { name: 'consumeActivity', label: '消耗活动', tasks: ['batchConsumeActivity', 'batchClaimConsumeRewards', 'batchUseActivityItem', 'batchActivityExchange', 'batchAutumnUseItem', 'batchXuanwuClaim', 'batchXuanwuShopBuy'] },
@@ -11700,7 +12097,12 @@ const cancelTaskEdit = () => {
     taskForm.saltCupBetPick = 1;
     taskForm.apexGuessScheduleId = 20;
     taskForm.apexGuessGroupId = 1;
-    taskForm.apexGuessStrategy = 'power';
+    taskForm.apexGuessStrategy = 'cheer';
+    taskForm.apexScheduleCheer = true;
+    taskForm.apexScheduleGuess = true;
+    taskForm.apexScheduleClaimGuess = true;
+    taskForm.apexScheduleClaimApex = false;
+    taskForm.apexScheduleCheerCount = 5;
     taskForm.saltRoadBattlefieldId = '';
     taskForm.saltRoadSide = 1;
     taskForm.saltRoadVoteCount = 1;
@@ -11845,7 +12247,12 @@ const openTaskModal = () => {
   taskForm.saltCupBetPick = 1;
   taskForm.apexGuessScheduleId = 20;
   taskForm.apexGuessGroupId = 1;
-  taskForm.apexGuessStrategy = 'power';
+  taskForm.apexGuessStrategy = 'cheer';
+  taskForm.apexScheduleCheer = true;
+  taskForm.apexScheduleGuess = true;
+  taskForm.apexScheduleClaimGuess = true;
+  taskForm.apexScheduleClaimApex = false;
+  taskForm.apexScheduleCheerCount = 5;
   taskForm.saltRoadBattlefieldId = '';
   taskForm.saltRoadSide = 1;
   taskForm.saltRoadVoteCount = 1;
@@ -12058,7 +12465,19 @@ const editTask = (task) => {
     saltCupBetPick: task.saltCupBetPick !== undefined ? task.saltCupBetPick : 1,
     apexGuessScheduleId: task.apexGuessScheduleId !== undefined ? (task.apexGuessScheduleId >= 46 ? task.apexGuessScheduleId - 26 : task.apexGuessScheduleId) : 20,
     apexGuessGroupId: task.apexGuessGroupId !== undefined ? task.apexGuessGroupId : 1,
-    apexGuessStrategy: task.apexGuessStrategy || 'power',
+    // 竞猜策略：老任务的 power 视为历史默认值，按版本号统一迁移为 cheer（押多助威）
+    ...(() => {
+      const normalized = normalizeApexGuessStrategy(task);
+      return {
+        apexGuessStrategy: normalized.strategy,
+        apexGuessStrategySchemaVersion: normalized.schemaVersion,
+      };
+    })(),
+    apexScheduleCheer: task.apexScheduleCheer !== false,
+    apexScheduleGuess: task.apexScheduleGuess !== false,
+    apexScheduleClaimGuess: task.apexScheduleClaimGuess !== false,
+    apexScheduleClaimApex: task.apexScheduleClaimApex === true,
+    apexScheduleCheerCount: Math.max(0, Number(task.apexScheduleCheerCount) || 0),
     saltRoadBattlefieldId: task.saltRoadBattlefieldId || '',
     saltRoadSide: task.saltRoadSide !== undefined ? task.saltRoadSide : 1,
     saltRoadVoteCount: task.saltRoadVoteCount || 1,
@@ -12429,7 +12848,14 @@ const saveTask = () => {
     saltCupBetPick: taskForm.saltCupBetPick || 1,
     apexGuessScheduleId: taskForm.apexGuessScheduleId || 20,
     apexGuessGroupId: taskForm.apexGuessGroupId !== undefined ? taskForm.apexGuessGroupId : 1,
-    apexGuessStrategy: taskForm.apexGuessStrategy || 'power',
+    apexGuessStrategy: taskForm.apexGuessStrategy || 'cheer',
+    // 记录竞猜策略配置版本：老任务迁移过一次后，用户主动选回 power 不会被再改
+    apexGuessStrategySchemaVersion: APEX_GUESS_STRATEGY_SCHEMA_VERSION,
+    apexScheduleCheer: taskForm.apexScheduleCheer !== false,
+    apexScheduleGuess: taskForm.apexScheduleGuess !== false,
+    apexScheduleClaimGuess: taskForm.apexScheduleClaimGuess !== false,
+    apexScheduleClaimApex: taskForm.apexScheduleClaimApex === true,
+    apexScheduleCheerCount: Math.max(0, Number(taskForm.apexScheduleCheerCount) || 0),
     saltRoadBattlefieldId: taskForm.saltRoadBattlefieldId || '',
     saltRoadSide: taskForm.saltRoadSide || 1,
     saltRoadVoteCount: taskForm.saltRoadVoteCount || 1,
@@ -14907,11 +15333,9 @@ const executeManualTaskWithRecord = async (taskName, taskLabel, taskFunction) =>
     //   周年庆换皮 / 胶卷等「按子项循环执行」的功能，子项之间连接/断开频繁，
     //   历史同步版 closeWebSocketConnection 是 fire-and-forget，容易留下仍在线的账号。
     try {
-      if (typeof tokenStore.closeWebSocketConnectionAsync === "function") {
-        await Promise.allSettled(
-          availableTokens.map((id) => tokenStore.closeWebSocketConnectionAsync(id)),
-        );
-      }
+      // ✅ store 没有导出 closeWebSocketConnectionAsync（原判断恒为 false，兜底关闭实际没执行），
+      //    改走同步版（保活账号会被豁免，符合「保活不断开」的预期）
+      availableTokens.forEach((id) => tokenStore.closeWebSocketConnection(id));
     } catch (e) {
       // 关闭失败不影响任务记录收尾
     }
@@ -15812,6 +16236,19 @@ onMounted(() => {
   _componentUnmounted = false; // HMR 重新挂载时重置标志
   // 监听窗口尺寸变化，用于竞技大厅助威弹窗移动端自适应
   window.addEventListener('resize', handleApexCheerResize);
+
+  // ✅ 逐鹿盐山定时调度：常驻运行（面板只是 UI，关掉弹窗不影响定时）
+  //    第二个参数用于在有其它任务（日常批量 / 定时任务）执行时跳过本轮检测，避免并发抢占连接；
+  //    跳过不会消耗该场次，下一轮 tick 会重新判断
+  // ✅ 把调度器的关键决策（占用跳过 / 过期未执行 / 开始执行）写进页面日志，
+  //    避免「到点没反应」时只能翻控制台
+  setApexSchedulerLogger((message, type = "info") => {
+    addLog({ time: new Date().toLocaleTimeString(), message, type });
+  });
+  startApexScheduler(
+    handleApexScheduleTrigger,
+    () => isRunning.value || isScheduledTaskRunning.value,
+  );
   // 初始化防休眠支持检测
   wakeLockSupported.value = wakeLockManager.isSupported();
   const envInfo = wakeLockManager.getEnvironmentInfo();
@@ -15904,6 +16341,9 @@ watch(() => route.query.openNightmare, (val) => {
 onBeforeUnmount(() => {
   _componentUnmounted = true; // 标记组件已卸载，阻止 interval 回调继续执行
   window.removeEventListener('resize', handleApexCheerResize);
+
+  // 停止逐鹿盐山定时调度
+  stopApexScheduler();
 
   // Cleanup task scheduler intervals
   if (intervalId.value) {
@@ -16253,6 +16693,13 @@ const executeScheduledTask = async (task, options = {}) => {
     message: `=== 开始执行定时任务: ${task.name} ===`,
     type: "info",
   });
+
+  // ✅ 逐鹿盐山定时优先：若已有「到点未执行」的竞猜窗口，先把它跑完，再继续本定时任务
+  try {
+    await maybeRunApexBeforeScheduledTask(task);
+  } catch (e) {
+    /* 逐鹿异常不影响定时任务 */
+  }
 
   // ✅ 推图互斥：定时任务优先 — 到点自动暂停推图，等推图真正停下后再执行定时，结束后自动恢复
   let _pausedPushIds = [];
@@ -17523,7 +17970,8 @@ const executeScheduledTask = async (task, options = {}) => {
               let groupId = task.apexGuessGroupId !== undefined ? task.apexGuessGroupId : 1;
               // 编码规则: scheduleId = (期次-1)*26 + 局部编号
               let scheduleId = groupId * 26 + stage;
-              const strategy = task.apexGuessStrategy || 'power';
+              // 竞猜策略默认「押多助威」：每场取两队中助威数更高的一方（与自动助威同口径）
+              const strategy = normalizeApexGuessStrategy(task).strategy;
               const strategyLabels = { left: '全押蓝方', right: '全押红方', power: '押高战力', cheer: '押多助威', predict: '自动预测' };
               const scheduleLabels = { 20: '64强', 21: '32强', 22: '16强', 23: '8强', 24: '4强', 25: '季军赛', 26: '决赛' };
               addLog({
@@ -17746,6 +18194,10 @@ const executeScheduledTask = async (task, options = {}) => {
                 type: 'info',
               });
               await taskFunction(cc);
+            } else if (taskName === 'apexSchedule') {
+              // 逐鹿盐山定时：到点只做「登记」，交给常驻调度器按官方赛程窗口触发。
+              // 传入 task 对象，账号/勾选项均以本任务为准（不走面板预设）。
+              await taskFunction(task);
             } else {
               await taskFunction();
             }
@@ -18080,7 +18532,8 @@ saveTaskExecutionRecordsToStorage();
       const _finalTokens = (task.connectedTokens || task.selectedTokens || [])
         .filter(id => id && tokenStore.gameTokens.some(t => t.id === id))
         .filter(id => !_runningCaptains.has(id));
-      await Promise.allSettled(_finalTokens.map(id => tokenStore.closeWebSocketConnectionAsync(id)));
+      // ✅ store 未导出 closeWebSocketConnectionAsync（原调用恒抛 TypeError 被吞掉），改走同步版（保活豁免）
+      _finalTokens.forEach(id => tokenStore.closeWebSocketConnection(id));
     } catch (e) { /* ignore */ }
 
     // ✅ 恢复原始的 batchSettings.maxActive（确保无论成功还是失败都恢复）
@@ -18124,6 +18577,8 @@ saveTaskExecutionRecordsToStorage();
       isScheduledTaskRunning.value = false;
       currentScheduledTask = null;
       scheduledTaskStartTime = null; // ✅ 清除超时计时
+      // ✅ 逐鹿盐山定时等待中：定时任务一结束立即重判并执行（不必等下一秒 tick）
+      try { wakeApexScheduler(); } catch (_e) { /* ignore */ }
       // ✅ 推图互斥恢复：清除暂停标记，被暂停的推图会自动重连继续
       try { window._pausePushRequested = false; } catch (e) { /* ignore */ }
       try {
@@ -19827,8 +20282,11 @@ const handleToggleConnection = async (tokenId) => {
   }
   
   if (isConnected) {
-    // 断开连接
-    await tokenStore.closeWebSocketConnection(tokenId);
+    // 断开连接：手动断开属于明确意图，需关闭保活并强制断开（否则保活会拦住断开、随后还会自动连回）
+    if (tokenStore.isTokenKeepAlive?.(tokenId)) {
+      tokenStore.setTokenKeepAlive(tokenId, false);
+    }
+    await tokenStore.closeWebSocketConnection(tokenId, { force: true });
     message.success(`已断开连接`);
   } else {
     // 建立连接
@@ -20170,37 +20628,22 @@ const deleteSelectedTokens = async () => {
 };
 
 /**
- * 处理新添加的 Token：自动将其添加到所有未开启的定时任务中
- * 当用户通过任意方式（扫码、BIN、手动输入、手机号等）添加 Token 时触发
- * @param {string | string[]} newTokenId 新 Token 的 id（手机号导入可能为多个，传数组）
+ * 处理新添加的 Token：按弹窗勾选的定时任务，把本次新增的所有账号加入这些任务
+ * 多账号导入也能正确生效（ids 由调用方用「弹窗打开前快照」差集算出，不再依赖表单回传单个 id）
+ * @param {string[]} addedTokenIds 本次新增的 Token id 数组
  */
-const handleAddedToken = async (newTokenId) => {
-  // 关闭弹窗前稍作等待，确保 Token 已完全添加到列表中
-  await new Promise(resolve => setTimeout(resolve, 300));
-  
-  const latestTokens = tokens.value;
-  let targetTokenIds = [];
+const handleAddedToken = (addedTokenIds) => {
+  // 归一化为 id 数组
+  const targetTokenIds = Array.isArray(addedTokenIds)
+    ? addedTokenIds.filter(Boolean)
+    : (addedTokenIds ? [addedTokenIds] : []);
 
-  // 归一化为 id 数组（兼容单 id、数组、undefined 三种情况）
-  if (Array.isArray(newTokenId)) {
-    targetTokenIds = newTokenId.filter(Boolean);
-  } else if (newTokenId) {
-    targetTokenIds = [newTokenId];
-  }
-
-  // 如果没有提供 token ID，尝试获取最后添加的一个（兼容旧表单不返回 id 的情况）
-  if (targetTokenIds.length === 0 && latestTokens.length > 0) {
-    const lastToken = latestTokens[latestTokens.length - 1];
-    if (lastToken) {
-      targetTokenIds = [lastToken.id];
-    }
-  }
-  
   if (targetTokenIds.length === 0) {
     console.log('未识别新添加的 Token，跳过自动添加到定时任务');
     return;
   }
-  
+
+  const latestTokens = tokens.value;
   const tokensToAdd = targetTokenIds
     .map(id => latestTokens.find(t => t.id === id))
     .filter(Boolean);
@@ -20208,48 +20651,52 @@ const handleAddedToken = async (newTokenId) => {
     console.warn(`找不到 Token: ${targetTokenIds.join(', ')}`);
     return;
   }
-  
-  // ✅ 只在定时任务存在时才处理
-  if (scheduledTasks.value.length === 0) {
-    console.log('没有定时任务，跳过自动添加');
+
+  // 弹窗中勾选的定时任务（默认全选已开启任务，用户可取消勾选）
+  const targetTaskIds = [...(addTokenTaskIds.value || [])];
+  if (targetTaskIds.length === 0) {
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: `未勾选任何定时任务，新账号（${tokensToAdd.map(t => t.name).join('、')}）未加入定时任务`,
+      type: "warning"
+    });
     return;
   }
-  
-  let updatedCount = 0;
-  for (const task of scheduledTasks.value) {
-    // 跳过已关闭的任务
-    if (!task.enabled) continue;
-    
-    if (!task.selectedTokens) {
-      task.selectedTokens = [];
-    }
-    
+
+  const targetTasks = (scheduledTasks.value || []).filter(t => targetTaskIds.includes(t.id));
+  if (targetTasks.length === 0) {
+    console.log('没有匹配的定时任务，跳过自动添加');
+    return;
+  }
+
+  let affectedTasks = 0;
+  let totalAdditions = 0;
+  for (const task of targetTasks) {
+    if (!task.selectedTokens) task.selectedTokens = [];
+    let taskAdded = 0;
     for (const tokenToAdd of tokensToAdd) {
-      // 检查该 token 是否已在任务中
-      const alreadyExists = task.selectedTokens.includes(tokenToAdd.id);
-      if (alreadyExists) {
-        continue; // 已经在列表中，跳过
-      }
-      
-      // 将新 Token 添加到该定时任务
+      if (task.selectedTokens.includes(tokenToAdd.id)) continue;
       task.selectedTokens.push(tokenToAdd.id);
+      taskAdded++;
+      totalAdditions++;
+    }
+    if (taskAdded > 0) {
+      affectedTasks++;
       addLog({
         time: new Date().toLocaleTimeString(),
-        message: `定时任务「${task.name}」自动添加了账号：${tokenToAdd.name}`,
+        message: `定时任务「${task.name}」自动添加了 ${taskAdded} 个账号`,
         type: "info"
       });
-      updatedCount++;
     }
   }
-  
-  // 保存修改后的定时任务
-  if (updatedCount > 0) {
+
+  if (totalAdditions > 0) {
     saveScheduledTasks();
-    message.success(`已将 ${tokensToAdd.length} 个新账号添加到 ${updatedCount} 个定时任务中`);
+    message.success(`已将 ${tokensToAdd.length} 个新账号加入 ${affectedTasks} 个定时任务`);
   } else {
     addLog({
       time: new Date().toLocaleTimeString(),
-      message: `新账号（${tokensToAdd.map(t => t.name).join('、')}）未添加到任何定时任务（所有任务已包含或已关闭）`,
+      message: `新账号（${tokensToAdd.map(t => t.name).join('、')}）未加入任何定时任务（目标任务已包含或不存在）`,
       type: "warning"
     });
   }
@@ -20262,6 +20709,13 @@ const addTokenImportMethod = ref("singlebin");
 // 添加 Token 弹窗：导入后加入分组（与分组管理同一份 tokenGroups）
 const addTokenGroupIds = ref([]);
 const addTokenSnapshotIds = ref(new Set());
+// 添加 Token 弹窗：导入后加入哪些定时任务（勾选；默认勾选全部已开启任务，可取消勾选）
+const addTokenTaskIds = ref([]);
+// 定时任务勾选区默认收起：任务多时不再挤占导入表单的可视高度（勾选状态不受收起影响）
+const addTokenTaskCollapsed = ref(true);
+const addTokenEnabledTaskCount = computed(
+  () => (scheduledTasks.value || []).filter((t) => t.enabled).length,
+);
 const addTokenGroupOptions = computed(() =>
   (tokenGroups.value || []).map((group) => ({
     label: `${group.name} (${tokenStore.getValidGroupTokenIds(group.id).length})`,
@@ -20289,21 +20743,31 @@ const applyGroupsToNewTokens = (groupIdsRef, snapshotRef) => {
   return addedTokens.length;
 };
 
-/** 添加 Token 成功：先按所选分组入组，再沿用原有「自动加入定时任务」逻辑 */
+/** 添加 Token 成功：先按所选分组入组，再按勾选把新账号加入对应定时任务 */
 const handleAddTokenOk = (newTokenId) => {
-  applyGroupsToNewTokens(addTokenGroupIds, addTokenSnapshotIds);
+  // 用弹窗打开前的快照差集算出本次新增的所有账号（修复多账号导入只加最后一个的 bug）
+  const before = addTokenSnapshotIds.value || new Set();
+  const addedTokens = (tokens.value || []).filter((token) => !before.has(token.id));
+  applyGroupsToNewTokens(addTokenGroupIds, addTokenSnapshotIds); // 内部会清空快照
   showAddTokenModal.value = false;
-  handleAddedToken(newTokenId);
+  handleAddedToken(addedTokens.map((t) => t.id), newTokenId);
 };
 
 // 打开弹窗时记录账号快照，用于识别本次新增的账号
 watch(showAddTokenModal, (visible) => {
   if (visible) {
     addTokenSnapshotIds.value = new Set((tokens.value || []).map((token) => token.id));
+    // 默认勾选全部「已开启」的定时任务（保留原来的「加入全部任务」行为，用户可手动取消勾选）
+    addTokenTaskIds.value = (scheduledTasks.value || [])
+      .filter((t) => t.enabled)
+      .map((t) => t.id);
+    // 每次打开都回到「收起」状态（勾选结果不受影响，摘要里可见已选数量）
+    addTokenTaskCollapsed.value = true;
     return;
   }
   addTokenGroupIds.value = [];
   addTokenSnapshotIds.value = new Set();
+  addTokenTaskIds.value = [];
 });
 
 // 打开添加Token弹窗（替代跳转）
@@ -20828,15 +21292,27 @@ const clearLogs = () => {
   message.success("日志已清空");
 };
 
+// 连接握手失败后的快速失败缓冲：连接层报错/断开后不立刻判失败，
+// 留一点时间给「内部重连/延迟到达的 connected」，避免误杀
+const CONNECT_FAIL_FAST_GRACE_MS = 2000;
 const waitForConnection = async (
   tokenId,
   timeout = batchSettings.connectionTimeout,
 ) => {
   const start = Date.now();
+  let failedSince = 0;
   while (Date.now() - start < timeout) {
     const status = tokenStore.getWebSocketStatus(tokenId);
     if (status === "connected") return true;
-    await new Promise((r) => setTimeout(r, 500));
+    // ✅ 快速失败：连接已明确报错（error）或已被关闭（disconnected）时不再空等到超时，
+    //    否则握手立刻失败也要干等 connectionTimeout（默认 30s），用户感知就是「卡 30 秒才刷新 Token 重连」
+    if (status === "error" || status === "disconnected") {
+      if (!failedSince) failedSince = Date.now();
+      if (Date.now() - failedSince >= CONNECT_FAIL_FAST_GRACE_MS) return false;
+    } else {
+      failedSince = 0; // 状态回到 connecting/connecting 等中间态 → 重新计时
+    }
+    await new Promise((r) => setTimeout(r, 200));
   }
   return false;
 };
@@ -21023,10 +21499,12 @@ const claimRetryPlanForTab = (plan) => {
 const CONNECTION_RETRY_ERROR_PATTERNS = [
   "WebSocket连接失败",
   "连接超时",
+  "握手失败", // ✅ 连接层已明确报错/断开（2 秒内快速失败），同样按可补跑处理
   "创建WebSocket客户端失败",
   "重连失败",
   "请求超时", // ✅ 命令级超时（如 bottlehelper_start 10000ms）也进入补跑队列，避免偶发抖动直接判账号失败
   "等待连接槽位超时", // ✅ 并发排队等不到槽位（并发打满/槽位释放异常）不是账号本身的问题，冷却后重试通常能连上
+  "400340", // ✅ 服务端限流：补跑时建连会消费「待重建连接」标记换 IP，冷却后重试才有意义
   "other login", // ✅ 被顶号：上号优先下按「等待重连」延后补跑
   "账号在其它地方登录",
 ];
@@ -21572,13 +22050,18 @@ const runStreaming = async (tokenIds, processFn, maxConcurrent) => {
       for (const tokenId of tokenIds) {
         if (connectionRetryRegistry.has(tokenId)) continue; // 已登记过（含直接抛出的连接错误）
         if (tokenStatus.value[tokenId] === "completed") continue; // 本轮已跑完，不需要补跑
-        const rec = tokenStore.getLastTimeoutError?.(tokenId);
+        // ✅ 不用可选调用 a?.()：打包混淆后可选调用语义会丢失，未定义时直接抛 "is not a function"
+        const rec = typeof tokenStore.getLastTimeoutError === "function"
+          ? tokenStore.getLastTimeoutError(tokenId)
+          : null;
         const reasonText = String(tokenFailReasons.value?.[tokenId] || "");
         const timedOut = (rec && rec.at > Date.now() - 30 * 60 * 1000) || reasonText.includes("请求超时");
         if (!timedOut) continue;
         registerConnectionRetry(tokenId, `请求超时: ${rec?.cmd || "命令超时"}`);
         // 消费掉该记录，避免同一条超时在多个功能模块里被反复登记
-        tokenStore.clearLastTimeoutError?.(tokenId);
+        if (typeof tokenStore.clearLastTimeoutError === "function") {
+          tokenStore.clearLastTimeoutError(tokenId);
+        }
       }
     }
     if (isTopLevel) await retryConnectionFailedAccounts(processFn, effectiveMaxConcurrent);
@@ -21708,6 +22191,24 @@ const runPass = async (tokenIds, processFn, effectiveMaxConcurrent) => {
   }
 };
 
+// 「待重建连接」标记已下沉到 proxyPool（routeSwitchPending）：
+// 400340 检测挂到 tokenStore 命令层后，所有任务路径（批量/定时/挂机/闯关）都能打标记，
+// 本页 ensureConnection 通过 consumeRouteSwitchPending() 消费标记并强制重建连接换 IP。
+
+/**
+ * 该账号是否「应走代理、但当前连接是直连」——需要强制重建连接才能换到代理出口。
+ * 场景：定时任务触发时会话里已有旧连接（保活 / 上一轮残留），ensureConnection 若直接复用
+ * 就会跳过代理分配（手动执行因连接已被上轮收尾断开，所以表现正常）。
+ * 仅当代理启用、池中有可用出口、隧道可用时才判定，避免无谓重建。
+ */
+const needsProxyRebuild = async (tokenId) => {
+  if (!proxyEnabled.value) return false;
+  if (aliveProxies().length === 0) return false; // 无可用出口，重建也换不到代理
+  if (proxyDirectFirst.value && !isProxyRouteForced(tokenId)) return false; // 直连优先且未标记 → 直连是预期行为
+  if (isProxied(tokenId)) return false; // 当前连接已走代理
+  return await isTunnelAlive();
+};
+
 const ensureConnection = async (tokenId, maxRetries = 3, skipSlot = false) => {
   // ✅ 防止顶号模式：上号优先时不做「刷新 Token 强连」，失败 3 次即停手交给补跑队列
   const accountPriority = isAccountPriorityMode();
@@ -21740,7 +22241,8 @@ const ensureConnection = async (tokenId, maxRetries = 3, skipSlot = false) => {
         // ✅ 防止顶号「上号优先」：该连接不是任务建立的（手动连接 / 其它入口），
         //    直接复用会和手动操作抢同一个 WS，也更容易互相顶号；
         //    先断开，再由任务自己建立独立连接。任务自己建的连接（origin=batch）正常复用。
-        if (accountPriority && connection.origin !== 'batch') {
+        // ✅ 保活账号：连接由用户保持，无论 origin 都直接复用，避免任务把它断开重连（反复顶号）
+        if (accountPriority && connection.origin !== 'batch' && !tokenStore.isTokenKeepAlive?.(tokenId)) {
           addLog({
             time: new Date().toLocaleTimeString(),
             message: `🔌 上号优先：检测到 ${latestToken.name || tokenId} 为手动连接，先断开该连接再由任务重新连接`,
@@ -21748,14 +22250,33 @@ const ensureConnection = async (tokenId, maxRetries = 3, skipSlot = false) => {
           });
           tokenStore.closeWebSocketConnection(tokenId);
           await new Promise((resolve) => setTimeout(resolve, 500));
+        } else if (consumeRouteSwitchPending(tokenId)) {
+          // ✅ 400340 换 IP：该账号被标记为需换出口 IP（tokenStore 命令层 / 批量 runner 打标），
+          //    必须重建连接才能换到新 IP。不能直接 return true 复用旧连接
+          //    （旧连接 = 同一个被限流的出口 IP）。这里不 return，
+          //    落到下方统一「关闭旧连接 → 重新建连」，重建时会分配新代理。
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `🔁 ${latestToken.name || tokenId} 命中400340需更换出口IP，重建连接以切换代理`,
+            type: 'info',
+          });
+        } else if (await needsProxyRebuild(tokenId)) {
+          // ✅ 应走代理但旧连接是直连（定时任务复用保活/残留连接时最常见）：
+          //    不 return，落到下方「关闭旧连接 → 重新建连」，重建时才会分配代理出口，
+          //    与手动执行（连接已被上轮收尾断开、必然重建）表现一致。
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `🔌 ${latestToken.name || tokenId} 旧连接未走代理，重建连接以切换代理出口`,
+            type: 'info',
+          });
         } else {
           return true;
         }
       }
 
-      // 先关闭可能存在的旧连接
+      // 先关闭可能存在的旧连接（这是"建新连接前清理"，属强制场景，忽略保活）
       if (connection) {
-        tokenStore.closeWebSocketConnection(tokenId);
+        tokenStore.closeWebSocketConnection(tokenId, { force: true });
         // 等待一小段时间确保连接完全关闭
         await new Promise(resolve => setTimeout(resolve, 500));
       }
@@ -21793,7 +22314,12 @@ const ensureConnection = async (tokenId, maxRetries = 3, skipSlot = false) => {
         return true;
       }
 
-      throw new Error('连接超时');
+      // ✅ 区分「握手已被明确拒绝/断开」与「一直卡在 connecting 没等到结果」：
+      //    waitForConnection 对前者 2 秒内就快速返回 false，再按 30s/60s 阶梯空等毫无意义，
+      //    日志却一律写「连接超时」，会让人误以为是连接超时设置太小、快速失败没生效
+      const finalStatus = tokenStore.getWebSocketStatus(tokenId);
+      const handshakeRejected = finalStatus === 'error' || finalStatus === 'disconnected';
+      throw new Error(handshakeRejected ? `握手失败(${finalStatus})` : '连接超时');
 
     } catch (error) {
       lastError = error;
@@ -21889,9 +22415,13 @@ const ensureConnection = async (tokenId, maxRetries = 3, skipSlot = false) => {
         // 服务器响应慢 / 本地网络差时把连接超时调大，重试前的冷却也同步拉长；
         // 反之调小（最低 1 秒）就能快速重试，不再写死 30 秒 / 1 分钟 / 3 分钟
         const connectTimeout = Math.max(1000, Number(batchSettings?.connectionTimeout) || 30000);
-        // 阶梯退避：第1次 1×、第2次 2×、第3次及以上 3× 连接超时
+        // ✅ 握手被明确拒绝/断开时连接层已经 2 秒内判失败，用短冷却（2s/4s）让 3 次重试几秒内跑完，
+        //    不再白等 30.5s + 59.1s；只有一直停在 connecting 的「真超时」才按 1×/2×/3× 连接超时阶梯冷却
+        const handshakeRejected = /^握手失败/.test(String(error?.message || ''));
         const retryFactor = retryCount === 1 ? 1 : retryCount === 2 ? 2 : 3;
-        let waitTime = connectTimeout * retryFactor;
+        let waitTime = handshakeRejected
+          ? Math.min(4000, 2000 * retryCount)
+          : connectTimeout * retryFactor;
         // ✅ 抖动随机化（±5%）：原本 ±25% 让相同设置每次等的时间差最大能到 ±7.5s（30000×25%），
         //    用户明显感觉「连接失败单独重试时间像是随机的」；改为 ±5% 后相同设置重试时间
         //    基本贴合 connectionTimeout × retryFactor，可预测且仍能错开几十个账号的洪峰
@@ -22762,6 +23292,8 @@ const taskFunctionMap = {
   batchApexGuess,
   batchApexGuessClaim,
   batchSaltRoadCheer,
+  // 逐鹿盐山定时：懒加载（runApexScheduleTask 定义在本文件更下方，避免 TDZ）
+  apexSchedule: (task) => runApexScheduleTask(task),
   // tasksHangUp 函数
   batchLegionSignup,
   batchClubSignup,
@@ -24127,7 +24659,8 @@ const batchNightmareChallengePresets = async (silent, taskRecordIndex = -1) => {
       // 未成功启动后台战斗（任何提前 return 路径）才断开队长连接；
       // 成功启动后由 NightmareAutoBattleService._dismissRoom 负责断开，避免中断正在进行的后台战斗。
       if (!battleStarted) {
-        try { await tokenStore.closeWebSocketConnectionAsync(captainTokenId); } catch (e) {}
+        // ✅ store 未导出 closeWebSocketConnectionAsync，用同步版强制断开（战斗未启动，属强制清理）
+        try { tokenStore.closeWebSocketConnection(captainTokenId, { force: true }); } catch (e) {}
       }
     }
   };
@@ -24798,9 +25331,28 @@ const startBatch = async () => {
         if (runnerResult?.has400340Error) {
           retry400340Tokens.push(tokenId);
           tokenStatus.value[tokenId] = "waiting_retry";
+          // ✅ 第一轮就切换出口 IP：400340 说明当前出口已被限流，
+          //    若不在此处标记，重试时 ensureConnection 会复用旧连接（同一出口 IP）再撞一次限流，
+          //    白白浪费一轮重试。这里只打标记（不立即断连接，避免打断后续活跃度刷新等收尾），
+          //    由 ensureConnection 在重试建连时强制重建 → 分配新代理 → 真正换 IP。
+          let switchHint = "";
+          try {
+            // ✅ 统一入口（proxyPool.handle400340ForToken）：切路由 + 打「待重建连接」标记，
+            //    内部已含 proxyEnabled 判断与 60s 节流（节流中也会补标记，保证重建连不漏）
+            const switched = handle400340ForToken(tokenId);
+            if (switched) {
+              if (switched.mode === "switch-proxy") {
+                switchHint = `，已避开出口IP ${switched.proxy}，重试时将经新 IP 重建连`;
+              } else if (switched.noProxy) {
+                switchHint = "，已标记为经代理执行（但代理池暂无「已验证可用」的代理，请先点「全测试」），否则仍会直连";
+              } else {
+                switchHint = "，已切换为经代理执行，重试时将经代理重建连";
+              }
+            }
+          } catch (e) { /* 切换失败不阻断重试 */ }
           addLog({
             time: new Date().toLocaleTimeString(),
-            message: `⚠️ ${token.name} 遇到400340服务器错误，已加入重试队列（等待第一批完成后重试）`,
+            message: `⚠️ ${token.name} 遇到400340服务器错误，已加入重试队列（等待第一批完成后重试）${switchHint}`,
             type: "warning",
           });
         }
@@ -24929,13 +25481,18 @@ const startBatch = async () => {
 
       // 启动执行（不等待完成）
       const promise = (async () => {
+        // ✅ 超时定时器句柄提升到 try 之外：任务正常结束后在 finally 中真正 clearTimeout，
+        //    否则定时器会一直挂到超时点（默认 30 分钟）才释放，白占着闭包（批量场景每个账号一个）
+        let _accountTimeoutId = null;
         try {
           await Promise.race([
             executeTokenRolling(nextTokenId),
-            new Promise((_, reject) => setTimeout(() =>
-              reject(new Error(`单账号执行超时（${TOKEN_EXECUTION_TIMEOUT / 60000}分钟）`)),
-              TOKEN_EXECUTION_TIMEOUT
-            ))
+            new Promise((_, reject) => {
+              _accountTimeoutId = setTimeout(() =>
+                reject(new Error(`单账号执行超时（${TOKEN_EXECUTION_TIMEOUT / 60000}分钟）`)),
+                TOKEN_EXECUTION_TIMEOUT
+              );
+            })
           ]);
         } catch (timeoutErr) {
           const token = tokens.value.find((t) => t.id === nextTokenId);
@@ -24959,6 +25516,9 @@ const startBatch = async () => {
           }
           tokenStore.closeWebSocketConnection(nextTokenId);
           lastTaskExecution = Date.now();
+        } finally {
+          // ✅ 清理超时定时器：任务正常结束也必须清掉，否则定时器挂到超时点才释放
+          if (_accountTimeoutId) { clearTimeout(_accountTimeoutId); _accountTimeoutId = null; }
         }
       })();
 
@@ -25041,6 +25601,35 @@ const startBatch = async () => {
           });
 
           await ensureConnection(tokenId, 3, true); // skipSlot=true，由滚动执行控制并发
+
+          // ✅ 换 IP 实况确认：switchRouteFor400340 返回的是「意图换 IP」，
+          //    但当代理池可用出口不足时（如只有 1 个已验证可用的代理），
+          //    assignProxyFor 的 avoid 过滤会退回原候选 → 实际仍是同一个被限流的 IP。
+          //    这里用「本轮实际分配到的代理」与「需避开的 IP 列表」比对，如实告知用户，
+          //    避免出现「日志显示已更换 IP、实际出口没变」的假成功。
+          try {
+            const curProxy = getAssignedProxyFor(tokenId);
+            const avoided = getAvoidedProxies(tokenId);
+            const aliveCount = aliveProxies().length;
+            if (!curProxy && isProxyRouteForced(tokenId)) {
+              // ✅ 应走代理却回退直连：assignProxyFor 拿不到代理
+              //    （没有已验证可用的代理，或单 IP 活跃连接数已达上限），
+              //    wrapWithProxyTunnel 会静默回退直连 → 该账号等于没被切换成功。
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `⚠️ ${token.name} 本应走代理但回退直连（代理池当前 ${aliveCount} 个已验证可用代理，可能全部达到单 IP 连接数上限），请增加可用代理或调高「单 IP 安全连接数」`,
+                type: "warning",
+              });
+            } else if (curProxy && avoided.length && avoided.includes(curProxy.url)) {
+              // ✅ 走了代理，但分到的还是之前被限流的那些 IP（可用出口不足时会退回原候选）
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `⚠️ ${token.name} 实际仍在使用被限流的出口 IP ${curProxy.url}（代理池当前仅 ${aliveCount} 个已验证可用代理，可用出口不足无法换 IP），请在代理池面板添加/验证更多可用代理`,
+                type: "warning",
+              });
+            }
+          } catch (e) { /* 确认失败不阻断重试 */ }
+
           await new Promise((r) => setTimeout(r, 2000));
 
           const retryRunner = new DailyTaskRunner(tokenStore, {
@@ -25056,9 +25645,38 @@ const startBatch = async () => {
           if (retryResult?.has400340Error) {
             stillFailed.push(tokenId);
             tokenStatus.value[tokenId] = "waiting_retry";
+            // 重试仍遇 400340 限流：切换下一个代理出口 IP，下一轮重试走新链路
+            // （仅在代理池启用且有可用代理时生效；切换标记在下次 ensureConnection 建连时落地）
+            let switchedInfo = "";
+            if (!proxyEnabled.value) {
+              switchedInfo = "（代理池未启用，无法换 IP；400340 为服务器限流，请先启用代理池并配置可用代理）";
+            } else {
+              try {
+                const switched = handle400340ForToken(tokenId);
+                if (switched) {
+                  // ✅ 换 IP 必须重建连接才生效：400340 是任务执行中途的限流错误，此时 WS 仍 connected；
+                  //    下一轮 ensureConnection 若复用旧连接，出口 IP 没变、400340 必然照旧。
+                  //    统一入口内部已打「待重建连接」标记（含 60s 节流），由 ensureConnection
+                  //    在建连时强制重建并分配新代理。
+                  if (switched.mode === "switch-proxy") {
+                    switchedInfo = `已更换代理出口IP（避开 ${switched.proxy}），下一轮将重建连走新 IP`;
+                  } else if (switched.noProxy) {
+                    switchedInfo = "已标记为经代理执行，但代理池暂无「已验证可用」的代理（请先点「全测试」），否则仍会直连";
+                  } else {
+                    switchedInfo = "已切换为经代理执行，下一轮将重建连走代理";
+                  }
+                } else if (aliveProxies().length === 0) {
+                  switchedInfo = "（代理池已启用但无「已验证可用」的代理，无法换 IP；请先在代理池面板点「全测试」让代理标记为可用）";
+                } else {
+                  switchedInfo = "（无其它可用出口IP可切换，可能隧道未运行，或代理已全部被限流）";
+                }
+              } catch (e) {
+                switchedInfo = `（切换代理异常：${e?.message || e}）`;
+              }
+            }
             addLog({
               time: new Date().toLocaleTimeString(),
-              message: `⚠️ ${token.name} 重试后仍有400340错误`,
+              message: `⚠️ ${token.name} 重试后仍有400340限流${switchedInfo}，下一轮将换链路重试`,
               type: "warning",
             });
           } else {
@@ -25097,13 +25715,17 @@ const startBatch = async () => {
           retryActiveTokens.add(nextTokenId);
 
           const promise = (async () => {
+            // ✅ 超时定时器句柄提升到 try 之外，结束后在 finally 中清理（避免挂到超时点占着闭包）
+            let _retryTimeoutId = null;
             try {
               await Promise.race([
                 executeRetryTokenRolling(nextTokenId),
-                new Promise((_, reject) => setTimeout(() =>
-                  reject(new Error(`重试执行超时（${TOKEN_EXECUTION_TIMEOUT / 60000}分钟）`)),
-                  TOKEN_EXECUTION_TIMEOUT
-                ))
+                new Promise((_, reject) => {
+                  _retryTimeoutId = setTimeout(() =>
+                    reject(new Error(`重试执行超时（${TOKEN_EXECUTION_TIMEOUT / 60000}分钟）`)),
+                    TOKEN_EXECUTION_TIMEOUT
+                  );
+                })
               ]);
             } catch (timeoutErr) {
               const token = tokens.value.find((t) => t.id === nextTokenId);
@@ -25116,6 +25738,9 @@ const startBatch = async () => {
               });
               tokenStore.closeWebSocketConnection(nextTokenId);
               lastTaskExecution = Date.now();
+            } finally {
+              // ✅ 清理超时定时器（重试正常结束也要清）
+              if (_retryTimeoutId) { clearTimeout(_retryTimeoutId); _retryTimeoutId = null; }
             }
           })();
 
@@ -25394,9 +26019,8 @@ const sortByActivityAfterDailyTask = async () => {
     //   任务函数内部多使用同步版 closeWebSocketConnection（fire-and-forget），
     //   批量结束后可能仍有账号在线数秒；这里 await 异步关闭覆盖所有选中账号。
     try {
-      await Promise.allSettled(
-        selectedTokens.value.map((id) => tokenStore.closeWebSocketConnectionAsync(id)),
-      );
+      // ✅ 同上：store 未导出 async 版，改走同步版（保活账号按预期保持连接）
+      selectedTokens.value.forEach((id) => tokenStore.closeWebSocketConnection(id));
     } catch (e) {}
   }
 };
@@ -25435,12 +26059,399 @@ try {
   /* 自检失败不影响主流程 */
 }
 
+// ====== 逐鹿盐山定时调度（官方赛程驱动） ======
+/**
+ * 竞技大厅自动助威：
+ * 探测当前活跃期次 → 拉取可助威俱乐部 → 选中助威数最高的队伍 → 把当前账号持有的助威币全部投出
+ */
+const runAutoApexCheer = async (voteCount = 0, maxConcurrent = 0) => {
+  if (selectedTokens.value.length === 0) return { ok: false, message: "未选择账号" };
+  await detectCurrentApexRound();
+  // ✅ 跨所有分组搜索，自动选中「助威数最多」的队伍（apexVoteList 已按 cheerCnt 降序排列）
+  await fetchApexVoteList(true);
+  const top = apexVoteList.value?.[0];
+  if (!top?.teamId) return { ok: false, message: "无可助威队伍（列表为空或全部出局）" };
+  selectedApexTeamId.value = top.teamId;
+  // ✅ 0 = 全部投票；>0 = 每个账号只投指定数量（剩余票数保留）
+  const perAccountCount = Math.max(0, Number(voteCount) || 0);
+  apexVoteCount.value = perAccountCount;
+  addLog({
+    time: new Date().toLocaleTimeString(),
+    message: `🗳 自动选择助威对象：${top.name || top.clubName || top.teamId}（助威数 ${Number(top.cheerCnt) || 0}），每号投 ${perAccountCount > 0 ? `${perAccountCount} 票` : "全部票"}`,
+    type: "info",
+  });
+  await applyApexVoteCore(maxConcurrent);
+  return {
+    ok: true,
+    teamId: top.teamId,
+    teamName: top.name || top.clubName || "",
+    cheerCnt: Number(top.cheerCnt) || 0,
+    voteCount: perAccountCount,
+  };
+};
+
+/**
+ * 逐鹿盐山自动竞猜（按助威数择队，已分胜负的场次跳过）
+ * @param {number} scheduleId 赛程ID（赛程表 id，= groupId*26 + 局部编号）
+ * @param {number} groupId 期次（0 = 第一期）
+ */
+const runScheduledApexGuess = async (scheduleId, groupId, { maxConcurrent = 0 } = {}) => {
+  const stat = { ok: false, guessed: 0, skipped: 0, message: "" };
+  if (selectedTokens.value.length === 0) { stat.message = "未选择账号"; return stat; }
+  if (!scheduleId) { stat.message = "缺少赛程ID"; return stat; }
+
+  const fetchTokenId = selectedTokens.value[0];
+  const fetchToken = tokens.value.find((t) => t.id === fetchTokenId);
+  if (!fetchToken) { stat.message = "账号不存在"; return stat; }
+
+  let ready = tokenStore.getWebSocketStatus(fetchTokenId) === "connected";
+  if (!ready) {
+    tokenStore.createWebSocketConnection(fetchTokenId, fetchToken.token, fetchToken.wsUrl);
+    ready = await waitForConnection(fetchTokenId);
+  }
+  if (!ready) { stat.message = "账号连接超时"; return stat; }
+
+  const teamIds = [];
+  const seen = new Set();
+  let guessIdx = 0;
+  for (let page = 0; page < 40; page++) {
+    const res = await tokenStore.sendMessageWithPromise(fetchTokenId, "apex_getguesslist", { scheduleId, groupId, idx: guessIdx }, 5000);
+    const list = res?.apexGuessList;
+    if (!Array.isArray(list) || list.length === 0) break;
+    for (const pair of list) {
+      if (!Array.isArray(pair) || pair.length < 2) continue;
+      const [left, right] = pair;
+      if (apexPairResolved(left, right)) { stat.skipped++; continue; }
+      const leftCheer = Number(left?.cheerCnt);
+      const rightCheer = Number(right?.cheerCnt);
+      if (!Number.isFinite(leftCheer) || !Number.isFinite(rightCheer) || leftCheer === rightCheer) continue;
+      const picked = rightCheer > leftCheer ? right?.teamId : left?.teamId;
+      if (picked && !seen.has(picked)) { seen.add(picked); teamIds.push(picked); }
+    }
+    if (res?.last === true) break;
+    guessIdx += 5;
+  }
+
+  const concurrency = maxConcurrent > 0 ? maxConcurrent : (batchSettings.maxActive || 5);
+  if (teamIds.length === 0) {
+    stat.ok = true;
+    stat.message = `无可下注场次（已结束跳过 ${stat.skipped} 场）`;
+    return stat;
+  }
+  await batchApexGuess(scheduleId, teamIds, concurrency, groupId);
+  stat.ok = true;
+  stat.guessed = teamIds.length;
+  stat.message = `已下注 ${teamIds.length} 场`;
+  return stat;
+};
+
+/** 定时触发的实际执行步骤（已处于「预设账号」上下文） */
+const runApexScheduleSteps = async (win, options, cheerCountOverride, maxConcurrent = 0) => {
+  const done = [];
+  const failed = [];
+
+  // 并发数：任务级显式传入优先，否则全局设置
+  const concurrency = maxConcurrent > 0 ? maxConcurrent : (batchSettings.maxActive || 5);
+  // 本次勾选的执行动作总数（助威/竞猜/领竞猜奖励/领逐鹿奖励），作为完成记录的「总数」维度
+  const actionTotal = ["cheer", "guess", "claimGuess", "claimApex"].filter((k) => options[k]).length;
+
+  // ✅ 任务完成情况记录：赛程窗口真正执行时才写入一条（登记阶段不写）
+  const taskLabel = "逐鹿盐山定时";
+  const taskStartTime = Date.now();
+  const recordIndex = taskExecutionRecords.value.push({
+    name: taskLabel,
+    startTime: taskStartTime,
+    endTime: null,
+    elapsedStr: null,
+    status: 'running',
+    totalAccounts: actionTotal,
+    successCount: 0,
+    failCount: 0,
+    runningCount: actionTotal,
+    progressPercent: 0,
+  }) - 1;
+
+  // ✅ 临时把任务级并发覆盖到全局，让 batchApexGuessClaim / batchClaimApexRewards 内部
+  //    也能读到正确并发数（它们无 maxConcurrent 参数，只读 batchSettings.maxActive）
+  const prevMaxActive = batchSettings.maxActive;
+  if (maxConcurrent > 0) batchSettings.maxActive = maxConcurrent;
+
+  try {
+    if (options.cheer) {
+      try {
+        const cheerCnt = Number.isFinite(Number(cheerCountOverride)) && Number(cheerCountOverride) >= 0
+          ? Number(cheerCountOverride)
+          : getApexSchedulerCheerCount();
+        const r = await runAutoApexCheer(cheerCnt, concurrency);
+        if (r.ok) {
+          const cntLabel = r.voteCount > 0 ? `每号${r.voteCount}票` : "全部票";
+          const nameLabel = r.teamName ? `${r.teamName}` : "";
+          const cheerLabel = r.cheerCnt ? `助威数${r.cheerCnt}` : "";
+          done.push(`助威(${[nameLabel, cheerLabel, cntLabel].filter(Boolean).join("·")})`);
+        } else {
+          failed.push(`助威: ${r.message}`);
+        }
+      } catch (e) {
+        failed.push(`助威: ${e?.message || e}`);
+      }
+    }
+
+    if (options.guess) {
+      try {
+        const r = await runScheduledApexGuess(win.id, win.groupId, { maxConcurrent: concurrency });
+        if (r.ok) done.push(`竞猜(${r.message})`);
+        else failed.push(`竞猜: ${r.message}`);
+      } catch (e) {
+        failed.push(`竞猜: ${e?.message || e}`);
+      }
+    }
+
+    if (options.claimGuess) {
+      try {
+        await batchApexGuessClaim();
+        done.push("领竞猜奖励");
+      } catch (e) {
+        failed.push(`领竞猜奖励: ${e?.message || e}`);
+      }
+    }
+
+    if (options.claimApex) {
+      try {
+        await batchClaimApexRewards();
+        done.push("领逐鹿奖励");
+      } catch (e) {
+        failed.push(`领逐鹿奖励: ${e?.message || e}`);
+      }
+    }
+  } finally {
+    // 恢复全局并发，避免影响后续其它任务
+    batchSettings.maxActive = prevMaxActive;
+  }
+
+  // ✅ 更新任务完成情况记录
+  const taskElapsed = Date.now() - taskStartTime;
+  const taskElapsedStr = taskElapsed >= 60000
+    ? `${Math.floor(taskElapsed / 60000)}分${Math.floor((taskElapsed % 60000) / 1000)}秒`
+    : `${(taskElapsed / 1000).toFixed(1)}秒`;
+  const rec = taskExecutionRecords.value[recordIndex];
+  if (rec) {
+    rec.endTime = Date.now();
+    rec.elapsedStr = taskElapsedStr;
+    rec.runningCount = 0;
+    rec.progressPercent = 100;
+    // 逐鹿盐山定时是「按动作」而非「按账号」执行，成功/失败以动作粒度记录
+    rec.successCount = done.length;
+    rec.failCount = failed.length;
+    rec.status = failed.length === 0 ? 'success' : (done.length > 0 ? 'partial' : 'fail');
+  }
+  saveTaskExecutionRecordsToStorage();
+
+  addLog({
+    time: new Date().toLocaleTimeString(),
+    message: `✅ 逐鹿盐山定时执行完成：${done.length ? done.join("、") : "无成功项"}${failed.length ? `；失败 ${failed.join("；")}` : ""}（并发 ${concurrency}）`,
+    type: failed.length ? "warning" : "success",
+  });
+};
+
+/**
+ * 赛程定时触发总入口：按勾选项依次执行 助威 → 竞猜 → 领竞猜奖励 → 领逐鹿奖励
+ * 每一步独立 try/catch，任何一步失败都不影响后续步骤
+ *
+ * 账号来源：面板里「参与账号」预设（持久化），不依赖页面上临时勾选的账号；
+ * 执行期间临时替换 selectedTokens（批量任务函数内部均读取该状态），结束后还原。
+ */
+const handleApexScheduleTrigger = async (payload = {}) => {
+  const { window: win, options = {}, allowDuringScheduled = false, accountIds: payloadAccountIds, cheerCount: payloadCheerCount, maxConcurrent: payloadMaxConcurrent } = payload;
+  if (!win) return;
+  if (isRunning.value) {
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: `⏰ 逐鹿盐山定时：当前有其他任务在执行，跳过本次触发（${win.serverDate} ${win.stageLabel}）`,
+      type: "warning",
+    });
+    return false;
+  }
+  // ✅ 与定时任务互斥：定时任务执行中（isScheduledTaskRunning）不插入，避免两条链路同时操作账号连接
+  //    allowDuringScheduled=true 是定时任务主动让路（executeScheduledTask 启动前先跑逐鹿）时传入
+  if (!allowDuringScheduled && isScheduledTaskRunning.value) {
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: `⏰ 逐鹿盐山定时：定时任务「${currentScheduledTask?.name || "未知"}」正在执行，等待其结束后执行（${win.serverDate} ${win.stageLabel}）`,
+      type: "warning",
+    });
+    return false;
+  }
+
+  // 账号来源：定时任务登记的待触发项（payload.accountIds）优先，其次面板预设
+  const rawIds = Array.isArray(payloadAccountIds) && payloadAccountIds.length > 0
+    ? payloadAccountIds
+    : getApexSchedulerAccountIds();
+  // 只保留仍然存在的账号
+  const presetIds = rawIds.filter((id) => tokens.value.some((t) => t.id === id));
+  if (presetIds.length === 0) {
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: `⏰ 逐鹿盐山定时：无可执行账号，跳过本次触发（${win.serverDate} ${win.stageLabel}）`,
+      type: "warning",
+    });
+    return false;
+  }
+
+  // 定时任务登记的每号助威票数覆盖面板全局值（只在助威时用到）
+  const effectiveCheerCount = Number.isFinite(Number(payloadCheerCount)) && Number(payloadCheerCount) >= 0
+    ? Number(payloadCheerCount)
+    : getApexSchedulerCheerCount();
+
+  // 并发数：定时任务登记的 maxConcurrent 优先，否则由 runApexScheduleSteps 内部回退全局设置
+  const effectiveMaxConcurrent = Math.max(0, Number(payloadMaxConcurrent) || 0);
+
+  addLog({
+    time: new Date().toLocaleTimeString(),
+    message: `⏰ 逐鹿盐山定时：${win.serverDate} ${win.stageLabel}（第${win.round}轮）开始执行，参与账号 ${presetIds.length} 个，截止 ${formatBeijing(win.closesAt)}`,
+    type: "info",
+  });
+
+  const prevSelected = [...selectedTokens.value];
+  const prevRunning = isRunning.value;
+  // ✅ 占用「日常批量」互斥：定时任务 tick 检测到 isRunning=true 会入队等待，不会与本次执行并发
+  isRunning.value = true;
+  selectedTokens.value = presetIds;
+  try {
+    await runApexScheduleSteps(win, options, effectiveCheerCount, effectiveMaxConcurrent);
+  } finally {
+    // ✅ 收尾：关闭本次逐鹿执行用到的全部临时连接（保活账号由 closeWebSocketConnection 自动豁免），
+    //    避免上一个账号/探测请求的连接残留，导致后续账号连不上
+    for (const id of presetIds) {
+      try {
+        tokenStore.closeWebSocketConnection(id);
+      } catch (_e) {
+        /* ignore */
+      }
+    }
+    selectedTokens.value = prevSelected;
+    isRunning.value = prevRunning;
+    // 让排队中的定时任务尽快启动，不必等下一个 10 秒 tick
+    setTimeout(() => {
+      try { processPendingQueue("apexSchedulerFinally"); } catch (_e) { /* ignore */ }
+    }, 800);
+  }
+  // 正常跑完才返回 true：调度器据此把该场标记为「已触发」，避免未执行也被消耗
+  return true;
+};
+
+/**
+ * 「逐鹿盐山定时」定时任务条目执行体。
+ *
+ * 逐鹿下注时机由官方赛程窗口决定，不能按定时任务自己的 runTime 直接跑，
+ * 因此本条目到点只做「登记」：把该任务的账号与勾选项交给常驻调度器，
+ * 由调度器 tick 在赛程窗口真正到达时触发（触发后消费登记，同一场只跑一次）。
+ * 签名兼容 executeScheduledTask 的 taskFunction 调用（传入 task 对象）。
+ */
+const runApexScheduleTask = async (task) => {
+  // ✅ 缺陷修复：原来只登记「最近一场」（getNextApexWindow），
+  //    一天有多场时（例：今天 16强 18:30 + 8强 21:00）只登记第一场，
+  //    后面的场次没有任何登记 → 永远不会被执行。
+  //    现在登记「从现在起所有尚未截止的窗口」，每场到点各执行一次。
+  const wins = getUpcomingApexWindows();
+  if (!wins.length) {
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: `⚠️ 逐鹿盐山定时：未获取到可用赛程窗口（可能已全部截止），本次登记取消`,
+      type: "warning",
+    });
+    return;
+  }
+
+  const accountIds = Array.isArray(task?.selectedTokens)
+    ? task.selectedTokens.filter((id) => tokens.value.some((t) => t.id === id))
+    : [];
+  if (accountIds.length === 0) {
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: `⚠️ 逐鹿盐山定时：任务「${task?.name || "未命名"}」未选择账号，无法登记`,
+      type: "warning",
+    });
+    return;
+  }
+
+  const options = {
+    cheer: task.apexScheduleCheer !== false,
+    guess: task.apexScheduleGuess !== false,
+    claimGuess: task.apexScheduleClaimGuess !== false,
+    claimApex: task.apexScheduleClaimApex === true,
+  };
+  const cheerCount = Math.max(0, Number(task.apexScheduleCheerCount) || 0);
+  const maxConcurrent = Math.max(0, Number(task.maxActive) || 0);
+
+  // 逐场登记：每场赛程窗口到点时各执行一次（同一场只跑一次由调度器保证）
+  for (const win of wins) {
+    registerPendingTask({
+      taskId: task.id,
+      windowId: win.id,
+      serverDate: win.serverDate,
+      options,
+      accountIds,
+      cheerCount,
+      maxConcurrent,
+    });
+  }
+
+  const first = wins[0];
+  addLog({
+    time: new Date().toLocaleTimeString(),
+    message: wins.length === 1
+      ? `🏆 逐鹿盐山定时：任务「${task.name}」已登记，等待 ${first.serverDate} ${first.stageLabel} 赛程窗口到达后执行（账号 ${accountIds.length} 个${maxConcurrent > 0 ? `，并发 ${maxConcurrent}` : ""}）`
+      : `🏆 逐鹿盐山定时：任务「${task.name}」已登记 ${wins.length} 场后续赛程（${first.serverDate} ${first.stageLabel} 起逐场执行，账号 ${accountIds.length} 个${maxConcurrent > 0 ? `，并发 ${maxConcurrent}` : ""}）`,
+    type: "info",
+  });
+};
+
+/**
+ * 逐鹿盐山定时优先：定时任务启动前，若已有「到点未执行」的竞猜窗口，先把它跑完再跑定时任务。
+ * 本函数在 executeScheduledTask 内部被调用，此时 isScheduledTaskRunning 已经是 true，
+ * 需要临时让路，否则 handleApexScheduleTrigger 的互斥检查会直接跳过本次触发。
+ */
+const maybeRunApexBeforeScheduledTask = async (task) => {
+  if (!hasPendingWindow()) return;
+  const win = peekPendingWindow();
+  const label = win ? `${win.serverDate} ${win.stageLabel}` : "当前场次";
+  const taskName = task?.name || "未知任务";
+
+  addLog({
+    time: new Date().toLocaleTimeString(),
+    message: `🏆 逐鹿盐山定时优先：先执行 ${label} 的助威/竞猜，完成后继续执行定时任务「${taskName}」`,
+    type: "info",
+  });
+
+  try {
+    // allowDuringScheduled=true：定时任务主动让路，不解除定时任务互斥状态
+    //（避免 apex 结束时 processPendingQueue 把队列里的其它定时任务拉起来并发执行）
+    await runApexSchedulerNow({ allowDuringScheduled: true, reason: "定时任务让路" });
+  } catch (e) {
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: `⚠️ 逐鹿盐山定时执行异常：${e?.message || e}（继续执行定时任务）`,
+      type: "warning",
+    });
+  }
+
+  addLog({
+    time: new Date().toLocaleTimeString(),
+    message: `▶️ 逐鹿盐山定时结束，继续执行定时任务「${taskName}」`,
+    type: "info",
+  });
+};
+
 // ====== 批量功能按钮区上下文 ======
 // 供 components/batch/manualTabs/ 下各页签组件 inject。
 // 放在脚本末尾，确保所列状态与动作均已定义完毕。
 provide(MANUAL_TASK_CTX, {
   arenaFightCountOptions,
   handleArenaFightCountSelect,
+  // 逐鹿盐山定时调度
+  runAutoApexCheer,
+  runScheduledApexGuess,
+  handleApexScheduleTrigger,
   batchAddHangUpTime,
   batchAirdropChallenge,
   batchApexGuessClaim,
@@ -28282,175 +29293,298 @@ html[data-theme="dark"] .st-section-toggle {
 }
 
 /* ===== 灵贝自动洗练弹窗 ===== */
+/* 全部尺寸走 clamp()：窗口越大越舒展，手机端自动收缩，不出现横向溢出 */
 .pqp {
+  --pqp-fs: clamp(12px, 0.92vw, 13.5px);
+  --pqp-gap: clamp(8px, 1vw, 14px);
+  --pqp-pad: clamp(10px, 1.1vw, 16px);
+  --pqp-radius: clamp(10px, 1vw, 14px);
+  --pqp-line: rgba(148, 163, 184, 0.24);
+  --pqp-soft: rgba(148, 163, 184, 0.06);
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  font-size: 12px;
+  gap: var(--pqp-gap);
+  font-size: var(--pqp-fs);
+  max-height: min(74vh, 900px);
+  overflow-y: auto;
+  padding-right: 2px;
 }
-/* 弹窗内控件整体缩一档，避免电脑端显得过大 */
+/* 弹窗内控件统一按字号缩放 */
 .pqp :deep(.n-button),
 .pqp :deep(.n-input),
 .pqp :deep(.n-base-selection) {
-  --n-height: 26px;
-  font-size: 12px;
+  --n-height: clamp(26px, 2.1vw, 30px);
+  font-size: var(--pqp-fs);
 }
 .pqp :deep(.n-tag) {
-  --n-height: 20px;
-  font-size: 11px;
+  --n-height: clamp(20px, 1.7vw, 24px);
+  font-size: clamp(10.5px, 0.78vw, 12px);
 }
 .pqp :deep(.n-data-table) {
-  font-size: 12px;
+  font-size: var(--pqp-fs);
 }
-.pqp :deep(.n-alert) {
-  font-size: 12px;
-  --n-padding: 8px 12px;
+
+/* ---------- 顶部概览 ---------- */
+.pqp-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--pqp-pad);
+  padding: var(--pqp-pad);
+  border: 1px solid rgba(56, 189, 248, 0.22);
+  border-radius: var(--pqp-radius);
+  background: linear-gradient(135deg, rgba(56, 189, 248, 0.14), rgba(129, 140, 248, 0.1) 60%, rgba(56, 189, 248, 0.04));
 }
-.pqp :deep(.n-alert .n-alert-body__content) {
-  font-size: 12px;
-  line-height: 1.6;
+.pqp-hero__main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
 }
+.pqp-hero__title {
+  font-size: clamp(14px, 1.1vw, 17px);
+  font-weight: 700;
+}
+.pqp-hero__desc {
+  font-size: clamp(11px, 0.82vw, 12.5px);
+  line-height: 1.65;
+  color: var(--text-secondary, #94a3b8);
+}
+.pqp-stats {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(64px, 1fr));
+  gap: 6px;
+}
+.pqp-stat {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 10px;
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  border-radius: 10px;
+  background: rgba(148, 163, 184, 0.1);
+}
+.pqp-stat__value {
+  font-size: clamp(13px, 1.05vw, 16px);
+  font-weight: 700;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+.pqp-stat__label {
+  font-size: clamp(10px, 0.72vw, 11px);
+  color: var(--text-secondary, #94a3b8);
+  white-space: nowrap;
+}
+
+/* ---------- 区块 ---------- */
 .pqp-section {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 8px 10px;
-  border: 1px solid var(--n-border-color, rgba(148, 163, 184, 0.25));
-  border-radius: 8px;
+  gap: 10px;
+  min-width: 0;
+  padding: var(--pqp-pad);
+  border: 1px solid var(--pqp-line);
+  border-radius: var(--pqp-radius);
+  background: var(--pqp-soft);
 }
 .pqp-section__head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-.pqp-section__title {
-  font-size: 12px;
-  font-weight: 600;
-}
-.pqp-flex {
-  flex: 1 1 auto;
-}
-.pqp-row {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
 }
+.pqp-section__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: clamp(12.5px, 1vw, 14px);
+  font-weight: 700;
+}
+.pqp-section__title::before {
+  content: "";
+  width: 3px;
+  height: 0.95em;
+  border-radius: 2px;
+  background: linear-gradient(180deg, #38bdf8, #818cf8);
+}
+.pqp-badge {
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: clamp(10px, 0.75vw, 11.5px);
+  color: var(--text-secondary, #94a3b8);
+  background: rgba(148, 163, 184, 0.14);
+  font-variant-numeric: tabular-nums;
+}
+.pqp-flex {
+  flex: 1 1 auto;
+}
+.pqp-row,
+.pqp-toolbar {
+  display: flex;
+  align-items: center;
+  gap: clamp(6px, 0.7vw, 10px);
+  flex-wrap: wrap;
+}
+.pqp-toolbar__group {
+  display: flex;
+  align-items: center;
+  gap: clamp(6px, 0.7vw, 10px);
+  flex-wrap: wrap;
+}
 .pqp-label {
-  font-size: 11px;
-  color: #888;
+  font-size: clamp(11px, 0.8vw, 12px);
+  color: var(--text-secondary, #94a3b8);
   white-space: nowrap;
 }
 .pqp-muted {
-  font-size: 11px;
-  color: #94a3b8;
+  font-size: clamp(10.5px, 0.78vw, 12px);
+  color: var(--text-secondary, #94a3b8);
+}
+.pqp-num {
+  width: clamp(84px, 9vw, 116px);
+}
+.pqp-select-wide {
+  width: clamp(140px, 18vw, 220px);
 }
 .pqp-eligible {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  max-height: 110px;
+  gap: 6px;
+  max-height: clamp(96px, 16vh, 160px);
   overflow: auto;
-  font-size: 11px;
+  padding: 8px 10px;
+  border: 1px dashed rgba(148, 163, 184, 0.3);
+  border-radius: 10px;
+  font-size: clamp(11px, 0.8vw, 12px);
 }
-.pqp-settings {
+.pqp-eligible__list {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
+  gap: 4px 16px;
 }
-.pqp-field {
+/* 洗练设置：标签在上、控件在下的等高网格，列宽自适应，控件左对齐等宽 */
+.pqp-settings {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px 14px;
+  align-items: start;
+}
+.pqp-item {
   display: flex;
-  align-items: center;
+  flex-direction: column;
   gap: 4px;
   min-width: 0;
-  flex: 0 0 auto;
-  flex-wrap: nowrap;
+}
+.pqp-item--span2 {
+  grid-column: span 2;
+}
+.pqp-item__label {
+  font-size: clamp(10.5px, 0.78vw, 12px);
+  color: var(--text-secondary, #94a3b8);
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-.pqp-field__body {
+.pqp-item__body {
   display: flex;
   align-items: center;
-  gap: 4px;
-  flex-wrap: nowrap;
+  gap: 6px;
   min-width: 0;
+}
+.pqp-item__body > * {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.pqp-ctl {
+  width: 100%;
 }
 .pqp-table {
   overflow-x: auto;
 }
+/* ---------- 账号卡片 ---------- */
 .pqp-cards {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  max-height: 300px;
-  overflow: auto;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(420px, 1fr));
+  gap: 10px;
+  /* 不再单独滚动，交给外层 .pqp 统一滚动，避免模态框里套两层滚动条 */
 }
 .pqp-card {
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 6px 30px 6px 8px;
-  border: 1px solid var(--n-border-color, rgba(148, 163, 184, 0.25));
-  border-radius: 6px;
+  gap: 10px;
+  min-width: 0;
+  padding: var(--pqp-pad);
+  padding-right: calc(var(--pqp-pad) + 18px);
+  border: 1px solid var(--pqp-line);
+  border-radius: 12px;
+  background: rgba(148, 163, 184, 0.05);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.pqp-card:hover {
+  border-color: rgba(56, 189, 248, 0.35);
+  box-shadow: 0 6px 18px rgba(2, 6, 23, 0.18);
 }
 .pqp-close {
   position: absolute;
-  top: 4px;
-  right: 4px;
+  top: 6px;
+  right: 6px;
 }
 .pqp-card__top {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 .pqp-card__name {
-  font-size: 12px;
-  font-weight: 600;
+  font-size: clamp(12.5px, 1vw, 14px);
+  font-weight: 700;
 }
 .pqp-card__status {
-  font-size: 11px;
+  font-size: clamp(11px, 0.8vw, 12px);
 }
 .pqp-card__meta-inline {
-  font-size: 11px;
-  color: #94a3b8;
+  font-size: clamp(10.5px, 0.78vw, 12px);
+  color: var(--text-secondary, #94a3b8);
+  font-variant-numeric: tabular-nums;
 }
 .pqp-card__body {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 8px;
   flex-wrap: wrap;
+  min-width: 0;
 }
 .pqp-card__fish.n-select {
-  flex: 0 1 auto;
-  width: auto;
-  min-width: 128px;
-  max-width: 172px;
+  flex: 1 1 220px;
+  min-width: 0;
+  max-width: none;
 }
 .pqp-card__times {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
 }
 .pqp-card__targets {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   min-width: 0;
-  flex: 0 1 auto;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
 }
 .pqp-card__targets-label {
-  font-size: 11px;
-  color: #94a3b8;
+  font-size: clamp(10.5px, 0.78vw, 12px);
+  color: var(--text-secondary, #94a3b8);
   white-space: nowrap;
 }
 .pqp-card__target-select.n-select {
-  flex: 0 1 auto;
-  width: auto;
-  min-width: 172px;
-  max-width: 220px;
+  flex: 1 1 200px;
+  min-width: 0;
+  max-width: none;
 }
 .pqp-card__target-select :deep(.n-base-selection),
 .pqp-card__target-select :deep(.n-base-selection-label) {
@@ -28459,78 +29593,114 @@ html[data-theme="dark"] .st-section-toggle {
 .pqp-card__slots {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex-wrap: wrap;
-  font-size: 11px;
+  font-size: clamp(10.5px, 0.78vw, 12px);
 }
 .pqp-card__slots-label {
-  color: #888;
+  color: var(--text-secondary, #94a3b8);
+}
+.pqp-card__slots > span:not(.pqp-card__slots-label) {
+  padding: 1px 8px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  border-radius: 999px;
+  /* 深色胶囊底：白/浅色词条（#e2e8f0）在浅色主题下也能看清，不再与底色糊在一起 */
+  background: rgba(15, 23, 42, 0.78);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.6;
+  white-space: nowrap;
 }
 .pqp-card__msg {
-  font-size: 11px;
-  color: #64748b;
+  font-size: clamp(10.5px, 0.75vw, 12px);
+  color: var(--text-secondary, #8fa0b8);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .pqp-logs {
-  max-height: 160px;
+  max-height: clamp(140px, 24vh, 260px);
   overflow: auto;
-  background: #0b1220;
-  border-radius: 6px;
-  padding: 6px 8px;
-  font-size: 11.5px;
-  line-height: 1.65;
+  padding: 8px 10px;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  border-radius: 10px;
+  background: rgba(2, 6, 23, 0.55);
+  font-family: ui-monospace, SFMono-Regular, Consolas, "Courier New", monospace;
+  font-size: clamp(11px, 0.8vw, 12px);
+  line-height: 1.7;
+}
+.pqp-logs > div {
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
-@media (max-width: 768px) {
-  .pqp {
-    gap: 10px;
+/* 平板：卡片单列，概览折行 */
+@media (max-width: 900px) {
+  .pqp-hero {
+    grid-template-columns: 1fr;
   }
-  .pqp-section {
-    padding: 8px;
+  .pqp-cards {
+    grid-template-columns: 1fr;
+    max-height: none;
+  }
+  .pqp-stats {
+    grid-template-columns: repeat(5, minmax(56px, 1fr));
+  }
+}
+
+/* 手机：设置单列、控件撑满，不出现横向滚动 */
+@media (max-width: 640px) {
+  .pqp {
+    max-height: none;
+  }
+  .pqp-stats {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
   .pqp-settings {
-    flex-direction: column;
-    align-items: stretch;
-    overflow-x: visible;
+    grid-template-columns: 1fr;
   }
-  .pqp-field {
-    width: 100%;
+  .pqp-item--span2 {
+    grid-column: span 1;
+  }
+  .pqp-item__body {
     flex-wrap: wrap;
-    white-space: normal;
   }
-  .pqp-card {
-    padding: 8px 32px 8px 8px;
+  .pqp-item__body > * {
+    flex: 1 1 88px;
   }
-  .pqp-card__body {
+  .pqp-num,
+  .pqp-select-wide {
     width: 100%;
+    min-width: 92px;
   }
-  .pqp-card__fish.n-select {
+  .pqp-card__fish.n-select,
+  .pqp-card__target-select.n-select {
     flex: 1 1 100%;
-    width: 100%;
-    max-width: none;
   }
   .pqp-card__times {
-    flex: 1 1 auto;
-  }
-  .pqp-card__targets {
-    width: 100%;
-    flex-wrap: wrap;
-  }
-  .pqp-card__target-select.n-select {
-    flex: 1 1 auto;
-    width: 100%;
-    max-width: none;
-  }
-  .pqp-logs {
-    max-height: 150px;
+    flex: 1 1 100%;
   }
 }
 </style>
 
 <!-- 添加Token弹窗样式（非scoped，因为n-modal被传送到body） -->
 <style>
+/* ===== 灵贝自动洗练弹窗外壳（n-modal 传送到 body，需非 scoped） ===== */
+.pqp-modal {
+  border-radius: 14px !important;
+  overflow: hidden;
+}
+.pqp-modal .n-card__content {
+  padding: clamp(10px, 1.1vw, 16px);
+}
+.pqp-modal .n-card-header {
+  padding: clamp(12px, 1.1vw, 18px) clamp(14px, 1.4vw, 20px) 0;
+}
+.pqp-modal .n-card-header__main {
+  font-size: clamp(14px, 1.1vw, 17px);
+  font-weight: 700;
+  letter-spacing: 0.2px;
+}
+
 .add-token-modal {
   border-radius: 12px !important;
   overflow: hidden;
@@ -28558,6 +29728,67 @@ html[data-theme="dark"] .st-section-toggle {
 .add-token-body .import-group-select {
   flex: 1 1 240px;
   min-width: 200px;
+}
+
+.add-token-body .import-task-row {
+  padding: 8px 12px;
+  margin-bottom: 12px;
+  background: rgba(0, 0, 0, 0.03);
+  border-radius: 8px;
+}
+
+.add-token-body .import-task-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  margin-bottom: 6px;
+}
+
+.add-token-body .import-task-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  max-height: 132px;
+  overflow-y: auto;
+  padding: 2px 0;
+}
+
+.add-token-body .import-task-hint {
+  display: block;
+  margin-top: 6px;
+  font-size: 12px;
+  color: #c9a25a;
+}
+
+.add-token-body .import-task-head-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.add-token-body .import-task-summary {
+  font-size: 12px;
+  color: #86909c;
+  white-space: nowrap;
+}
+
+.add-token-body .import-task-summary.is-empty {
+  color: #c9a25a;
+}
+
+.add-token-body .import-task-toggle {
+  flex: none;
+}
+
+.add-token-body .import-task-toggle :deep(.n-icon) {
+  transition: transform 0.2s ease;
+  transform: rotate(-90deg);
+}
+
+.add-token-body .import-task-toggle :deep(.n-icon.expanded) {
+  transform: rotate(0deg);
 }
 
 .add-token-modal .n-card-header {

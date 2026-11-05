@@ -224,6 +224,17 @@ public class NativeHttpBridge {
 
             applyWxHeaders(conn, realUrl);
 
+            // 请求被接管后 WebView 不会再自动附加 Cookie，这里手动补上，
+            // 否则依赖会话 Cookie 的接口会整片 401 / 掉登录态。
+            try {
+                String cookie = android.webkit.CookieManager.getInstance().getCookie(realUrl);
+                if (cookie != null && !cookie.isEmpty()) {
+                    conn.setRequestProperty("Cookie", cookie);
+                }
+            } catch (Throwable ignored) {
+                // CookieManager 未就绪时忽略，按无 Cookie 请求
+            }
+
             // 只转发安全头：Host / Connection / Content-Length / UA / Origin / Referer
             // 一律由 wx 策略决定，不接受前端传入值
             if (requestHeaders != null) {
@@ -267,6 +278,18 @@ public class NativeHttpBridge {
                     String k = e.getKey();
                     if (k == null || e.getValue() == null || e.getValue().isEmpty()) continue;
                     String lk = k.toLowerCase();
+                    // 接管响应后 WebView 不会处理 Set-Cookie，需手动写回 CookieManager，
+                    // 保证后续（含未接管的 POST）请求仍带着会话。
+                    if (lk.equals("set-cookie")) {
+                        try {
+                            android.webkit.CookieManager cm =
+                                    android.webkit.CookieManager.getInstance();
+                            for (String c : e.getValue()) cm.setCookie(realUrl, c);
+                        } catch (Throwable ignored) {
+                            // CookieManager 不可用时忽略
+                        }
+                        continue;
+                    }
                     // 编码与长度交给 WebView 处理，避免重复解压 / 长度不符
                     if (lk.equals("content-encoding") || lk.equals("transfer-encoding")
                             || lk.equals("content-length")) continue;

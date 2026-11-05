@@ -42,13 +42,11 @@ export const PEARL_COLOR_OPTIONS = [
   { label: '红', value: 6 },
 ];
 
-export const PEARL_ATTR_OPTIONS = [
-  { label: '不设置', value: 0 },
-  ...Object.entries(PEARL_ATTRS).map(([id, conf]) => ({
-    label: conf.name,
-    value: Number(id),
-  })),
-];
+// 只保留真实词条：不再提供「不设置」占位选项（目标词条要么选词条，要么用「跟随全局 / 跟随孔位词条」）
+export const PEARL_ATTR_OPTIONS = Object.entries(PEARL_ATTRS).map(([id, conf]) => ({
+  label: conf.name,
+  value: Number(id),
+}));
 
 export const PEARL_COLOR_NAMES = { 0: '任意', 1: '白', 2: '绿', 3: '蓝', 4: '紫', 5: '橙', 6: '红' };
 export const PEARL_COLOR_HEX = { 0: '#94a3b8', 1: '#e2e8f0', 2: '#4ade80', 3: '#60a5fa', 4: '#a78bfa', 5: '#fb923c', 6: '#f87171' };
@@ -276,11 +274,21 @@ export function buildPearlFishList(role) {
     });
   }
   // ③ 背包里还没装灵贝的金鱼鱼灵（role.items 里 11xx 的鱼灵道具，未激活 → 不显示成空列表）
-  const items = toPlain(role?.items);
-  for (const [itemKey, item] of Object.entries(items || {})) {
-    const itemId = toNum(item?.itemId ?? itemKey, 0);
+  // 不同响应/账号的背包结构不一致：可能是 { id: {itemId,quantity} }、{ id: 数量 }、
+  // 也可能是数组，或挂在 role.bag.items / role.itemMap 下，这里统一兜底，避免「未激活的金鱼」整批丢失
+  const bagRoot = role?.items || role?.bag?.items || role?.itemMap || role?.bag || {};
+  const bagEntries = Array.isArray(bagRoot)
+    ? bagRoot.map((entry, index) => [String(entry?.itemId ?? entry?.id ?? index), entry])
+    : Object.entries(toPlain(bagRoot) || {});
+  for (const [itemKey, item] of bagEntries) {
+    const itemId = toNum(
+      item && typeof item === 'object' ? (item.itemId ?? item.id ?? itemKey) : itemKey,
+      0,
+    );
     if (!isGoldFish(itemId)) continue;
-    const quantity = toNum(item?.quantity ?? item?.count ?? item?.num, 0);
+    const quantity = typeof item === 'number'
+      ? item
+      : toNum(item?.quantity ?? item?.count ?? item?.num, 0);
     if (quantity <= 0) continue;
     const fishId = getFishBaseId(itemId);
     // 同一种鱼已经列过（已装备/已激活/已有未激活）就不再重复占位
@@ -303,6 +311,33 @@ export function buildPearlFishList(role) {
     return a.heroId - b.heroId;
   });
   return list;
+}
+
+/**
+ * 诊断用：统计金鱼列表依赖的数据来源规模。
+ * 列表里「未激活的金鱼」缺失时，可用它区分是「接口没返回数据」还是「构建列表时被过滤」。
+ */
+export function describePearlSources(role) {
+  const heroes = toPlain(role?.heroes) || {};
+  const pearlMap = toPlain(role?.pearlMap) || {};
+  const bagRoot = role?.items || role?.bag?.items || role?.itemMap || role?.bag || {};
+  const bagEntries = Array.isArray(bagRoot) ? bagRoot : Object.values(toPlain(bagRoot) || {});
+  let heroGold = 0;
+  for (const hero of Object.values(heroes)) {
+    if (!hero || typeof hero !== 'object') continue;
+    if (isGoldFish(toNum(hero.artifactId, 0))) heroGold++;
+  }
+  let bagGold = 0;
+  for (const item of bagEntries) {
+    const itemId = toNum(item && typeof item === 'object' ? (item.itemId ?? item.id) : item, 0);
+    if (isGoldFish(itemId)) bagGold++;
+  }
+  return {
+    heroSlots: Object.keys(heroes).length,
+    heroGold,
+    pearls: Object.keys(pearlMap).length,
+    bagGold,
+  };
 }
 
 /**
@@ -405,9 +440,10 @@ export function getPearlSlots(pearl) {
 /** 3 个孔位的展示信息（用于界面实时显示）：[{ text, color }] */
 export function getSlotSummary(pearl) {
   // colorId=0（「任意」）或 attrId=0 视为空孔位，避免界面显示「任意…0.0%」的假词条
+  // 空孔位用浅灰（#94a3b8）：孔位 chip 是深色底，深灰在深底上同样看不清
   return getPearlSlots(pearl).map((slot) => (slot && slot.attrId > 0 && slot.colorId > 0
     ? { text: formatSlot(slot), color: PEARL_COLOR_HEX[slot.colorId] || '#94a3b8' }
-    : { text: '空孔位', color: '#475569' }));
+    : { text: '空孔位', color: '#94a3b8' }));
 }
 
 /** 提取孔位上已有的词条 attrId（去重），用于「按已有孔位定向洗练」 */
@@ -419,7 +455,7 @@ export function getExistingAttrIds(pearl) {
  * 生成洗练目标词条（目标设置优先）：
  *  - 设置了目标词条（界面/账号级）→ 就按这些目标洗，**忽略孔位上已有的其它词条**
  *    （例：金鱼孔位是橙暴击/紫减伤，但目标是破甲+暴击+爆伤 → 只认这三条）；
- *  - 没有设置目标（下拉全为「不设置」）→ 退化为按当前金鱼孔位上已有的词条定向洗
+ *  - 没有设置目标（目标下拉全部为空）→ 退化为按当前金鱼孔位上已有的词条定向洗
  *    （例：孔位已是橙暴击/紫减伤/橙破甲，就把这三条继续洗到更高品质）。
  */
 export function buildPearlTargetIds(pearl, fallbackIds = []) {
@@ -565,7 +601,9 @@ export async function runPearlQuenchForFish(tokenStore, tokenId, fish, options =
         return false;
       }
       try {
-        await tokenStore.closeWebSocketConnectionAsync?.(tokenId);
+        // ✅ tokenStore 并未导出 closeWebSocketConnectionAsync，可选调用在打包混淆后会抛错；
+        //    这里用同步版强制断开（内部重建连接属于强制场景）
+        tokenStore.closeWebSocketConnection(tokenId, { force: true });
       } catch (_e) { /* 忽略关闭异常 */ }
       await sleep(1200);
       await tokenStore.createWebSocketConnection(tokenId, t.token, t.wsUrl);
@@ -793,9 +831,20 @@ export async function runPearlQuenchForFish(tokenStore, tokenId, fish, options =
       // ① 命中目标词条就装配（官方脚本 shouldEquipTmpSlot 同规则：只看 attrId 是否属于目标）。
       //    关键：目标待选必须先用 pearl_replace 处置掉，否则它会一直挂着，下一手 pearl_quench
       //    会被服务端判 200020；颜色/数值仅用于判断三孔是否达标，不影响是否装配。
-      if (isTarget) {
-        const action = sameSlot ? `替换 ${formatSlot(sameSlot)}` : '新增孔位';
-        onLog(`装配：${formatSlot(tmpSlot)}（${action}）`, 'success');
+      // ①-2 与「当前孔位同词条」的橙/红待选也不能放弃：实测服务端对这类待选会拒绝确认放弃
+      //    （日志表现为反复「放弃：红技能减伤+32.5%（非目标）」却始终放弃不掉）。
+      //    正确做法是先嵌入（覆盖同名孔位）把待选消费掉，继续洗，等真正刷到目标词条再替换。
+      const sameAsOrangeSlot = !!sameSlot && tmpSlot.colorId >= ORANGE_COLOR_ID;
+      if (isTarget || sameAsOrangeSlot) {
+        const action = isTarget
+          ? (sameSlot ? `替换 ${formatSlot(sameSlot)}` : '新增孔位')
+          : `覆盖同词条孔位 ${formatSlot(sameSlot)}；低于原孔位数值时按服务端规则只能嵌入`;
+        onLog(
+          isTarget
+            ? `装配：${formatSlot(tmpSlot)}（${action}）`
+            : `装配：${formatSlot(tmpSlot)}（与当前孔位同名，无法放弃，直接嵌入）`,
+          isTarget ? 'success' : 'warn',
+        );
         let replaceResp = null;
         try {
           replaceResp = await send('pearl_replace', { pearlId: ids.pearlId });

@@ -86,6 +86,24 @@
               </n-icon>
             </template>
           </n-button>
+          <!-- 保活连接：开启后该账号连接不随任务收尾/切页自动断开，被挤号或异常断开会自动重连 -->
+          <n-button
+            circle
+            quaternary
+            size="small"
+            class="keep-alive-btn"
+            :class="{ 'is-active': isKeepAlive }"
+            :type="isKeepAlive ? 'primary' : 'default'"
+            :title="isKeepAlive ? '保活已开启：连接不会自动断开，被挤/异常断开会自动重连（点击关闭）' : '保活连接：开启后连接不会被任务收尾、切页或挤号断开'"
+            @click.stop="toggleKeepAlive"
+          >
+            <template #icon>
+              <n-icon>
+                <LockClosed v-if="isKeepAlive" />
+                <LockOpen v-else />
+              </n-icon>
+            </template>
+          </n-button>
         </template>
         <!-- 更多操作：始终显示，紧凑模式收纳全部操作 -->
         <n-dropdown trigger="click" :options="headerActionOptions" @select="handleHeaderAction">
@@ -482,7 +500,7 @@ import {
 } from "@/utils/batch/starChallengeSettings";
 
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
-import { Link, Settings, Unlink } from "@vicons/ionicons5";
+import { Link, LockClosed, LockOpen, Settings, Unlink } from "@vicons/ionicons5";
 import { useTokenStore } from "@/stores/tokenStore";
 import { isInCurrentWeek } from "@/utils/base";
 import { resolveTowerActId, saveTodayCachedActId } from "@/utils/skinChallengeActId";
@@ -697,6 +715,23 @@ const connectionStatusText = computed(() => {
   }
   return isConnected.value ? "已连接" : "未连接";
 });
+
+// ✅ 保活连接：开关持久化在 token.keepAlive 上（随 gameTokens 保存）
+const isKeepAlive = computed(() => !!props.token.keepAlive);
+
+const toggleKeepAlive = () => {
+  const next = !isKeepAlive.value;
+  const ok = tokenStore.setTokenKeepAlive(props.token.id, next);
+  if (!ok) {
+    message.error("该账号不存在，无法设置保活");
+    return;
+  }
+  if (next) {
+    message.success("已开启保活连接：该账号不会随任务结束/切页自动断开，被挤号或异常断开会自动重连");
+  } else {
+    message.info("已关闭保活连接");
+  }
+};
 
 // 刷新状态
 const isRefreshing = computed(() => {
@@ -2542,6 +2577,7 @@ const headerActionOptions = computed(() => {
     { label: "🎮 打开游戏", key: "openGame" },
     { label: "🖥️ 跳转游戏界面", key: "jumpGame" },
     { label: isConnected.value ? "🔌 断开连接" : "🔗 连接", key: "connection", disabled: isConnectionButtonDisabled.value },
+    { label: isKeepAlive.value ? "🔒 关闭保活连接" : "🔓 开启保活连接", key: "keepAlive" },
   ];
   // 紧凑模式时所有操作都收入下拉；否则下拉只保留非核心操作
   return isHeaderCompact.value ? all : all.filter(item => !CORE_HEADER_ACTIONS.has(item.key));
@@ -2557,6 +2593,7 @@ const handleHeaderAction = (key) => {
     case "openGame": openGame(); break;
     case "jumpGame": jumpGame(); break;
     case "connection": toggleConnection(); break;
+    case "keepAlive": toggleKeepAlive(); break;
   }
 };
 

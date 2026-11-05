@@ -1065,9 +1065,9 @@ pub fn run() {
         log::info!("应用宝服务自启动已关闭，跳过自动启动");
       }
 
-      // 代理隧道服务：随主程序自动拉起（代理功能开启时前端还会经 start_proxy_tunnel_cmd 兜底拉起）
-      // 这里先尝试一次，端口已被占用（服务已在运行）时会自动跳过。
-      do_start_proxy_tunnel(app.handle());
+      // 代理隧道服务：✅ 已停用随主程序自动拉起（按需求仅使用用户手动运行的 xyzw-proxy-tunnel.exe）。
+      // start_proxy_tunnel_cmd 手动命令仍保留，但启动流程不再自动执行。
+      log::info!("代理隧道服务自动启动已停用，请用户手动运行 xyzw-proxy-tunnel.exe (127.0.0.1:1810)");
 
       // 关闭控制状态：默认 force_exit=false（Rust 拦截关闭、收进托盘）
       app.manage(CloseConfig { force_exit: Mutex::new(false) });
