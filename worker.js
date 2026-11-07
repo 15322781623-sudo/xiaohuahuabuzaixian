@@ -57,14 +57,142 @@ async function getCard(kv, cardKey) {
   }
 }
 
+// ==================== 高频读接口降载 ====================
+
+/** Worker isolate 内短时缓存：同一参数的高频读接口不再反复读 KV */
+const SHORT_CACHE_TTL_MS = 30000;
+const shortCache = new Map();
+const cacheGet = (key) => {
+  const hit = shortCache.get(key);
+  if (!hit) return null;
+  if (Date.now() - hit.at > SHORT_CACHE_TTL_MS) { shortCache.delete(key); return null; }
+  return hit.value;
+};
+const cacheSet = (key, value) => {
+  if (shortCache.size > 500) shortCache.clear();
+  shortCache.set(key, { at: Date.now(), value });
+};
+const cacheClear = () => shortCache.clear();
+
+/** 卡密列表缓存：原来每次 list 要读全部 2400+ 张卡，命中缓存后只需 1 次 KV 读 */
+const LIST_CACHE_KEY = 'card_list_cache';
+const LIST_CACHE_TTL_MS = 60000;
+
+/** deviceId -> [cardKey] 反向索引：by-device 常态只需 2 次读，不再全表扫描 */
+const DEVMAP_PREFIX = 'devmap:';
+const readDevMap = async (kv, deviceId) => {
+  try {
+    const raw = await kv.get(DEVMAP_PREFIX + deviceId);
+    if (raw === null || raw === undefined) return null;
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr : null;
+  } catch { return null; }
+};
+const writeDevMap = async (kv, deviceId, keys) => {
+  try { await kv.put(DEVMAP_PREFIX + deviceId, JSON.stringify(keys)); } catch (e) {
+    console.error('[卡密/devmap] 写入失败:', e.message);
+  }
+};
+
+/** 卡密状态变更时同步维护旧/新设备的反向索引 */
+const syncDevMapOnSave = async (kv, cardKey, prev, next) => {
+  const prevId = prev?.status === 'activated' ? prev.deviceId : null;
+  const nextId = next?.status === 'activated' ? next.deviceId : null;
+  if (prevId && prevId !== nextId) {
+    const keys = await readDevMap(kv, prevId);
+    if (keys) await writeDevMap(kv, prevId, keys.filter((k) => k !== cardKey));
+  }
+  if (nextId && nextId !== prevId) {
+    const keys = (await readDevMap(kv, nextId)) || [];
+    if (!keys.includes(cardKey)) await writeDevMap(kv, nextId, [...keys, cardKey]);
+  }
+};
+
 /**
- * 保存卡密数据到 KV，并更新索引
+ * 保存卡密数据到 KV，并同步索引 / 反向索引 / 缓存
  */
 async function saveCard(kv, cardKey, data) {
   if (!kv) throw new Error('CARD_KV 未绑定');
+  const prev = await getCard(kv, cardKey);
   await kv.put(`card:${cardKey}`, JSON.stringify(data));
-  // 更新索引
   await addCardToIndex(kv, cardKey);
+  await syncDevMapOnSave(kv, cardKey, prev, data);
+  // 写操作后立即失效所有短时缓存，避免后台/客户端读到旧状态
+  cacheClear();
+  try { await kv.delete(LIST_CACHE_KEY); } catch { /* ignore */ }
+}
+
+/**
+ * 读取卡密列表：命中 60 秒缓存时只消耗 1 次 KV 读；过期才全量扫描一次并回写。
+ * ⚠️ 索引非空但一张卡都读不到（KV 限流/429）时绝不写缓存，避免把「假空列表」缓存住。
+ */
+async function getCachedCardList(kv) {
+  try {
+    const raw = await kv.get(LIST_CACHE_KEY);
+    if (raw) {
+      const cached = JSON.parse(raw);
+      if (cached?.at && Date.now() - cached.at < LIST_CACHE_TTL_MS && Array.isArray(cached.cards)) {
+        return cached.cards;
+      }
+    }
+  } catch { /* 缓存损坏则重新扫描 */ }
+
+  const index = await getCardIndex(kv);
+  // ✅ 兜底：用 kv.list 全量扫描真实卡密，补全可能因 KV 限流/并发写入而丢失的索引项，
+  //    直接根治「新生成的卡密不在列表、搜索也搜不到」——无论 card_index 是否漏写，列表都以真实数据为准。
+  try {
+    const realKeys = await listAllCardKeys(kv);
+    if (realKeys.length > index.length) {
+      const set = new Set(index);
+      for (const k of realKeys) if (!set.has(k)) index.push(k);
+      // 顺手把索引修好，避免下次仍残缺
+      try { await kv.put('card_index', JSON.stringify(index)); } catch { /* 修复失败不影响本次列表 */ }
+    }
+  } catch { /* 兜底失败不影响主流程 */ }
+  const results = await Promise.all(index.map(async (cardKey) => {
+    const data = await getCard(kv, cardKey);
+    if (!data) return null;
+    const expire = computeUpdateServiceExpire(data);
+    return {
+      cardKey,
+      status: data.status || 'unused',
+      createdAt: data.createdAt || null,
+      deviceId: data.deviceId || null,
+      activatedAt: data.activatedAt || null,
+      resetCount: data.resetCount || 0,
+      lastResetAt: data.lastResetAt || null,
+      updateServiceExpireAt: expire.getTime() > 0 ? expire.toISOString() : null,
+    };
+  }));
+  const cards = results.filter(Boolean);
+  // 大量读不到 = KV 限流 / 故障，绝不把残缺列表写进缓存（容忍少量孤儿索引项）
+  const missing = index.length - cards.length;
+  if (missing > Math.max(5, Math.floor(index.length * 0.05))) {
+    console.error(`[卡密/list] 仅读到 ${cards.length}/${index.length} 张卡（疑似 KV 限流），本次不写缓存`);
+    return cards;
+  }
+  try { await kv.put(LIST_CACHE_KEY, JSON.stringify({ at: Date.now(), cards })); } catch { /* ignore */ }
+  return cards;
+}
+
+/**
+ * 全量扫描真实卡密 key（绕过单值索引，作为列表的权威兜底来源）
+ */
+async function listAllCardKeys(kv) {
+  const keys = [];
+  try {
+    let cursor;
+    do {
+      const page = await kv.list({ prefix: 'card:', cursor });
+      for (const k of page.keys) {
+        if (k.name.startsWith('card:')) keys.push(k.name.slice('card:'.length));
+      }
+      cursor = page.list_complete ? undefined : page.cursor;
+    } while (cursor);
+  } catch (e) {
+    console.error('[卡密] 全量扫描 card: 失败:', e.message);
+  }
+  return keys;
 }
 
 /**
@@ -132,6 +260,96 @@ async function verifyDeviceActivated(kv, cardKey, deviceId) {
   const card = await getCard(kv, cardKey);
   if (!card || card.status !== 'activated') return false;
   return card.deviceId === deviceId;
+}
+
+// 更新服务（方案1：永久授权 + 可选年费更新）
+// 首个「引入年费制」的版本号下限：>= 此值的客户端为「新版本类型」，
+// 激活/校验时需额外校验更新服务有效期；< 此值的旧版本只认永久激活码，不受影响。
+const MIN_UPDATE_SERVICE_CODE = 26000; // v2.60.0
+const UPDATE_SERVICE_GRACE_DAYS = 30; // 存量「已激活但未记录到期时间」的卡：从查询当日起算 30 天兜底
+const UPDATE_SERVICE_FREE_DAYS = 30;   // 首次激活赠送：1 个月（≈30 天），从「激活时刻」起算并写入 KV 固化
+// ✅ 统一免费期：2026-11-06 起算，2026-12-06 到期（UTC+8 当日 23:59:59 → 15:59:59Z）。
+//    非按激活日计算：所有「未续费/未兑换」的卡密免费有效期一律到此固定日期；
+//    已续费/兑换的卡以其自身 updateServiceExpireAt 为准，不在此调整范围内。
+const FREE_PERIOD_END_ISO = '2026-12-06T15:59:59.000Z';
+
+/**
+ * 计算卡密的更新服务到期时间
+ * - 已显式设置 updateServiceExpireAt：直接用（运营 grant / 续费 / 兑换写入）——「已续费兑换的不调整」
+ * - 未设置（未续费/未兑换）：统一免费期到 2026-12-06（不按激活日计算）
+ * 调用方需用 getTime() > 0 判断有效性，避免把 1970 年当到期时间返回给前端。
+ */
+function computeUpdateServiceExpire(card) {
+  if (card && card.updateServiceExpireAt) {
+    const d = new Date(card.updateServiceExpireAt);
+    if (!isNaN(d.getTime())) return d;
+  }
+  // 非按激活日：所有未续费/未兑换的卡密免费有效期统一到 2026-12-06
+  return new Date(FREE_PERIOD_END_ISO);
+}
+
+/**
+ * 仅对「已激活但完全没有到期时间」的卡补一次免费月并落库；**已有到期值一律不动**（避免改坏真实到期 / 历史数据）。
+ * 规则与 computeUpdateServiceExpire 一致：激活日+30 若仍未来则用它（日期稳定），否则用「今天+30」。
+ * 只补「缺失」这一种情况，天然幂等，不会每天累加，也不会产生「打开列表就写库」的副作用。
+ */
+async function persistGraceIfMissing(cardKv, cardKey, card) {
+  if (!card || card.status !== 'activated' || card.updateServiceExpireAt) return;
+  card.updateServiceExpireAt = FREE_PERIOD_END_ISO;
+  await saveCard(cardKv, cardKey, card);
+}
+
+/**
+ * 计算续费/兑换的起始基准时间（毫秒）：
+ * 直接在「当前到期时间」基础上顺延 —— 免费赠送的 1 个月也计入时长
+ * （年卡 = 免费 30 天 + 360 天 ≈ 13 个月，月卡同理叠加）。
+ * 已过期 / 无到期时间：以「激活时间 + 免费月」为起点（免费月尚未来则计入），无激活时间则从今天起算。
+ */
+function computeRenewalBaseMs(card) {
+  const hasExpire = card.updateServiceExpireAt && !isNaN(new Date(card.updateServiceExpireAt).getTime());
+  const curExpire = hasExpire ? new Date(card.updateServiceExpireAt).getTime() : 0;
+  if (curExpire > Date.now()) return curExpire;        // 仍在有效期内：顺延
+  if (!hasExpire) {
+    const freeEnd = new Date(FREE_PERIOD_END_ISO).getTime();
+    if (freeEnd > Date.now()) return freeEnd;          // 未续费卡：免费期未过，从免费截止日顺延
+  }
+  return Date.now();
+}
+
+/**
+ * 按「日历」延长 N 个月：12-06 + 12 个月 = 次年 12-06（而不是按 360 天算成 12-01）。
+ * 对月末溢出做收敛（如 1-31 + 1 月 → 2 月最后一天）。
+ */
+function addCalendarMonths(baseMs, months) {
+  const d = new Date(baseMs);
+  const day = d.getDate();
+  d.setDate(1);
+  d.setMonth(d.getMonth() + months);
+  const daysInTarget = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+  d.setDate(Math.min(day, daysInTarget));
+  return d.getTime();
+}
+
+/**
+ * 方案1：为卡密延长更新服务（时长服务端写死，防前端篡改）
+ * plan: 'month'→1 个月，'year'→12 个月（均按日历，跨年同月同日）；未到期则顺延，已过期则从今天起算
+ * 返回新的到期时间（ISO 字符串）
+ */
+async function applyUpdateServiceRenewal(cardKv, cardKey, plan) {
+  const card = await getCard(cardKv, cardKey);
+  if (!card) throw new Error('卡密不存在');
+  const addMonths = plan === 'year' ? 12 : 1;
+  const base = computeRenewalBaseMs(card);
+  card.updateServiceExpireAt = new Date(addCalendarMonths(base, addMonths)).toISOString();
+  await saveCard(cardKv, cardKey, card);
+  return card.updateServiceExpireAt;
+}
+
+/**
+ * 当前版本是否需要更新服务（版本门禁）
+ */
+function isUpdateServiceRequired(clientVersionCode) {
+  return Number(clientVersionCode) >= MIN_UPDATE_SERVICE_CODE;
 }
 
 // 缓存
@@ -282,6 +500,39 @@ const CFG_SNAPSHOT_PREFIX = (username) => `cloudcfg/${username}/dev/`;
 const sanitizeDeviceName = (device) => String(device || '').trim();
 const isValidDeviceName = (d) => /^[\u4e00-\u9fa5A-Za-z0-9_-]{1,20}$/.test(d);
 const isReservedDeviceName = (d) => d === '默认配置' || d === 'default';
+
+// ---------- 云端配置设备身份键清洗 ----------
+// 旧版客户端会把本机 xyzw_activated / xyzw_device_id 等整条写进云端配置，
+// 导致其它设备（尤其是从未激活过的旧设备）恢复配置后凭空出现别人的激活码与设备码。
+// 服务端兜底：上传时剔除（阻止旧版继续污染），读取时也剔除（自愈历史脏快照）。
+const CLOUD_DEVICE_KEY_PATTERN = /^xyzw_(activated|device_id|device_id_legacy|device_owner_instance|local_instance_id|card_key_cache)$/i;
+const isCloudDeviceKey = (key) =>
+  typeof key === 'string' &&
+  (CLOUD_DEVICE_KEY_PATTERN.test(key) || key.startsWith('card_reset_records_'));
+
+/** 从云端配置 data 中剔除设备身份键，返回被剔除的键名（无则空数组） */
+function stripCloudDeviceKeys(data) {
+  const removed = [];
+  if (!data || typeof data !== 'object') return removed;
+  Object.keys(data).forEach((key) => {
+    if (isCloudDeviceKey(key)) {
+      delete data[key];
+      removed.push(key);
+    }
+  });
+  return removed;
+}
+
+/** 清洗已序列化的整份配置串（含 {updatedAt,data}）。不含设备键时原样返回，避免无谓解析。 */
+function sanitizeCloudCfgRaw(raw) {
+  if (typeof raw !== 'string' || raw.indexOf('"xyzw_') === -1) return raw;
+  try {
+    const obj = JSON.parse(raw);
+    if (!obj || typeof obj !== 'object' || !obj.data || typeof obj.data !== 'object') return raw;
+    if (stripCloudDeviceKeys(obj.data).length === 0) return raw;
+    return JSON.stringify(obj);
+  } catch { return raw; }
+}
 
 /** 读取配置序列化串：先读 R2；未命中回退 KV 并懒迁移到 R2（迁移后删除 KV 副本释放额度） */
 async function getCloudCfgRaw(env, username) {
@@ -498,11 +749,11 @@ async function handleCloudApi(request, env, url, corsHeaders) {
         if (!configs.length) return cloudJsonResp({ error: '云端暂无配置' }, 404, corsHeaders);
         const raw = await getCloudCfgSnapshot(env, username, configs[0].name);
         if (!raw) return cloudJsonResp({ error: '云端暂无配置' }, 404, corsHeaders);
-        return new Response(raw, { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+        return new Response(sanitizeCloudCfgRaw(raw), { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
       }
       const raw = await getCloudCfgSnapshot(env, username, device);
       if (!raw) return cloudJsonResp({ error: '该设备配置不存在' }, 404, corsHeaders);
-      return new Response(raw, { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+      return new Response(sanitizeCloudCfgRaw(raw), { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
     }
 
     if (request.method === 'PUT') {
@@ -527,6 +778,12 @@ async function handleCloudApi(request, env, url, corsHeaders) {
       } catch { return cloudJsonResp({ error: '请求体格式错误' }, 400, corsHeaders); }
       if (!body || typeof body.data !== 'object' || body.data === null) {
         return cloudJsonResp({ error: '缺少配置数据' }, 400, corsHeaders);
+      }
+      // ✅ 兜底清洗：旧版客户端仍会把 xyzw_activated / xyzw_device_id 上传上来，
+      //    这里统一剔除，确保云端配置里永远不会存下别人的激活码与设备码。
+      const strippedDeviceKeys = stripCloudDeviceKeys(body.data);
+      if (strippedDeviceKeys.length) {
+        console.warn(`[云配置] 已剔除设备身份键（用户 ${username} / 设备 ${device}）:`, strippedDeviceKeys.join(', '));
       }
       const payload = { updatedAt: new Date().toISOString(), data: body.data };
       const serialized = JSON.stringify(payload);
@@ -622,13 +879,13 @@ async function handleCloudApi(request, env, url, corsHeaders) {
       if (device) {
         const raw = await getCloudCfgSnapshot(env, uname, device);
         if (!raw) return cloudJsonResp({ error: '该设备配置不存在' }, 404, corsHeaders);
-        return new Response(raw, { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+        return new Response(sanitizeCloudCfgRaw(raw), { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
       }
       const cfgs = await listCloudCfgSnapshots(env, uname);
       if (!cfgs.length) return cloudJsonResp({ error: '该账号云端暂无配置' }, 404, corsHeaders);
       const raw = await getCloudCfgSnapshot(env, uname, cfgs[0].name);
       if (!raw) return cloudJsonResp({ error: '该账号云端暂无配置' }, 404, corsHeaders);
-      return new Response(raw, { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+      return new Response(sanitizeCloudCfgRaw(raw), { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
     }
 
     // 授权/取消授权账号
@@ -1036,6 +1293,82 @@ export default {
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
     });
 
+    // 按设备查询「当前这台设备」绑定的激活码（服务端权威，不依赖客户端本地缓存）
+    // ✅ 常态走 deviceId 反向索引（2 次读）+ 30 秒短时缓存；
+    //    只有该设备从未建立映射时才全表扫描一次并回填映射，不再每次启动扫 2400+ 张卡。
+    if (url.pathname === '/api/card/by-device' && request.method === 'POST') {
+      try {
+        const { deviceId } = await request.json();
+        if (typeof deviceId !== 'string' || deviceId.length < 8) {
+          return cardJson({ success: false, error: '设备ID无效' }, 400);
+        }
+        const cacheKey = `by-device:${deviceId}`;
+        const cached = cacheGet(cacheKey);
+        if (cached) return cardJson(cached);
+
+        let matches = [];
+        let persistResult = true; // 部分读失败时本次结果不入缓存、不写反向索引
+        const mapKeys = await readDevMap(cardKv, deviceId);
+        if (Array.isArray(mapKeys)) {
+          const pairs = await Promise.all(mapKeys.map(async (key) => ({
+            cardKey: key,
+            card: await getCard(cardKv, key),
+          })));
+          matches = pairs.filter((x) => x.card && x.card.status === 'activated' && x.card.deviceId === deviceId);
+        } else {
+          // 首次查询（或历史卡未建映射）：扫描一次，之后该设备永久走反向索引
+          const index = await getCardIndex(cardKv);
+          let readCount = 0;
+          const results = await Promise.all(index.map(async (key) => {
+            const card = await getCard(cardKv, key);
+            if (card) readCount += 1;
+            return card && card.status === 'activated' && card.deviceId === deviceId
+              ? { cardKey: key, card }
+              : null;
+          }));
+          matches = results.filter(Boolean);
+          const missingCards = index.length - readCount;
+          if (readCount === 0 && index.length > 0) {
+            // 不能把「KV 限流读不到」误判成本设备未绑定，否则会清掉本地激活记录
+            console.error('[卡密/by-device] 全表扫描未读到任何卡（疑似 KV 限流），不写映射');
+            return cardJson({ success: false, error: '服务暂时不可用（KV 读取受限），请稍后重试' }, 503);
+          }
+          if (missingCards > Math.max(5, Math.floor(index.length * 0.05))) {
+            // 部分卡读取失败：本次结果仍返回，但不写映射、不缓存，下次重试扫描
+            console.error(`[卡密/by-device] 仅读到 ${readCount}/${index.length} 张卡，不写反向索引`);
+            persistResult = false;
+          } else {
+            await writeDevMap(cardKv, deviceId, matches.map((m) => m.cardKey));
+          }
+        }
+
+        matches.sort((a, b) =>
+          new Date(b.card.activatedAt || 0).getTime() - new Date(a.card.activatedAt || 0).getTime());
+        let payload;
+        if (matches.length === 0) {
+          // 明确返回「本设备无绑定」，供客户端清掉串入的旧设备激活缓存
+          payload = { success: true, bound: false, cardKey: null };
+        } else {
+          const { cardKey, card } = matches[0];
+          const expire = computeUpdateServiceExpire(card);
+          const hasExpire = expire.getTime() > 0;
+          payload = {
+            success: true,
+            bound: true,
+            cardKey,
+            activatedAt: card.activatedAt || null,
+            updateServiceExpireAt: hasExpire ? expire.toISOString() : null,
+            updateServiceActive: hasExpire && expire.getTime() > Date.now(),
+          };
+        }
+        if (persistResult) cacheSet(cacheKey, payload);
+        return cardJson(payload);
+      } catch (e) {
+        console.error('[卡密/by-device] 错误:', e.message);
+        return cardJson({ success: false, error: '服务器错误' }, 500);
+      }
+    }
+
     // 检查卡密状态（设备是否匹配）
     if (url.pathname === '/api/card/check' && request.method === 'POST') {
       try {
@@ -1044,9 +1377,12 @@ export default {
         if (!normalizedKey || !deviceId) {
           return cardJson({ success: false, error: '参数不完整' }, 400);
         }
-        // ✅ 版本验证：2.32.0-2.37.0 旧客户端不会上报 appVersionCode，拒绝验证并提示更新
-        // 注意：错误文案必须包含"未激活"关键字，旧客户端 isActivated() 据此清除本地激活记录并锁定在卡密弹窗
         const clientVersionCode = Number(appVersionCode) || 0;
+        // ✅ 短时缓存：同一设备 30 秒内重复校验不再读 KV（写操作会主动清缓存）
+        const checkCacheKey = `check:${normalizedKey}:${deviceId}:${clientVersionCode}`;
+        const checkCached = cacheGet(checkCacheKey);
+        if (checkCached) return cardJson(checkCached);
+        // ✅ 旧版本强制更新区间（2.32.0-2.37.0）：错误文案需含"未激活"，旧客户端据此清本地记录
         if (clientVersionCode < 23800) {
           return cardJson({ success: false, error: '卡密未激活：当前软件版本已停用，请更新到 2.38.0 后继续使用' }, 400);
         }
@@ -1057,10 +1393,23 @@ export default {
         if (card.status !== 'activated') {
           return cardJson({ success: false, error: '卡密未激活' }, 400);
         }
+        // ✅ 设备归属必须先于版本门禁判定：否则更新服务过期的卡密会先返回
+        //    UPDATE_SERVICE_REQUIRED，客户端永远看不到「设备不匹配」，换设备后仍显示旧码。
         if (card.deviceId !== deviceId) {
-          return cardJson({ success: false, error: '设备不匹配' }, 403);
+          // ✅ 明确「已被踢」信号：卡密已绑定到其它设备（或已被重置），原设备必须重新激活。
+          //    仅当 card.deviceId 存在且不等于本机时才返回此码；网络抖动/限流/KV 不一致不会触发。
+          return cardJson({ success: false, code: 'DEVICE_MISMATCH', error: '设备不匹配，该激活码已在其他设备使用' }, 403);
         }
-        return cardJson({ success: true, cardKey: normalizedKey, activatedAt: card.activatedAt });
+        // ✅ 方案1 版本门禁：新版本类型（>= MIN_UPDATE_SERVICE_CODE）需更新服务有效
+        const expire = computeUpdateServiceExpire(card);
+        const updateServiceActive = expire.getTime() > Date.now();
+        if (isUpdateServiceRequired(clientVersionCode) && !updateServiceActive) {
+          // 错误不含"未激活"关键字，避免旧版逻辑误清本地记录；仅要求续费才能用新版本
+          return cardJson({ success: false, code: 'UPDATE_SERVICE_REQUIRED', error: '更新服务已过期，请续费（¥2/月 或 ¥20/年）后使用此版本', updateServiceExpireAt: expire.toISOString() }, 403);
+        }
+        const payload = { success: true, cardKey: normalizedKey, activatedAt: card.activatedAt, updateServiceExpireAt: expire.toISOString(), updateServiceActive };
+        cacheSet(checkCacheKey, payload);
+        return cardJson(payload);
       } catch (e) {
         console.error('[卡密/check] 错误:', e.message);
         return cardJson({ success: false, error: '服务器错误' }, 500);
@@ -1075,7 +1424,6 @@ export default {
         if (!normalizedKey || !deviceId) {
           return cardJson({ success: false, error: '参数不完整' }, 400);
         }
-        // ✅ 版本验证：2.32.0-2.37.0 旧客户端不会上报 appVersionCode，拒绝激活并提示更新
         const verifyVersionCode = Number(appVersionCode) || 0;
         if (verifyVersionCode < 23800) {
           return cardJson({ success: false, error: '当前软件版本已停用，请更新到 2.38.0 后再激活' }, 400);
@@ -1084,18 +1432,48 @@ export default {
         if (!card) {
           return cardJson({ success: false, error: '卡密不存在' }, 404);
         }
+        // ✅ 首次激活（unused）：赠送 1 个月免费更新服务，并叠加在「现有到期时间」之上。
+        //    这样无论卡是全新（从今天起算 30 天）还是运营已预置年期（年卡 = 免费月 + 年卡），
+        //    免费那 1 个月都会计入，避免「年卡看不到免费月 / 兑换后有效期没多出这 1 个月」。
+        //    仅首次激活赠送，已激活卡重复 /verify 不再赠送，避免被重置反复薅免费期。
+        const activatedAt = new Date();
+        const isUnused = card.status !== 'activated';
+        if (isUnused && !card.updateServiceExpireAt) {
+          // 统一免费期到 2026-12-06（不按激活日）；若该日期已过（免费期结束后的新激活），则送 30 天避免一激活即过期。
+          // 已有到期时间（运营预置/续费/兑换）的不调整。
+          const freeEnd = new Date(FREE_PERIOD_END_ISO).getTime();
+          card.updateServiceExpireAt = freeEnd > Date.now()
+            ? FREE_PERIOD_END_ISO
+            : new Date(activatedAt.getTime() + UPDATE_SERVICE_FREE_DAYS * 86400000).toISOString();
+        }
+        // ✅ 方案1 版本门禁：新版本类型激活需更新服务有效
+        // 存量「已激活但无到期时间」的卡：先固化一个固定的 30 天兜底，避免兜底值每天浮动累加
+        if (card.status === 'activated' && !card.updateServiceExpireAt) {
+          await persistGraceIfMissing(cardKv, normalizedKey, card);
+        }
+        const expire = computeUpdateServiceExpire(card);
+        const updateServiceActive = expire.getTime() > 0 && expire.getTime() > Date.now();
         if (card.status === 'activated') {
           if (card.deviceId === deviceId) {
-            return cardJson({ success: true, message: '卡密已激活（当前设备）', activatedAt: card.activatedAt });
+            // 已激活（当前设备）：新版本下若更新服务过期，仍允许进入但回传状态提示续费（不阻断已装版本）
+            return cardJson({ success: true, message: '卡密已激活（当前设备）', activatedAt: card.activatedAt, updateServiceExpireAt: expire.toISOString(), updateServiceActive });
           }
-          return cardJson({ success: false, error: '卡密已绑定其他设备，请先重置' }, 403);
+          // 设备不匹配且新版本更新服务过期：先提示续费，避免误导为设备问题
+          if (isUpdateServiceRequired(verifyVersionCode) && !updateServiceActive) {
+            return cardJson({ success: false, code: 'UPDATE_SERVICE_REQUIRED', error: '更新服务已过期，请续费（¥2/月 或 ¥20/年）后使用此版本' }, 403);
+          }
+          return cardJson({ success: false, code: 'DEVICE_MISMATCH', error: '卡密已绑定其他设备，请先重置' }, 403);
+        }
+        // 首次激活：若到期时间已过期（运营预置 / 免费期已用完），要求续费
+        if (isUpdateServiceRequired(verifyVersionCode) && !updateServiceActive) {
+          return cardJson({ success: false, code: 'UPDATE_SERVICE_REQUIRED', error: '更新服务已过期，请续费（¥2/月 或 ¥20/年）后激活此版本' }, 403);
         }
         // 激活：unused -> activated
         card.status = 'activated';
         card.deviceId = deviceId;
-        card.activatedAt = new Date().toISOString();
+        card.activatedAt = activatedAt.toISOString();
         await saveCard(cardKv, normalizedKey, card);
-        return cardJson({ success: true, message: '激活成功', activatedAt: card.activatedAt });
+        return cardJson({ success: true, message: '激活成功', activatedAt: card.activatedAt, updateServiceExpireAt: card.updateServiceExpireAt, updateServiceActive });
       } catch (e) {
         console.error('[卡密/verify] 错误:', e.message);
         return cardJson({ success: false, error: '服务器错误' }, 500);
@@ -1152,27 +1530,45 @@ export default {
         if (!cardKv) {
           return cardJson({ success: false, error: 'KV未绑定' }, 500);
         }
-        // 使用索引列表
-        const index = await getCardIndex(cardKv);
-        // ✅ 优化：并行读取所有卡密，大幅提升响应速度
-        const cardPromises = index.map(async (cardKey) => {
-          const data = await getCard(cardKv, cardKey);
-          if (!data) return null;
-          return {
-            cardKey,
-            status: data.status || 'unused',
-            createdAt: data.createdAt || null,
-            deviceId: data.deviceId || null,
-            activatedAt: data.activatedAt || null,
-            resetCount: data.resetCount || 0,
-            lastResetAt: data.lastResetAt || null,
-          };
-        });
-        const results = await Promise.all(cardPromises);
-        const cards = results.filter(Boolean);
+        // ✅ 直接读取缓存的卡密摘要：命中 60 秒缓存时只消耗 1 次 KV 读，
+        //    过期才全量扫描一次并回写；写卡操作会主动删缓存保证即时可见
+        const cards = await getCachedCardList(cardKv);
         return cardJson({ success: true, cards });
       } catch (e) {
         console.error('[卡密/list] 错误:', e.message);
+        return cardJson({ success: false, error: '服务器错误: ' + e.message }, 500);
+      }
+    }
+
+    // 管理员：一次性回填「已激活但没有更新服务到期时间」的存量卡（补「今天+30」免费月并落库，
+    // 让历史卡恢复免费月、且列表日期固定不再每天浮动）。分批处理避免单请求 KV 操作超限。
+    // body: { cursor, limit }，返回 nextCursor 供前端循环续跑；只补「缺失」，幂等。
+    if (url.pathname === '/api/card/admin/backfill-free-month' && request.method === 'POST') {
+      try {
+        const adminPassword = request.headers.get('X-Admin-Password');
+        if (!verifyAdminPassword(adminPassword, env)) {
+          return cardJson({ success: false, error: '管理员密码错误' }, 403);
+        }
+        const body = await request.json().catch(() => ({}));
+        const limit = Math.min(Math.max(Number(body.limit) || 300, 1), 400);
+        const cursor = body.cursor || undefined;
+        const page = await cardKv.list({ prefix: 'card:', cursor, limit });
+        let scanned = 0;
+        let fixed = 0;
+        await Promise.all(page.keys.map(async (k) => {
+          const key = k.name.slice('card:'.length);
+          const card = await getCard(cardKv, key);
+          scanned++;
+          if (!card || card.status !== 'activated' || card.updateServiceExpireAt) return;
+          // 统一免费期到 2026-12-06（已续费/已兑换的卡有 updateServiceExpireAt，已被上面 return 跳过，不调整）
+          card.updateServiceExpireAt = FREE_PERIOD_END_ISO;
+          await cardKv.put(`card:${key}`, JSON.stringify(card));
+          fixed++;
+        }));
+        try { await cardKv.delete(LIST_CACHE_KEY); } catch { /* ignore */ }
+        return cardJson({ success: true, scanned, fixed, nextCursor: page.list_complete ? null : page.cursor, complete: page.list_complete });
+      } catch (e) {
+        console.error('[卡密/backfill-free-month] 错误:', e.message);
         return cardJson({ success: false, error: '服务器错误: ' + e.message }, 500);
       }
     }
@@ -1227,8 +1623,15 @@ export default {
           return cardJson({ success: false, error: '参数不完整' }, 400);
         }
         if (action === 'delete') {
+          const removed = await getCard(cardKv, normalizedTarget);
           await cardKv.delete(`card:${normalizedTarget}`);
           await removeCardFromIndex(cardKv, normalizedTarget);
+          if (removed?.deviceId) {
+            const keys = await readDevMap(cardKv, removed.deviceId);
+            if (keys) await writeDevMap(cardKv, removed.deviceId, keys.filter((k) => k !== normalizedTarget));
+          }
+          cacheClear();
+          try { await cardKv.delete(LIST_CACHE_KEY); } catch { /* ignore */ }
           return cardJson({ success: true, message: '卡密已删除' });
         }
         // 重置
@@ -1269,6 +1672,469 @@ export default {
         return cardJson({ success: true, message: '卡密已重置', resetCount: card.resetCount });
       } catch (e) {
         console.error('[卡密/self-reset] 错误:', e.message);
+        return cardJson({ success: false, error: '服务器错误' }, 500);
+      }
+    }
+
+    // 更新服务状态查询（返回当前卡密的更新服务信息，供客户端「关于」页展示）
+    if (url.pathname === '/api/card/update-service/status' && request.method === 'POST') {
+      try {
+        const { cardKey, deviceId } = await request.json();
+        const normalizedKey = (cardKey || '').toUpperCase().trim();
+        if (!normalizedKey) return cardJson({ success: false, error: '缺少卡密' }, 400);
+        // ✅ 短时缓存：有效期查询 30 秒内复用结果（写操作会主动清缓存）
+        const statusCacheKey = `status:${normalizedKey}:${deviceId || ''}`;
+        const statusCached = cacheGet(statusCacheKey);
+        if (statusCached) return cardJson(statusCached);
+        const card = await getCard(cardKv, normalizedKey);
+        if (!card) return cardJson({ success: false, error: '卡密不存在' }, 404);
+        // ✅ 新版客户端会带设备 ID：卡密绑定的是别的设备时不返回其有效期，
+        //    否则换设备后弹窗会拿旧设备的卡密显示「有效」。未带 deviceId 的旧客户端保持原行为。
+        if (deviceId && card.status === 'activated' && card.deviceId && card.deviceId !== deviceId) {
+          return cardJson({ success: false, error: '设备不匹配' }, 403);
+        }
+        // 存量「已激活但无到期时间」的卡：固化固定兜底，避免有效期每天浮动累加
+        if (card.status === 'activated' && !card.updateServiceExpireAt) {
+          await persistGraceIfMissing(cardKv, normalizedKey, card);
+        }
+        const expire = computeUpdateServiceExpire(card);
+        const hasExpire = expire.getTime() > 0;
+        const updateServiceActive = hasExpire && expire.getTime() > Date.now();
+        const payload = {
+          success: true,
+          // 未使用的卡尚无免费期：返回 null，避免显示 1970 年或凭空算出 1 个月有效期
+          updateServiceExpireAt: hasExpire ? expire.toISOString() : null,
+          updateServiceActive,
+          pricePerMonth: 2,
+          pricePerYear: 20,
+        };
+        cacheSet(statusCacheKey, payload);
+        return cardJson(payload);
+      } catch (e) {
+        console.error('[卡密/update-service/status] 错误:', e.message);
+        return cardJson({ success: false, error: '服务器错误' }, 500);
+      }
+    }
+
+    // 更新服务续费（运营授权模式：管理员为指定卡密延长更新服务）
+    // 自动支付（微信/支付宝回调）为后续阶段，当前由管理员在后台手动 grant
+    if (url.pathname === '/api/card/update-service/grant' && request.method === 'POST') {
+      try {
+        const adminPassword = request.headers.get('X-Admin-Password');
+        if (!verifyAdminPassword(adminPassword, env)) {
+          return cardJson({ success: false, error: '管理员密码错误' }, 403);
+        }
+        const { targetCardKey, plan = 'year', months } = await request.json();
+        const normalizedTarget = (targetCardKey || '').toUpperCase().trim();
+        if (!normalizedTarget) return cardJson({ success: false, error: '缺少卡密' }, 400);
+        const card = await getCard(cardKv, normalizedTarget);
+        if (!card) return cardJson({ success: false, error: '卡密不存在' }, 404);
+        // 时长：plan=year→12 个日历月，plan=month→1 个日历月；或显式 months（服务端写死，防前端篡改）
+        const addMonths = months ? Number(months) : (plan === 'year' ? 12 : 1);
+        if (!(addMonths > 0 && addMonths <= 36)) {
+          return cardJson({ success: false, error: '续费时长不合法' }, 400);
+        }
+        const base = computeRenewalBaseMs(card);
+        card.updateServiceExpireAt = new Date(addCalendarMonths(base, addMonths)).toISOString();
+        await saveCard(cardKv, normalizedTarget, card);
+        return cardJson({ success: true, updateServiceExpireAt: card.updateServiceExpireAt, months: addMonths });
+      } catch (e) {
+        console.error('[卡密/update-service/grant] 错误:', e.message);
+        return cardJson({ success: false, error: '服务器错误' }, 500);
+      }
+    }
+
+    // 管理员：直接「重置/设置」卡密的更新服务有效期（以今天为基准写入指定时长，可改短）。
+    // 与 grant（在现有到期日上顺延）不同，本接口用「今天 + 指定时长」直接覆盖到期时间，
+    // 因此管理员可把过长的有效期缩短，也可重新设为若干天 / 月 / 年。
+    if (url.pathname === '/api/card/update-service/set-expire' && request.method === 'POST') {
+      try {
+        const adminPassword = request.headers.get('X-Admin-Password');
+        if (!verifyAdminPassword(adminPassword, env)) {
+          return cardJson({ success: false, error: '管理员密码错误' }, 403);
+        }
+        const { targetCardKey, plan, months, days } = await request.json();
+        const normalizedTarget = (targetCardKey || '').toUpperCase().trim();
+        if (!normalizedTarget) return cardJson({ success: false, error: '缺少卡密' }, 400);
+        const card = await getCard(cardKv, normalizedTarget);
+        if (!card) return cardJson({ success: false, error: '卡密不存在' }, 404);
+        // 时长：优先 days（任意天数，按天精确加），其次 months / plan（按日历加月，年=12 个月，跨年同月同日）
+        let expireMs;
+        if (days && Number(days) > 0) {
+          expireMs = Date.now() + Math.min(Number(days), 3650) * 86400000;
+        } else {
+          const addMonths = (months && Number(months) > 0) ? Math.min(Number(months), 120) : (plan === 'year' ? 12 : 1);
+          expireMs = addCalendarMonths(Date.now(), addMonths);
+        }
+        // 以「今天」为基准重置有效期（覆盖原到期时间，可改短）
+        card.updateServiceExpireAt = new Date(expireMs).toISOString();
+        await saveCard(cardKv, normalizedTarget, card);
+        return cardJson({ success: true, updateServiceExpireAt: card.updateServiceExpireAt, days: Math.round((expireMs - Date.now()) / 86400000) });
+      } catch (e) {
+        console.error('[卡密/update-service/set-expire] 错误:', e.message);
+        return cardJson({ success: false, error: '服务器错误' }, 500);
+      }
+    }
+
+    // ==================== 更新服务支付订单（扫码支付 → 自动续费） ====================
+    // 流程：用户选月/年创建订单 → 扫收款码支付 → 运营后台「确认收款」→ 订单自动置为 paid
+    // 并自动续期卡密；用户端轮询订单状态，paid 后自动展示新到期时间。
+
+    // 创建续费订单（用户侧，无需管理员权限）
+    if (url.pathname === '/api/card/update-service/order' && request.method === 'POST') {
+      try {
+        const { cardKey, plan = 'month' } = await request.json();
+        const normalizedKey = (cardKey || '').toUpperCase().trim();
+        if (!normalizedKey) return cardJson({ success: false, error: '缺少卡密' }, 400);
+        if (!['month', 'year'].includes(plan)) return cardJson({ success: false, error: '无效的续费档位' }, 400);
+        const card = await getCard(cardKv, normalizedKey);
+        if (!card) return cardJson({ success: false, error: '卡密不存在' }, 404);
+        const amount = plan === 'year' ? 20 : 2;
+        const orderId = 'ORD' + Date.now().toString(36).toUpperCase() + Math.random().toString(36).slice(2, 6).toUpperCase();
+        const order = { orderId, cardKey: normalizedKey, plan, amount, status: 'pending', createdAt: new Date().toISOString() };
+        await cardKv.put(`order:${orderId}`, JSON.stringify(order));
+        // 维护订单索引（最近 200 条，供后台确认）
+        const indexRaw = await cardKv.get('orders:index');
+        let index = [];
+        try { index = indexRaw ? JSON.parse(indexRaw) : []; } catch { index = []; }
+        index.unshift(orderId);
+        await cardKv.put('orders:index', JSON.stringify(index.slice(0, 200)));
+        return cardJson({ success: true, orderId, amount, plan, expiresIn: 1800 });
+      } catch (e) {
+        console.error('[卡密/update-service/order] 错误:', e.message);
+        return cardJson({ success: false, error: '服务器错误' }, 500);
+      }
+    }
+
+    // 查询订单状态（用户侧轮询，paid 后返回新到期时间）
+    if (url.pathname === '/api/card/update-service/order/status' && request.method === 'POST') {
+      try {
+        const { orderId } = await request.json();
+        if (!orderId) return cardJson({ success: false, error: '缺少订单号' }, 400);
+        const raw = await cardKv.get(`order:${orderId}`);
+        if (!raw) return cardJson({ success: false, error: '订单不存在' }, 404);
+        const order = JSON.parse(raw);
+        return cardJson({
+          success: true,
+          orderId: order.orderId,
+          status: order.status,
+          plan: order.plan,
+          amount: order.amount,
+          updateServiceExpireAt: order.updateServiceExpireAt || null,
+        });
+      } catch (e) {
+        console.error('[卡密/update-service/order/status] 错误:', e.message);
+        return cardJson({ success: false, error: '服务器错误' }, 500);
+      }
+    }
+
+    // 运营确认收款（X-Admin-Password）：订单置 paid 并自动续期卡密
+    if (url.pathname === '/api/card/update-service/order/confirm' && request.method === 'POST') {
+      try {
+        const adminPassword = request.headers.get('X-Admin-Password');
+        if (!verifyAdminPassword(adminPassword, env)) {
+          return cardJson({ success: false, error: '管理员密码错误' }, 403);
+        }
+        const { orderId } = await request.json();
+        if (!orderId) return cardJson({ success: false, error: '缺少订单号' }, 400);
+        const raw = await cardKv.get(`order:${orderId}`);
+        if (!raw) return cardJson({ success: false, error: '订单不存在' }, 404);
+        const order = JSON.parse(raw);
+        if (order.status === 'paid') {
+          return cardJson({ success: true, message: '订单已确认过', status: 'paid', updateServiceExpireAt: order.updateServiceExpireAt || null });
+        }
+        const newExpire = await applyUpdateServiceRenewal(cardKv, order.cardKey, order.plan);
+        order.status = 'paid';
+        order.paidAt = new Date().toISOString();
+        order.updateServiceExpireAt = newExpire;
+        await cardKv.put(`order:${orderId}`, JSON.stringify(order));
+        return cardJson({ success: true, status: 'paid', cardKey: order.cardKey, plan: order.plan, updateServiceExpireAt: newExpire });
+      } catch (e) {
+        console.error('[卡密/update-service/order/confirm] 错误:', e.message);
+        return cardJson({ success: false, error: '服务器错误' }, 500);
+      }
+    }
+
+    // 订单列表（运营后台用，最近 50 条）
+    if (url.pathname === '/api/card/update-service/orders/list' && request.method === 'POST') {
+      try {
+        const adminPassword = request.headers.get('X-Admin-Password');
+        if (!verifyAdminPassword(adminPassword, env)) {
+          return cardJson({ success: false, error: '管理员密码错误' }, 403);
+        }
+        const indexRaw = await cardKv.get('orders:index');
+        let index = [];
+        try { index = indexRaw ? JSON.parse(indexRaw) : []; } catch { index = []; }
+        const orders = await Promise.all(index.slice(0, 50).map(async (id) => {
+          try {
+            const o = JSON.parse(await cardKv.get(`order:${id}`) || 'null');
+            return o ? { orderId: o.orderId, cardKey: o.cardKey, plan: o.plan, amount: o.amount, status: o.status, createdAt: o.createdAt, paidAt: o.paidAt || null, updateServiceExpireAt: o.updateServiceExpireAt || null } : null;
+          } catch { return null; }
+        }));
+        return cardJson({ success: true, orders: orders.filter(Boolean) });
+      } catch (e) {
+        console.error('[卡密/update-service/orders/list] 错误:', e.message);
+        return cardJson({ success: false, error: '服务器错误' }, 500);
+      }
+    }
+
+    // 删除订单（运营后台，X-Admin-Password）：仅删除订单记录，不影响已续费的卡密
+    if (url.pathname === '/api/card/update-service/order/delete' && request.method === 'POST') {
+      try {
+        const adminPassword = request.headers.get('X-Admin-Password');
+        if (!verifyAdminPassword(adminPassword, env)) {
+          return cardJson({ success: false, error: '管理员密码错误' }, 403);
+        }
+        const { orderId } = await request.json();
+        if (!orderId) return cardJson({ success: false, error: '缺少订单号' }, 400);
+        await cardKv.delete(`order:${orderId}`);
+        const indexRaw = await cardKv.get('orders:index');
+        let index = [];
+        try { index = indexRaw ? JSON.parse(indexRaw) : []; } catch { index = []; }
+        await cardKv.put('orders:index', JSON.stringify(index.filter(id => id !== orderId)));
+        return cardJson({ success: true, message: '订单已删除' });
+      } catch (e) {
+        console.error('[卡密/update-service/order/delete] 错误:', e.message);
+        return cardJson({ success: false, error: '服务器错误' }, 500);
+      }
+    }
+
+    // ==================== 更新服务续费兑换码（方案A：无需支付回调） ====================
+    // 运营批量生成一次性兑换码 → 用户付款后拿到码 → 在弹窗输入即自动续期。
+    // 兑换码不绑定卡密（谁拿到谁给自己的激活码续期），16 位随机串、90 天有效、一次性。
+
+    function generateRedeemCode() {
+      const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // 去掉易混淆的 0/O/1/I
+      const bytes = new Uint8Array(16);
+      crypto.getRandomValues(bytes);
+      let s = '';
+      for (let i = 0; i < 16; i++) s += chars[bytes[i] % chars.length];
+      return s;
+    }
+
+    // 运营批量生成兑换码（X-Admin-Password）
+    if (url.pathname === '/api/card/update-service/redeem-codes/generate' && request.method === 'POST') {
+      try {
+        const adminPassword = request.headers.get('X-Admin-Password');
+        if (!verifyAdminPassword(adminPassword, env)) {
+          return cardJson({ success: false, error: '管理员密码错误' }, 403);
+        }
+        const { plan = 'month', count = 1 } = await request.json();
+        if (!['month', 'year'].includes(plan)) return cardJson({ success: false, error: '无效的续费档位' }, 400);
+        // 单次请求上限 50（Cloudflare 免费版子请求限制），前端分批调用以达到一次最多 100 个
+        const n = Math.min(Math.max(Number(count) || 1, 1), 50);
+        const indexRaw = await cardKv.get('redeem:index');
+        let index = [];
+        try { index = indexRaw ? JSON.parse(indexRaw) : []; } catch { index = []; }
+        const codes = [];
+        for (let i = 0; i < n; i++) {
+          const code = generateRedeemCode();
+          const rec = {
+            code,
+            plan,
+            used: false,
+            usedBy: null,
+            usedAt: null,
+            createdAt: new Date().toISOString(),
+            expiresAt: new Date(Date.now() + 90 * 86400000).toISOString(),
+          };
+          await cardKv.put(`redeem:${code}`, JSON.stringify(rec));
+          codes.push(code);
+          // 索引直接存摘要，列表接口一次读取即可，避免逐个 KV 读触发子请求上限
+          index.unshift({ code, plan, used: false, usedBy: null, usedAt: null, createdAt: rec.createdAt, expiresAt: rec.expiresAt });
+        }
+        await cardKv.put('redeem:index', JSON.stringify(index.slice(0, 500)));
+        return cardJson({ success: true, codes, plan, expiresInDays: 90 });
+      } catch (e) {
+        console.error('[卡密/redeem-codes/generate] 错误:', e.message);
+        return cardJson({ success: false, error: '服务器错误' }, 500);
+      }
+    }
+
+    // 运营查看兑换码列表（X-Admin-Password，最近 500 条）
+    if (url.pathname === '/api/card/update-service/redeem-codes/list' && request.method === 'POST') {
+      try {
+        const adminPassword = request.headers.get('X-Admin-Password');
+        if (!verifyAdminPassword(adminPassword, env)) {
+          return cardJson({ success: false, error: '管理员密码错误' }, 403);
+        }
+        const indexRaw = await cardKv.get('redeem:index');
+        let index = [];
+        try { index = indexRaw ? JSON.parse(indexRaw) : []; } catch { index = []; }
+        // ✅ 已使用 / 已作废的兑换码不再核销删除：保留记录，运营后台可查看使用卡密、
+        //    使用时间与作废情况统计。早期字符串索引仅做一次摘要迁移（最多 40 条，
+        //    避免触及 Cloudflare 免费版单次请求子请求上限）。
+        const legacy = index.filter(e => typeof e === 'string').slice(0, 40);
+        if (legacy.length) {
+          const details = await Promise.all(legacy.map(async (code) => {
+            try { return JSON.parse(await cardKv.get(`redeem:${code}`) || 'null'); } catch { return null; }
+          }));
+          const detailMap = new Map();
+          legacy.forEach((code, i) => { if (details[i]) detailMap.set(code, details[i]); });
+          let changed = false;
+          index = index.map(e => {
+            if (typeof e !== 'string') return e;
+            const r = detailMap.get(e);
+            if (!r) return e;
+            changed = true;
+            return {
+              code: r.code || e,
+              plan: r.plan || 'month',
+              used: !!r.used,
+              usedBy: r.usedBy || null,
+              usedAt: r.usedAt || null,
+              invalidated: !!r.invalidated,
+              invalidatedAt: r.invalidatedAt || null,
+              createdAt: r.createdAt || null,
+              expiresAt: r.expiresAt || null,
+            };
+          });
+          if (changed) await cardKv.put('redeem:index', JSON.stringify(index));
+        }
+        const items = index.slice(0, 500).map((e) => typeof e === 'string'
+          ? { code: e, plan: null, used: false, usedBy: null, usedAt: null, invalidated: false, invalidatedAt: null, createdAt: null, expiresAt: null }
+          : { invalidated: false, invalidatedAt: null, ...e });
+        return cardJson({ success: true, codes: items });
+      } catch (e) {
+        console.error('[卡密/redeem-codes/list] 错误:', e.message);
+        return cardJson({ success: false, error: '服务器错误' }, 500);
+      }
+    }
+
+    // 运营作废/删除兑换码（X-Admin-Password）
+    if (url.pathname === '/api/card/update-service/redeem-codes/delete' && request.method === 'POST') {
+      try {
+        const adminPassword = request.headers.get('X-Admin-Password');
+        if (!verifyAdminPassword(adminPassword, env)) {
+          return cardJson({ success: false, error: '管理员密码错误' }, 403);
+        }
+        const { code } = await request.json();
+        const normalizedCode = (code || '').toUpperCase().replace(/[-\s]/g, '');
+        if (!normalizedCode) return cardJson({ success: false, error: '缺少兑换码' }, 400);
+        const now = new Date().toISOString();
+        // ✅ 作废改为「标记作废」：不删除记录，保留作废时间供后台统计；
+        //    兑换时按 invalidated 字段拦截，作废立即生效。
+        try {
+          const raw = await cardKv.get(`redeem:${normalizedCode}`);
+          if (raw) {
+            const rec = JSON.parse(raw);
+            rec.invalidated = true;
+            rec.invalidatedAt = now;
+            await cardKv.put(`redeem:${normalizedCode}`, JSON.stringify(rec));
+          }
+        } catch { /* 单键读取失败不影响索引标记 */ }
+        const indexRaw = await cardKv.get('redeem:index');
+        let index = [];
+        try { index = indexRaw ? JSON.parse(indexRaw) : []; } catch { index = []; }
+        const nextIndex = index.map((e) => {
+          const codeOfEntry = typeof e === 'string' ? e : e.code;
+          if (codeOfEntry !== normalizedCode) return e;
+          if (typeof e === 'string') {
+            return { code: codeOfEntry, plan: null, used: false, usedBy: null, usedAt: null, invalidated: true, invalidatedAt: now, createdAt: null, expiresAt: null };
+          }
+          return { ...e, invalidated: true, invalidatedAt: now };
+        });
+        await cardKv.put('redeem:index', JSON.stringify(nextIndex));
+        return cardJson({ success: true, message: '兑换码已作废' });
+      } catch (e) {
+        console.error('[卡密/redeem-codes/delete] 错误:', e.message);
+        return cardJson({ success: false, error: '服务器错误' }, 500);
+      }
+    }
+
+    // 运营批量作废兑换码（X-Admin-Password，单次最多 25 个，避免子请求超限）
+    if (url.pathname === '/api/card/update-service/redeem-codes/delete-batch' && request.method === 'POST') {
+      try {
+        const adminPassword = request.headers.get('X-Admin-Password');
+        if (!verifyAdminPassword(adminPassword, env)) {
+          return cardJson({ success: false, error: '管理员密码错误' }, 403);
+        }
+        const { codes } = await request.json();
+        if (!Array.isArray(codes) || codes.length === 0) {
+          return cardJson({ success: false, error: '缺少兑换码列表' }, 400);
+        }
+        const list = codes.slice(0, 25)
+          .map(c => String(c || '').toUpperCase().replace(/[-\s]/g, ''))
+          .filter(Boolean);
+        const now = new Date().toISOString();
+        // 批量场景下逐个「读+写」会翻倍子请求，这里仍删除单键（码立即失效），
+        // 但索引项保留并标记作废，后台仍能看到作废记录与统计
+        await Promise.all(list.map(code => cardKv.delete(`redeem:${code}`)));
+        const indexRaw = await cardKv.get('redeem:index');
+        let index = [];
+        try { index = indexRaw ? JSON.parse(indexRaw) : []; } catch { index = []; }
+        const set = new Set(list);
+        const nextIndex = index.map((e) => {
+          const codeOfEntry = typeof e === 'string' ? e : e.code;
+          if (!set.has(codeOfEntry)) return e;
+          if (typeof e === 'string') {
+            return { code: codeOfEntry, plan: null, used: false, usedBy: null, usedAt: null, invalidated: true, invalidatedAt: now, createdAt: null, expiresAt: null };
+          }
+          return { ...e, invalidated: true, invalidatedAt: now };
+        });
+        await cardKv.put('redeem:index', JSON.stringify(nextIndex));
+        return cardJson({ success: true, deleted: list.length });
+      } catch (e) {
+        console.error('[卡密/redeem-codes/delete-batch] 错误:', e.message);
+        return cardJson({ success: false, error: '服务器错误' }, 500);
+      }
+    }
+
+    // 用户凭兑换码自动续期（无需管理员权限，一次性幂等）
+    if (url.pathname === '/api/card/update-service/redeem' && request.method === 'POST') {
+      try {
+        const { cardKey, code } = await request.json();
+        const normalizedKey = (cardKey || '').toUpperCase().trim();
+        const normalizedCode = (code || '').toUpperCase().replace(/[-\s]/g, '');
+        if (!normalizedKey || !normalizedCode) return cardJson({ success: false, error: '参数不完整' }, 400);
+        const card = await getCard(cardKv, normalizedKey);
+        if (!card) return cardJson({ success: false, error: '卡密不存在' }, 404);
+        const raw = await cardKv.get(`redeem:${normalizedCode}`);
+        if (!raw) return cardJson({ success: false, error: '续费码无效' }, 404);
+        const rec = JSON.parse(raw);
+        if (rec.invalidated) return cardJson({ success: false, error: '该续费码已作废' }, 400);
+        if (rec.used) return cardJson({ success: false, error: '该续费码已被使用' }, 400);
+        if (rec.expiresAt && new Date(rec.expiresAt).getTime() < Date.now()) {
+          return cardJson({ success: false, error: '续费码已过期' }, 400);
+        }
+        // 先标记使用（防止并发重复兑换），续期失败则回滚
+        rec.used = true;
+        rec.usedBy = normalizedKey;
+        rec.usedAt = new Date().toISOString();
+        await cardKv.put(`redeem:${normalizedCode}`, JSON.stringify(rec));
+        let newExpire;
+        try {
+          newExpire = await applyUpdateServiceRenewal(cardKv, normalizedKey, rec.plan);
+        } catch (e) {
+          rec.used = false;
+          rec.usedBy = null;
+          rec.usedAt = null;
+          await cardKv.put(`redeem:${normalizedCode}`, JSON.stringify(rec));
+          throw e;
+        }
+        // ✅ 核销改为「保留使用记录」：单键保留 used / usedBy / usedAt，
+        //    索引项同步标记，后台可查看使用卡密、使用时间与使用数量统计
+        const idxRaw = await cardKv.get('redeem:index');
+        let idx = [];
+        try { idx = idxRaw ? JSON.parse(idxRaw) : []; } catch { idx = []; }
+        const nextIdx = idx.map((e) => {
+          const codeOfEntry = typeof e === 'string' ? e : e.code;
+          if (codeOfEntry !== normalizedCode) return e;
+          const base = typeof e === 'string'
+            ? { code: codeOfEntry, plan: rec.plan || 'month', createdAt: null, expiresAt: null, invalidated: false, invalidatedAt: null }
+            : { ...e };
+          return { ...base, plan: rec.plan || base.plan || 'month', used: true, usedBy: normalizedKey, usedAt: rec.usedAt };
+        });
+        await cardKv.put('redeem:index', JSON.stringify(nextIdx));
+        return cardJson({
+          success: true,
+          code: normalizedCode,
+          plan: rec.plan,
+          months: rec.plan === 'year' ? 12 : 1,
+          updateServiceExpireAt: newExpire,
+        });
+      } catch (e) {
+        console.error('[卡密/update-service/redeem] 错误:', e.message);
         return cardJson({ success: false, error: '服务器错误' }, 500);
       }
     }

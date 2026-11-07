@@ -61,6 +61,158 @@
         </div>
       </div>
 
+      <!-- 支付订单确认（运营核对收款后一键续费） -->
+      <div class="orders-card">
+        <div class="orders-header">
+          <h3>支付订单确认</h3>
+          <n-button size="small" :loading="ordersLoading" @click="loadOrders">刷新订单</n-button>
+        </div>
+        <div v-if="orders.length === 0" class="orders-empty">暂无订单</div>
+        <div v-else class="orders-list">
+          <div v-for="o in orders" :key="o.orderId" class="order-item">
+            <span class="order-id">{{ o.orderId }}</span>
+            <span class="order-key">{{ o.cardKey }}</span>
+            <span class="order-plan">{{ o.plan === 'year' ? '年付' : '月付' }}</span>
+            <span class="order-amount">¥{{ o.amount }}</span>
+            <span class="order-time">{{ formatDate(o.createdAt) }}</span>
+            <span class="order-status" :class="o.status === 'paid' ? 'paid' : 'pending'">
+              {{ o.status === 'paid' ? '已支付' : '待确认' }}
+            </span>
+            <n-button
+              v-if="o.status === 'pending'"
+              size="tiny"
+              type="success"
+              :loading="confirmingOrderId === o.orderId"
+              @click="confirmOrder(o.orderId)"
+            >
+              确认收款
+            </n-button>
+            <n-popconfirm @positive-click="deleteOrder(o.orderId)">
+              <template #trigger>
+                <n-button size="tiny" quaternary type="error" :loading="deletingOrderId === o.orderId">
+                  删除
+                </n-button>
+              </template>
+              确定删除订单 {{ o.orderId }} 吗？仅删除订单记录，不影响已续费的卡密。
+            </n-popconfirm>
+          </div>
+        </div>
+      </div>
+
+      <!-- 续费兑换码管理（方案A：运营批量生成，用户凭码自动续期） -->
+      <div class="orders-card redeem-card">
+        <div class="orders-header">
+          <h3>续费兑换码</h3>
+          <div class="orders-header-actions">
+            <n-button size="small" :loading="redeemLoading" @click="loadRedeemCodes">刷新</n-button>
+            <n-button size="small" @click="copyCodesByPlan('month')">复制月付码</n-button>
+            <n-button size="small" @click="copyCodesByPlan('year')">复制年付码</n-button>
+            <n-popconfirm @positive-click="invalidateAllCodes">
+              <template #trigger>
+                <n-button size="small" type="error" quaternary :loading="invalidatingAll">全部作废</n-button>
+              </template>
+              确定作废当前列表中全部 {{ redeemStats.unused }} 个未使用兑换码吗？作废后保留记录但立即失效。
+            </n-popconfirm>
+          </div>
+        </div>
+        <div class="redeem-generate">
+          <n-button size="small" :type="codeGenPlan === 'month' ? 'primary' : 'default'" @click="codeGenPlan = 'month'">月付 ¥2</n-button>
+          <n-button size="small" :type="codeGenPlan === 'year' ? 'primary' : 'default'" @click="codeGenPlan = 'year'">年付 ¥20</n-button>
+          <n-input-number v-model:value="codeGenCount" :min="1" :max="100" size="small" style="width: 110px" />
+          <span class="order-time">一次最多 100 个</span>
+          <n-button type="primary" size="small" :loading="generatingCodes" @click="generateRedeemCodes">
+            生成兑换码
+          </n-button>
+        </div>
+        <div class="redeem-search-row">
+          <n-input v-model:value="redeemSearchText" placeholder="搜索兑换码 / 档位 / 状态 / 使用卡密" size="small" clearable />
+          <!-- 使用 / 作废情况统计（按当前筛选结果） -->
+          <div class="redeem-stats">
+            <span class="rs-item">共 <b>{{ filteredRedeemCodes.length }}</b></span>
+            <span class="rs-item rs-unused">未使用 <b>{{ redeemStats.unused }}</b></span>
+            <span class="rs-item rs-used">已使用 <b>{{ redeemStats.used }}</b></span>
+            <span class="rs-item rs-invalid">已作废 <b>{{ redeemStats.invalidated }}</b></span>
+          </div>
+        </div>
+        <!-- 本批生成结果（与卡密生成区一致的复制全部） -->
+        <div v-if="lastGeneratedCodes.length > 0" class="generated-keys">
+          <div class="keys-header">
+            <span>已生成 {{ lastGeneratedCodes.length }} 个兑换码</span>
+            <n-button text type="primary" size="small" @click="copyAllRedeemCodes">
+              📋 复制全部
+            </n-button>
+          </div>
+          <div class="keys-list">
+            <div v-for="code in lastGeneratedCodes" :key="code" class="key-item" @click="copyText(code)">
+              <code>{{ code }}</code>
+              <n-button text size="tiny" type="primary">复制</n-button>
+            </div>
+          </div>
+        </div>
+        <div v-if="filteredRedeemCodes.length === 0" class="orders-empty">
+          {{ redeemSearchText ? '无匹配的兑换码' : '暂无兑换码' }}
+        </div>
+        <div v-else class="rc-table-wrap">
+          <div class="rc-table">
+            <div class="rc-header">
+              <span class="rc-index">#</span>
+              <span class="rc-code sortable" :class="{ 'sort-active': redeemSortField === 'code' }" @click="toggleRedeemSort('code')">
+                兑换码 <span class="sort-icon">{{ redeemSortField === 'code' ? (redeemSortAsc ? '↑' : '↓') : '↕' }}</span>
+              </span>
+              <span class="rc-plan sortable" :class="{ 'sort-active': redeemSortField === 'plan' }" @click="toggleRedeemSort('plan')">
+                档位 <span class="sort-icon">{{ redeemSortField === 'plan' ? (redeemSortAsc ? '↑' : '↓') : '↕' }}</span>
+              </span>
+              <span class="rc-status sortable" :class="{ 'sort-active': redeemSortField === 'status' }" @click="toggleRedeemSort('status')">
+                状态 <span class="sort-icon">{{ redeemSortField === 'status' ? (redeemSortAsc ? '↑' : '↓') : '↕' }}</span>
+              </span>
+              <span class="rc-usedby sortable" :class="{ 'sort-active': redeemSortField === 'usedBy' }" @click="toggleRedeemSort('usedBy')">
+                使用卡密 <span class="sort-icon">{{ redeemSortField === 'usedBy' ? (redeemSortAsc ? '↑' : '↓') : '↕' }}</span>
+              </span>
+              <span class="rc-time sortable" :class="{ 'sort-active': redeemSortField === 'usedAt' }" @click="toggleRedeemSort('usedAt')">
+                使用 / 作废时间 <span class="sort-icon">{{ redeemSortField === 'usedAt' ? (redeemSortAsc ? '↑' : '↓') : '↕' }}</span>
+              </span>
+              <span class="rc-time sortable" :class="{ 'sort-active': redeemSortField === 'createdAt' }" @click="toggleRedeemSort('createdAt')">
+                创建时间 <span class="sort-icon">{{ redeemSortField === 'createdAt' ? (redeemSortAsc ? '↑' : '↓') : '↕' }}</span>
+              </span>
+              <span class="rc-action">操作</span>
+            </div>
+            <div v-for="(c, index) in pagedRedeemCodes" :key="c.code" class="rc-row">
+              <span class="rc-index text-muted">{{ (redeemPage - 1) * redeemPageSize + index + 1 }}</span>
+              <span class="rc-code"><code class="card-key-code">{{ c.code }}</code></span>
+              <span class="rc-plan">{{ c.plan === 'year' ? '年付 ¥20' : '月付 ¥2' }}</span>
+              <span class="rc-status" :class="redeemStatusClass(c)">
+                {{ redeemStatusText(c) }}
+              </span>
+              <span class="rc-usedby">{{ c.usedBy || '-' }}</span>
+              <span class="rc-time rc-time-used">{{ formatDate(c.usedAt || c.invalidatedAt) }}</span>
+              <span class="rc-time">{{ formatDate(c.createdAt) }}</span>
+              <span class="rc-action">
+                <n-button size="tiny" @click="copyText(c.code)">复制</n-button>
+                <n-popconfirm v-if="!c.used && !c.invalidated" @positive-click="deleteRedeemCode(c.code)">
+                  <template #trigger>
+                    <n-button size="tiny" quaternary type="error" :loading="deletingCode === c.code">作废</n-button>
+                  </template>
+                  确定作废兑换码 {{ c.code }} 吗？作废后该码立即失效，记录会保留。
+                </n-popconfirm>
+                <span v-else class="rc-done">{{ c.invalidated ? '已作废' : '已核销' }}</span>
+              </span>
+            </div>
+          </div>
+          <div class="pagination-bar" v-if="filteredRedeemCodes.length > 0">
+            <n-pagination
+              :page="redeemPage"
+              :page-size="redeemPageSize"
+              :item-count="filteredRedeemCodes.length"
+              :page-sizes="[10, 20, 50, 100]"
+              show-size-picker
+              @update:page="onRedeemPageChange"
+              @update:page-size="onRedeemPageSizeChange"
+            />
+            <span class="page-info">共 {{ filteredRedeemCodes.length }} 个 · 第 {{ redeemPage }} / {{ Math.max(1, Math.ceil(filteredRedeemCodes.length / redeemPageSize)) }} 页</span>
+          </div>
+        </div>
+      </div>
+
       <!-- 卡密列表 -->
       <div class="cards-list-card">
         <div class="list-header">
@@ -68,13 +220,16 @@
           <div class="list-header-actions">
             <n-input
               v-model:value="searchText"
-              placeholder="搜索卡密 / 状态 / 设备ID"
+              placeholder="搜索卡密 / 状态 / 完整设备码"
               size="small"
               clearable
-              style="width: 220px;"
+              style="width: 240px;"
             />
             <n-button size="small" @click="loadCards" :loading="loading">
               🔄 刷新
+            </n-button>
+            <n-button size="small" type="info" :loading="backfilling" @click="backfillFreeMonth">
+              一键固化历史卡有效期
             </n-button>
           </div>
         </div>
@@ -83,7 +238,8 @@
           {{ searchText ? '没有匹配的卡密' : '暂无卡密，请先生成' }}
         </div>
 
-        <div v-else class="cards-table">
+        <div v-else class="cards-table-wrap">
+          <div class="cards-table">
           <div class="table-header">
             <span class="col-index">#</span>
             <span class="col-key">卡密</span>
@@ -93,11 +249,14 @@
             <span class="col-time sortable" :class="{ 'sort-active': sortField === 'createdAt' }" @click="toggleSort('createdAt')">
               创建时间 <span class="sort-icon">{{ sortField === 'createdAt' ? (sortAsc ? '↑' : '↓') : '' }}</span>
             </span>
-            <span class="col-device">绑定设备</span>
+            <span class="col-expire sortable" :class="{ 'sort-active': sortField === 'updateServiceExpireAt' }" @click="toggleSort('updateServiceExpireAt')">
+              更新服务到期 <span class="sort-icon">{{ sortField === 'updateServiceExpireAt' ? (sortAsc ? '↑' : '↓') : '↕' }}</span>
+            </span>
+            <span class="col-device">绑定设备码（完整）</span>
             <span class="col-action">操作</span>
           </div>
-          <div v-for="(card, index) in filteredCards" :key="card.cardKey" class="table-row">
-            <span class="col-index text-muted">{{ index + 1 }}</span>
+          <div v-for="(card, index) in pagedCards" :key="card.cardKey" class="table-row">
+            <span class="col-index text-muted">{{ (currentPage - 1) * pageSize + index + 1 }}</span>
             <span class="col-key">
               <code class="card-key-code">{{ card.cardKey }}</code>
             </span>
@@ -109,20 +268,83 @@
             <span class="col-time">
               {{ formatDate(card.createdAt) }}
             </span>
+            <span class="col-expire">
+              <span v-if="card.updateServiceExpireAt" :class="new Date(card.updateServiceExpireAt).getTime() > Date.now() ? 'expire-active' : 'expire-expired'">
+                {{ formatDate(card.updateServiceExpireAt) }}
+              </span>
+              <span v-else class="text-muted">—</span>
+            </span>
             <span class="col-device">
-              <span v-if="card.deviceId" class="device-id-short" :title="card.deviceId">
-                {{ card.deviceId.slice(0, 8) }}...
+              <span v-if="card.deviceId" class="device-id-full">
+                <code class="device-id-code" :title="'点击按此设备码筛选'" @click="filterByDevice(card.deviceId)">{{ card.deviceId }}</code>
+                <n-button size="tiny" quaternary type="primary" @click="copyText(card.deviceId)">复制</n-button>
               </span>
               <span v-else class="text-muted">-</span>
             </span>
             <span class="col-action">
+              <n-button size="tiny" type="primary" @click="openRenew(card.cardKey)" :loading="renewing">
+                续费
+              </n-button>
+              <n-button size="tiny" type="info" @click="openResetExpire(card.cardKey)" :loading="resettingExpire === card.cardKey">
+                重置有效期
+              </n-button>
               <n-button size="tiny" type="warning" @click="resetCard(card.cardKey)" :loading="actionLoading === card.cardKey">
                 重置
               </n-button>
-              <n-button size="tiny" type="error" @click="deleteCard(card.cardKey)" :loading="actionLoading === card.cardKey" style="margin-left: 4px;">
+              <n-button size="tiny" type="error" @click="deleteCard(card.cardKey)" :loading="actionLoading === card.cardKey">
                 删除
               </n-button>
             </span>
+          </div>
+          </div>
+          <div class="pagination-bar" v-if="filteredCards.length > pageSize">
+            <n-pagination
+              :page="currentPage"
+              :page-size="pageSize"
+              :item-count="filteredCards.length"
+              :page-sizes="[10, 20, 50, 100]"
+              show-size-picker
+              @update:page="onPageChange"
+              @update:page-size="onPageSizeChange"
+            />
+            <span class="page-info">共 {{ filteredCards.length }} 条 · 第 {{ currentPage }} / {{ Math.max(1, Math.ceil(filteredCards.length / pageSize)) }} 页</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 续费弹窗 -->
+      <div class="renew-modal-mask" v-if="showRenewModal" @click.self="showRenewModal = false">
+        <div class="renew-modal">
+          <h3>续费更新服务</h3>
+          <p class="renew-target">卡密：<code>{{ renewTarget }}</code></p>
+          <p class="renew-price">价格：<b>¥2 / 月</b> 或 <b>¥20 / 年</b>（年付优惠）</p>
+          <div class="renew-actions">
+            <n-button type="primary" :loading="renewing" @click="confirmRenew('month')">续费 1 个月 (¥2)</n-button>
+            <n-button type="primary" :loading="renewing" @click="confirmRenew('year')">续费 1 年 (¥20)</n-button>
+            <n-button @click="showRenewModal = false">取消</n-button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 重置有效期弹窗 -->
+      <div class="renew-modal-mask" v-if="showResetModal" @click.self="showResetModal = false">
+        <div class="renew-modal">
+          <h3>重置更新服务有效期</h3>
+          <p class="renew-target">卡密：<code>{{ resetTarget }}</code></p>
+          <p class="renew-price">将「更新服务到期」设为：<b>今天 + 指定时长</b>（直接覆盖，可改短 / 可延长）</p>
+          <div class="reset-expire-body">
+            <div class="reset-presets">
+              <n-button size="small" :type="resetDays === 30 ? 'primary' : 'default'" @click="resetDays = 30">1 个月 (30 天)</n-button>
+              <n-button size="small" :type="resetDays === 365 ? 'primary' : 'default'" @click="resetDays = 365">1 年 (365 天)</n-button>
+            </div>
+            <div class="reset-custom">
+              <span>自定义天数：</span>
+              <n-input-number v-model:value="resetDays" :min="1" :max="3650" size="small" style="width: 150px" />
+            </div>
+          </div>
+          <div class="renew-actions">
+            <n-button type="primary" :loading="resettingExpire !== ''" @click="confirmResetExpire">确定重置</n-button>
+            <n-button @click="showResetModal = false">取消</n-button>
           </div>
         </div>
       </div>
@@ -131,8 +353,8 @@
 </template>
 
 <script setup>
-import { ref, computed } from 'vue';
-import { NInput, NButton, NInputNumber, NTag, useMessage } from 'naive-ui';
+import { ref, computed, watch } from 'vue';
+import { NInput, NButton, NInputNumber, NTag, NPagination, useMessage } from 'naive-ui';
 
 const WORKER_BASE = 'https://apk.xiaohuaxyzw.top';
 const message = useMessage();
@@ -190,6 +412,8 @@ const filteredCards = computed(() => {
         cmp = aVal - bVal;
       } else if (sortField.value === 'createdAt') {
         cmp = (a.createdAt || '').localeCompare(b.createdAt || '');
+      } else if (sortField.value === 'updateServiceExpireAt') {
+        cmp = (a.updateServiceExpireAt || '').localeCompare(b.updateServiceExpireAt || '');
       }
       return sortAsc.value ? cmp : -cmp;
     });
@@ -197,6 +421,18 @@ const filteredCards = computed(() => {
 
   return result;
 });
+
+// 分页
+const currentPage = ref(1);
+const pageSize = ref(20);
+const pagedCards = computed(() => {
+  const start = (currentPage.value - 1) * pageSize.value;
+  return filteredCards.value.slice(start, start + pageSize.value);
+});
+// 搜索或排序变化时回到第一页
+watch([searchText, sortField], () => { currentPage.value = 1; });
+const onPageChange = (page) => { currentPage.value = page; };
+const onPageSizeChange = (size) => { pageSize.value = size; currentPage.value = 1; };
 
 /**
  * 验证管理员密码
@@ -279,6 +515,11 @@ const loadCards = async () => {
 
     if (data.success) {
       cards.value = data.cards || [];
+      // 删除/刷新后当前页可能越界，回退到第一页避免空页
+      if (currentPage.value > Math.max(1, Math.ceil(cards.value.length / pageSize.value))) {
+        currentPage.value = 1;
+      }
+      loadOrders();
     } else {
       message.error(data.error || '加载失败');
     }
@@ -286,6 +527,45 @@ const loadCards = async () => {
     message.error(`网络错误：${e.message}`);
   } finally {
     loading.value = false;
+  }
+};
+
+// 一键固化历史卡有效期：分批调用回填端点（补「今天+30」免费月），直到全部处理完
+const backfilling = ref(false);
+const backfillFreeMonth = async () => {
+  backfilling.value = true;
+  let cursor = null;
+  let totalFixed = 0;
+  let totalScanned = 0;
+  let batches = 0;
+  try {
+    while (true) {
+      const resp = await fetch(`${WORKER_BASE}/api/card/admin/backfill-free-month`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Admin-Password': adminPassword.value,
+        },
+        body: JSON.stringify({ cursor, limit: 300 }),
+      });
+      const data = await resp.json();
+      if (!data.success) {
+        message.error(data.error || '回填失败');
+        break;
+      }
+      totalFixed += data.fixed || 0;
+      totalScanned += data.scanned || 0;
+      batches++;
+      cursor = data.nextCursor;
+      if (data.complete || !cursor) break;
+      if (batches > 200) break; // 安全上限，避免异常死循环
+    }
+    message.success(`回填完成：扫描 ${totalScanned} 张，修复 ${totalFixed} 张`);
+    await loadCards();
+  } catch (e) {
+    message.error(`网络错误：${e.message}`);
+  } finally {
+    backfilling.value = false;
   }
 };
 
@@ -349,6 +629,431 @@ const deleteCard = async (cardKey) => {
   }
 };
 
+// 续费更新服务（运营授权模式：管理员为指定卡密延长更新服务）
+const showRenewModal = ref(false);
+const renewTarget = ref('');
+const renewing = ref(false);
+
+const openRenew = (cardKey) => {
+  renewTarget.value = cardKey;
+  showRenewModal.value = true;
+};
+
+const confirmRenew = (plan) => {
+  renewCard(renewTarget.value, plan);
+};
+
+const renewCard = async (cardKey, plan) => {
+  renewing.value = true;
+  try {
+    const resp = await fetch(`${WORKER_BASE}/api/card/update-service/grant`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Admin-Password': adminPassword.value,
+      },
+      body: JSON.stringify({ targetCardKey: cardKey, plan }),
+    });
+    const data = await resp.json();
+    if (data.success) {
+      message.success(`续费成功，更新服务到期：${formatDate(data.updateServiceExpireAt)}`);
+      showRenewModal.value = false;
+      patchCardExpire(renewTarget.value, data.updateServiceExpireAt);
+    } else {
+      message.error(data.error || '续费失败');
+    }
+  } catch (e) {
+    message.error(`网络错误：${e.message}`);
+  } finally {
+    renewing.value = false;
+  }
+};
+
+// 仅更新指定卡密在列表中的到期时间，避免整表重新拉取
+const patchCardExpire = (cardKey, updateServiceExpireAt) => {
+  const idx = cards.value.findIndex(c => c.cardKey === cardKey);
+  if (idx !== -1) {
+    cards.value[idx] = { ...cards.value[idx], updateServiceExpireAt };
+  }
+};
+
+// 重置有效期（管理员：以今天为基准设置指定时长，直接覆盖原到期时间，可改短）
+const showResetModal = ref(false);
+const resetTarget = ref('');
+const resetDays = ref(30);
+const resettingExpire = ref('');
+
+const openResetExpire = (cardKey) => {
+  resetTarget.value = cardKey;
+  resetDays.value = 30;
+  showResetModal.value = true;
+};
+
+const confirmResetExpire = async () => {
+  const days = Number(resetDays.value);
+  if (!(days > 0)) {
+    message.warning('请输入有效的天数');
+    return;
+  }
+  resettingExpire.value = resetTarget.value;
+  try {
+    const resp = await fetch(`${WORKER_BASE}/api/card/update-service/set-expire`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Admin-Password': adminPassword.value,
+      },
+      body: JSON.stringify({ targetCardKey: resetTarget.value, days }),
+    });
+    const data = await resp.json();
+    if (data.success) {
+      message.success(`已重置，更新服务到期：${formatDate(data.updateServiceExpireAt)}`);
+      showResetModal.value = false;
+      patchCardExpire(resetTarget.value, data.updateServiceExpireAt);
+    } else {
+      message.error(data.error || '重置失败');
+    }
+  } catch (e) {
+    message.error(`网络错误：${e.message}`);
+  } finally {
+    resettingExpire.value = '';
+  }
+};
+
+// 支付订单确认（运营核对收款 → 一键确认自动续费）
+const orders = ref([]);
+const ordersLoading = ref(false);
+const confirmingOrderId = ref('');
+
+const loadOrders = async () => {
+  ordersLoading.value = true;
+  try {
+    const resp = await fetch(`${WORKER_BASE}/api/card/update-service/orders/list`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Admin-Password': adminPassword.value,
+      },
+      body: JSON.stringify({}),
+    });
+    const data = await resp.json();
+    if (data.success) {
+      orders.value = data.orders || [];
+      loadRedeemCodes();
+    } else {
+      message.error(data.error || '加载订单失败');
+    }
+  } catch (e) {
+    message.error(`网络错误：${e.message}`);
+  } finally {
+    ordersLoading.value = false;
+  }
+};
+
+const confirmOrder = async (orderId) => {
+  confirmingOrderId.value = orderId;
+  try {
+    const resp = await fetch(`${WORKER_BASE}/api/card/update-service/order/confirm`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Admin-Password': adminPassword.value,
+      },
+      body: JSON.stringify({ orderId }),
+    });
+    const data = await resp.json();
+    if (data.success) {
+      message.success(`订单已确认，${data.cardKey} 续费成功，新到期：${formatDate(data.updateServiceExpireAt)}`);
+      await loadOrders();
+      await loadCards();
+    } else {
+      message.error(data.error || '确认失败');
+    }
+  } catch (e) {
+    message.error(`网络错误：${e.message}`);
+  } finally {
+    confirmingOrderId.value = '';
+  }
+};
+
+// 删除订单（仅删除订单记录，不影响已续费的卡密）
+const deletingOrderId = ref('');
+
+const deleteOrder = async (orderId) => {
+  deletingOrderId.value = orderId;
+  try {
+    const resp = await fetch(`${WORKER_BASE}/api/card/update-service/order/delete`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Admin-Password': adminPassword.value,
+      },
+      body: JSON.stringify({ orderId }),
+    });
+    const data = await resp.json();
+    if (data.success) {
+      message.success('订单已删除');
+      await loadOrders();
+    } else {
+      message.error(data.error || '删除失败');
+    }
+  } catch (e) {
+    message.error(`网络错误：${e.message}`);
+  } finally {
+    deletingOrderId.value = '';
+  }
+};
+
+// 续费兑换码管理（方案A：运营发码 → 用户凭码自动续期）
+const redeemCodes = ref([]);
+const redeemLoading = ref(false);
+const generatingCodes = ref(false);
+const deletingCode = ref('');
+const codeGenPlan = ref('month');
+const codeGenCount = ref(1);
+const lastGeneratedCodes = ref([]); // 本批生成的兑换码，供「复制全部」
+
+// 兑换码列表搜索 + 排序 + 分页（与卡密列表一致）
+const redeemSearchText = ref('');
+// 兑换码排序
+const redeemSortField = ref(''); // code|plan|status|usedBy|usedAt|createdAt
+const redeemSortAsc = ref(true);
+const toggleRedeemSort = (field) => {
+  if (redeemSortField.value === field) {
+    redeemSortAsc.value = !redeemSortAsc.value;
+  } else {
+    redeemSortField.value = field;
+    redeemSortAsc.value = true;
+  }
+};
+// 状态排序权重：未使用(0) < 已使用(1) < 已作废(2)
+const redeemStatusOrder = (c) => (c?.invalidated ? 2 : c?.used ? 1 : 0);
+
+const filteredRedeemCodes = computed(() => {
+  const q = (redeemSearchText.value || '').trim().toLowerCase();
+  let list = redeemCodes.value;
+  if (q) {
+    list = list.filter((c) => {
+      const plan = c.plan === 'year' ? '年付 ¥20' : '月付 ¥2';
+      const status = redeemStatusText(c);
+      return [c.code, plan, status, c.usedBy, c.createdAt, c.usedAt, c.invalidatedAt]
+        .filter(Boolean)
+        .some(v => String(v).toLowerCase().includes(q));
+    });
+  }
+  const result = list.slice();
+  if (redeemSortField.value) {
+    const cmpMap = {
+      code: (a, b) => (a.code || '').localeCompare(b.code || ''),
+      plan: (a, b) => (a.plan || '').localeCompare(b.plan || ''),
+      status: (a, b) => redeemStatusOrder(a) - redeemStatusOrder(b),
+      usedBy: (a, b) => (a.usedBy || '').localeCompare(b.usedBy || ''),
+      usedAt: (a, b) => (a.usedAt || a.invalidatedAt || '').localeCompare(b.usedAt || b.invalidatedAt || ''),
+      createdAt: (a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''),
+    }[redeemSortField.value];
+    if (cmpMap) {
+      result.sort(redeemSortAsc.value ? cmpMap : (a, b) => -cmpMap(a, b));
+    }
+  }
+  return result;
+});
+
+// 兑换码状态文案 / 样式：作废 > 已使用 > 未使用
+const redeemStatusText = (c) => {
+  if (c?.invalidated) return '已作废';
+  if (c?.used) return '已使用';
+  return '未使用';
+};
+const redeemStatusClass = (c) => {
+  if (c?.invalidated) return 'rc-invalid';
+  if (c?.used) return 'expire-active';
+  return 'expire-expired';
+};
+
+// 使用 / 作废情况统计（按当前筛选结果）
+const redeemStats = computed(() => {
+  const list = filteredRedeemCodes.value;
+  return {
+    total: list.length,
+    unused: list.filter((c) => !c.used && !c.invalidated).length,
+    used: list.filter((c) => c.used && !c.invalidated).length,
+    invalidated: list.filter((c) => c.invalidated).length,
+  };
+});
+
+const redeemPage = ref(1);
+const redeemPageSize = ref(20);
+const pagedRedeemCodes = computed(() => {
+  const start = (redeemPage.value - 1) * redeemPageSize.value;
+  return filteredRedeemCodes.value.slice(start, start + redeemPageSize.value);
+});
+watch([redeemSearchText, redeemSortField], () => { redeemPage.value = 1; });
+const onRedeemPageChange = (page) => { redeemPage.value = page; };
+const onRedeemPageSizeChange = (size) => { redeemPageSize.value = size; redeemPage.value = 1; };
+
+const copyAllRedeemCodes = () => {
+  const text = lastGeneratedCodes.value.join('\n');
+  navigator.clipboard.writeText(text)
+    .then(() => message.success('已复制全部'))
+    .catch(() => message.error('复制失败'));
+};
+
+// 按档位复制「未使用」的兑换码（只复制兑换码本身，一行一个）
+const copyCodesByPlan = (plan) => {
+  const label = plan === 'year' ? '年付' : '月付';
+  const list = filteredRedeemCodes.value.filter((c) => c.plan === plan && !c.used && !c.invalidated);
+  if (!list.length) {
+    message.warning(`当前列表没有可用的${label}兑换码`);
+    return;
+  }
+  const text = list.map(c => c.code).join('\n');
+  navigator.clipboard.writeText(text)
+    .then(() => message.success(`已复制 ${list.length} 个${label}兑换码`))
+    .catch(() => message.error('复制失败'));
+};
+
+// 全部作废（分批调用批量接口，规避 Cloudflare 单次请求子请求上限）
+const invalidatingAll = ref(false);
+const invalidateAllCodes = async () => {
+  // 只作废未使用的码：已使用/已作废的保留记录，不重复处理
+  const codes = filteredRedeemCodes.value
+    .filter(c => !c.used && !c.invalidated)
+    .map(c => c.code);
+  if (!codes.length) {
+    message.warning('暂无兑换码');
+    return;
+  }
+  invalidatingAll.value = true;
+  let done = 0;
+  try {
+    for (let i = 0; i < codes.length; i += 25) {
+      const batch = codes.slice(i, i + 25);
+      const resp = await fetch(`${WORKER_BASE}/api/card/update-service/redeem-codes/delete-batch`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Admin-Password': adminPassword.value,
+        },
+        body: JSON.stringify({ codes: batch }),
+      });
+      const data = await resp.json();
+      if (!data.success) throw new Error(data.error || '作废失败');
+      done += batch.length;
+    }
+    lastGeneratedCodes.value = [];
+    message.success(`已作废 ${done} 个兑换码`);
+    await loadRedeemCodes();
+  } catch (e) {
+    message.error(`作废中断：${e.message}`);
+    await loadRedeemCodes();
+  } finally {
+    invalidatingAll.value = false;
+  }
+};
+
+const loadRedeemCodes = async () => {
+  redeemLoading.value = true;
+  try {
+    const resp = await fetch(`${WORKER_BASE}/api/card/update-service/redeem-codes/list`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Admin-Password': adminPassword.value,
+      },
+      body: JSON.stringify({}),
+    });
+    const data = await resp.json();
+    if (data.success) {
+      redeemCodes.value = data.codes || [];
+      // 作废/生成后当前页可能越界，回退到有效页
+      const maxPage = Math.max(1, Math.ceil(filteredRedeemCodes.value.length / redeemPageSize.value));
+      if (redeemPage.value > maxPage) redeemPage.value = maxPage;
+    } else {
+      message.error(data.error || '加载兑换码失败');
+    }
+  } catch (e) {
+    message.error(`网络错误：${e.message}`);
+  } finally {
+    redeemLoading.value = false;
+  }
+};
+
+const generateRedeemCodes = async () => {
+  // 后端单次最多 50 个（Cloudflare 子请求限制），前端每批 25 个串行调用，合计最多 100 个
+  const total = Math.min(Math.max(Number(codeGenCount.value) || 1, 1), 100);
+  const BATCH = 25;
+  generatingCodes.value = true;
+  const allCodes = [];
+  try {
+    for (let offset = 0; offset < total; offset += BATCH) {
+      const batch = Math.min(BATCH, total - offset);
+      const resp = await fetch(`${WORKER_BASE}/api/card/update-service/redeem-codes/generate`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Admin-Password': adminPassword.value,
+        },
+        body: JSON.stringify({ plan: codeGenPlan.value, count: batch }),
+      });
+      const data = await resp.json();
+      if (!data.success) throw new Error(data.error || '生成失败');
+      allCodes.push(...data.codes);
+    }
+    lastGeneratedCodes.value = allCodes;
+    message.success(`已生成 ${allCodes.length} 个${codeGenPlan.value === 'year' ? '年付' : '月付'}兑换码（90 天内有效）`);
+    await loadRedeemCodes();
+  } catch (e) {
+    if (allCodes.length) {
+      lastGeneratedCodes.value = allCodes;
+      message.warning(`已生成 ${allCodes.length} 个后中断：${e.message}`);
+    } else {
+      message.error(`生成失败：${e.message}`);
+    }
+    await loadRedeemCodes();
+  } finally {
+    generatingCodes.value = false;
+  }
+};
+
+const deleteRedeemCode = async (code) => {
+  deletingCode.value = code;
+  try {
+    const resp = await fetch(`${WORKER_BASE}/api/card/update-service/redeem-codes/delete`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Admin-Password': adminPassword.value,
+      },
+      body: JSON.stringify({ code }),
+    });
+    const data = await resp.json();
+    if (data.success) {
+      message.success('兑换码已作废');
+      await loadRedeemCodes();
+    } else {
+      message.error(data.error || '作废失败');
+    }
+  } catch (e) {
+    message.error(`网络错误：${e.message}`);
+  } finally {
+    deletingCode.value = '';
+  }
+};
+
+/** 点击完整设备码：按该设备码筛选，便于查看同一设备绑定的所有卡密 */
+const filterByDevice = (deviceId) => {
+  if (!deviceId) return;
+  searchText.value = deviceId;
+  currentPage.value = 1;
+  message.info('已按该设备码筛选');
+};
+
+const copyText = (text) => {
+  navigator.clipboard.writeText(text)
+    .then(() => message.success('已复制'))
+    .catch(() => message.error('复制失败'));
+};
+
 /**
  * 复制单个卡密
  */
@@ -379,6 +1084,7 @@ const formatDate = (dateStr) => {
   if (!dateStr) return '-';
   const d = new Date(dateStr);
   return d.toLocaleString('zh-CN', {
+    year: 'numeric',
     month: '2-digit',
     day: '2-digit',
     hour: '2-digit',
@@ -390,9 +1096,11 @@ const formatDate = (dateStr) => {
 
 <style scoped>
 .card-manager-page {
-  max-width: 900px;
+  max-width: 1400px;
+  width: 100%;
   margin: 0 auto;
-  padding: 24px;
+  padding: 24px 32px 40px;
+  box-sizing: border-box;
 }
 
 .page-header {
@@ -448,7 +1156,8 @@ const formatDate = (dateStr) => {
 }
 
 .action-card,
-.cards-list-card {
+.cards-list-card,
+.orders-card {
   background: #fff;
   border-radius: 12px;
   padding: 20px;
@@ -554,16 +1263,30 @@ const formatDate = (dateStr) => {
   font-size: 14px;
 }
 
+/* 滚动容器：长列表固定高度纵向滚动，窄屏横向滚动 */
+.cards-table-wrap {
+  max-height: 62vh;
+  overflow: auto;
+  border: 1px solid #f0f0f0;
+  border-radius: 8px;
+  padding: 0 12px;
+}
+
 .cards-table {
   font-size: 13px;
+  min-width: 940px;
 }
 
 .table-header {
   display: flex;
-  padding: 8px 0;
+  padding: 10px 0;
   border-bottom: 2px solid #f0f0f0;
   font-weight: 600;
   color: #666;
+  position: sticky;
+  top: 0;
+  background: #fff;
+  z-index: 2;
 }
 
 /* 可排序列 */
@@ -598,6 +1321,19 @@ const formatDate = (dateStr) => {
   border-bottom: none;
 }
 
+.table-row {
+  transition: background 0.15s;
+}
+
+.table-row:hover {
+  background: rgba(32, 128, 240, 0.045);
+}
+
+html.dark .table-row:hover,
+html[data-theme="dark"] .table-row:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+
 .col-index {
   flex: 0 0 36px;
   width: 36px;
@@ -607,28 +1343,40 @@ const formatDate = (dateStr) => {
 }
 
 .col-key {
-  flex: 2;
+  flex: 1.8;
   min-width: 0;
 }
 
 .col-status {
-  flex: 1;
+  flex: 0.7;
 }
 
 .col-time {
   flex: 1;
   font-size: 12px;
   color: #999;
+  white-space: nowrap;
 }
 
 .col-device {
-  flex: 1;
+  flex: 1.7;
   font-size: 11px;
+  min-width: 180px;
+  padding-right: 6px;
 }
 
 .col-action {
-  flex: 1;
-  text-align: right;
+  flex: 1.35;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(64px, 1fr));
+  gap: 4px 6px;
+  align-items: center;
+  justify-items: stretch;
+}
+
+.col-action .n-button {
+  width: 100%;
+  white-space: nowrap;
 }
 
 .card-key-code {
@@ -641,24 +1389,349 @@ const formatDate = (dateStr) => {
   word-break: break-all;
 }
 
-.device-id-short {
-  font-family: monospace;
-  color: #999;
+.device-id-full {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+}
+
+.device-id-code {
+  flex: 1;
+  min-width: 0;
+  font-family: 'Courier New', monospace;
+  font-size: 11px;
+  line-height: 1.35;
+  color: #444;
   word-break: break-all;
+  white-space: normal;
+  user-select: all;
+  cursor: pointer;
+}
+
+.device-id-code:hover {
+  color: #2080f0;
+  text-decoration: underline;
+}
+
+.device-id-full .n-button {
+  flex-shrink: 0;
+}
+
+html.dark .device-id-code,
+html[data-theme="dark"] .device-id-code {
+  color: #ccc;
+}
+
+html.dark .device-id-code:hover,
+html[data-theme="dark"] .device-id-code:hover {
+  color: #70c0e8;
 }
 
 .text-muted {
   color: #ccc;
 }
 
+.col-expire {
+  flex: 1.1;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.expire-active {
+  color: #18a058;
+}
+
+.expire-expired {
+  color: #e0a800;
+}
+
+/* 续费弹窗 */
+.renew-modal-mask {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.5);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 1000;
+}
+
+.renew-modal {
+  background: #fff;
+  border-radius: 12px;
+  padding: 24px;
+  width: 380px;
+  max-width: 90vw;
+}
+
+html.dark .renew-modal,
+html[data-theme="dark"] .renew-modal {
+  background: #1f1f1f;
+}
+
+.renew-modal h3 {
+  margin: 0 0 12px;
+}
+
+.renew-target {
+  font-size: 13px;
+  color: #666;
+  margin: 4px 0;
+  word-break: break-all;
+}
+
+.renew-target code {
+  background: #f5f5f5;
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+
+html.dark .renew-target code,
+html[data-theme="dark"] .renew-target code {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.renew-price {
+  font-size: 13px;
+  color: #666;
+  margin: 8px 0 16px;
+}
+
+.renew-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* 重置有效期弹窗内容 */
+.reset-expire-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin: 8px 0 16px;
+}
+
+.reset-presets {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.reset-custom {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: #666;
+  flex-wrap: wrap;
+}
+
 /* 深色主题 */
 html.dark .admin-login-card,
 html.dark .action-card,
 html.dark .cards-list-card,
+html.dark .orders-card,
 html[data-theme="dark"] .admin-login-card,
 html[data-theme="dark"] .action-card,
-html[data-theme="dark"] .cards-list-card {
+html[data-theme="dark"] .cards-list-card,
+html[data-theme="dark"] .orders-card {
   background: rgba(255, 255, 255, 0.08);
+}
+
+/* 支付订单确认 */
+.orders-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 12px;
+}
+
+.orders-header h3 {
+  margin: 0;
+}
+
+.redeem-generate {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.redeem-search-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.redeem-search-row .n-input {
+  flex: 1;
+  max-width: 340px;
+  min-width: 180px;
+}
+
+/* 兑换码使用 / 作废统计 */
+.redeem-stats {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: #666;
+}
+.redeem-stats .rs-item b { font-size: 14px; }
+.redeem-stats .rs-unused b { color: #e0a800; }
+.redeem-stats .rs-used b { color: #18a058; }
+.redeem-stats .rs-invalid b { color: #d03050; }
+
+.orders-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.order-index {
+  color: #999;
+  font-size: 12px;
+  width: 24px;
+  flex-shrink: 0;
+  text-align: right;
+}
+
+/* 兑换码列表表格（与卡密列表一致的规整布局） */
+.rc-table-wrap {
+  max-height: 62vh;
+  overflow: auto;
+  border: 1px solid #f0f0f0;
+  border-radius: 8px;
+  padding: 0 12px;
+}
+
+.rc-table {
+  min-width: 1000px;
+  font-size: 13px;
+}
+
+.rc-header {
+  display: flex;
+  padding: 10px 0;
+  border-bottom: 2px solid #f0f0f0;
+  font-weight: 600;
+  color: #666;
+  position: sticky;
+  top: 0;
+  background: #fff;
+  z-index: 2;
+}
+
+.rc-row {
+  display: flex;
+  align-items: center;
+  padding: 10px 0;
+  border-bottom: 1px solid #f5f5f5;
+}
+
+.rc-index { flex: 0.4; }
+.rc-code { flex: 1.7; min-width: 0; }
+.rc-plan { flex: 0.9; }
+.rc-status { flex: 0.8; font-weight: 600; }
+.rc-usedby { flex: 1.3; min-width: 0; word-break: break-all; }
+.rc-time { flex: 1.2; color: #999; font-size: 12px; white-space: nowrap; }
+.rc-status.rc-invalid { color: #d03050; }
+.rc-done { font-size: 12px; color: #999; }
+.rc-action {
+  flex: 1.2;
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 6px;
+}
+
+html.dark .rc-header,
+html[data-theme="dark"] .rc-header {
+  background: #1f1f1f;
+  border-bottom-color: rgba(255, 255, 255, 0.1);
+}
+
+html.dark .rc-row,
+html[data-theme="dark"] .rc-row {
+  border-bottom-color: rgba(255, 255, 255, 0.05);
+}
+
+@media (max-width: 768px) {
+  .rc-table-wrap { max-height: none; border: none; padding: 0; }
+  .rc-table { min-width: 0; }
+  .rc-header { display: none; }
+  .rc-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+    padding: 10px 0;
+    border-bottom: 2px solid #f0f0f0;
+  }
+  .rc-row > span {
+    flex: none;
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .rc-row > span::before {
+    font-weight: 600;
+    color: #666;
+    width: 60px;
+    flex-shrink: 0;
+  }
+  .rc-index::before { content: "序号"; }
+  .rc-code::before { content: "兑换码"; }
+  .rc-plan::before { content: "档位"; }
+  .rc-status::before { content: "状态"; }
+  .rc-usedby::before { content: "使用卡密"; }
+  .rc-time::before { content: "创建时间"; }
+  .rc-time-used::before { content: "使用/作废时间"; }
+  .rc-action::before { content: "操作"; }
+  .rc-action { justify-content: flex-start; }
+}
+
+.orders-empty {
+  text-align: center;
+  color: #999;
+  font-size: 14px;
+  padding: 16px;
+}
+
+.orders-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.order-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  background: #fafafa;
+  border-radius: 8px;
+  font-size: 13px;
+  flex-wrap: wrap;
+}
+
+.order-id { font-family: monospace; color: #666; }
+.order-key { font-family: 'Courier New', monospace; font-weight: 600; }
+.order-plan { color: #2080f0; }
+.order-amount { font-weight: 700; color: #d03050; }
+.order-time { color: #999; font-size: 12px; }
+.order-status.paid { color: #18a058; font-weight: 600; }
+.order-status.pending { color: #e0a800; font-weight: 600; }
+
+html.dark .order-item,
+html[data-theme="dark"] .order-item {
+  background: rgba(255, 255, 255, 0.06);
 }
 
 html.dark .generated-keys,
@@ -684,6 +1757,22 @@ html[data-theme="dark"] .card-key-code {
 html.dark .table-header,
 html[data-theme="dark"] .table-header {
   border-bottom-color: rgba(255, 255, 255, 0.1);
+  background: #1f1f1f;
+}
+
+/* 分页栏 */
+.pagination-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 16px;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.page-info {
+  font-size: 13px;
+  color: #999;
 }
 
 html.dark .table-row,
@@ -739,6 +1828,21 @@ html[data-theme="dark"] .table-row {
   /* 表格改为卡片式布局 */
   .table-header {
     display: none;
+  }
+
+  .cards-table-wrap {
+    max-height: none;
+    border: none;
+    padding: 0;
+  }
+
+  .cards-table {
+    min-width: 0;
+  }
+
+  .pagination-bar {
+    flex-direction: column;
+    align-items: stretch;
   }
 
   .table-row {
@@ -803,7 +1907,15 @@ html[data-theme="dark"] .table-row {
   }
 
   .col-device::before {
-    content: "绑定设备";
+    content: "绑定设备码";
+    font-weight: 600;
+    color: #666;
+    width: 60px;
+    flex-shrink: 0;
+  }
+
+  .col-expire::before {
+    content: "更新服务到期";
     font-weight: 600;
     color: #666;
     width: 60px;
@@ -817,6 +1929,11 @@ html[data-theme="dark"] .table-row {
     border-top: 1px solid #eee;
   }
 
+  .col-action .n-button {
+    width: auto;
+    flex: 1;
+  }
+
   .col-action::before {
     content: none;
   }
@@ -825,7 +1942,16 @@ html[data-theme="dark"] .table-row {
     flex: 1;
   }
 
-  .device-id-short {
+  .col-device {
+    min-width: 0;
+  }
+
+  .device-id-full {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .device-id-code {
     flex: 1;
   }
 
