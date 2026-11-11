@@ -27,6 +27,25 @@
         {{ errorMsg }}
       </n-alert>
 
+      <!-- 更新服务过期：激活码有效但需续费 → 在激活码框内直接提供兑换码续费（激活码不变） -->
+      <div v-if="showRenew" class="renew-box">
+        <p class="renew-desc">
+          激活码有效，仅需续费更新服务（¥2/月 或 ¥20/年）即可使用本版本，<b>激活码保持不变</b>：
+        </p>
+        <div class="renew-row">
+          <n-input
+            v-model:value="renewCode"
+            placeholder="输入 16 位续费码"
+            size="small"
+            :disabled="renewing"
+            @keyup.enter="handleRenew"
+          />
+          <n-button type="primary" size="small" :loading="renewing" @click="handleRenew">
+            兑换续费
+          </n-button>
+        </div>
+      </div>
+
       <div class="reset-section">
         <n-button
           v-if="!showReset"
@@ -103,7 +122,7 @@
 <script setup>
 import { ref, watch } from 'vue';
 import { NModal, NInput, NButton, NAlert } from 'naive-ui';
-import { getDeviceId, saveActivation, resetActivationSessionCache, isDnsHijackError } from '@/utils/deviceFingerprint';
+import { getDeviceId, saveActivation, resetActivationSessionCache, isDnsHijackError, redeemUpdateService } from '@/utils/deviceFingerprint';
 import sponsorQrcode from '@/assets/sponsor-qrcode.png';
 
 const props = defineProps({
@@ -123,6 +142,11 @@ const APP_VERSION_CODE = typeof __APK_VERSION_CODE__ !== 'undefined' && __APK_VE
 const inputCardKey = ref('');
 const loading = ref(false);
 const errorMsg = ref('');
+
+// 更新服务过期续费（激活码不变，仅续费更新服务）：在激活码框内直接兑换
+const showRenew = ref(false);
+const renewCode = ref('');
+const renewing = ref(false);
 
 const showReset = ref(false);
 const resetCardKey = ref('');
@@ -177,6 +201,8 @@ watch(() => props.visible, (val) => {
     errorMsg.value = '';
     showReset.value = false;
     resetCardKey.value = '';
+    showRenew.value = false;
+    renewCode.value = '';
   }
 });
 
@@ -203,8 +229,20 @@ const handleActivate = async () => {
     const data = await resp.json();
 
     if (data.success) {
-      await saveActivation(cardKey);
+      // 方案1：持久化更新服务到期时间（服务端返回，可能已过期但仍放行已装版本）
+      await saveActivation(cardKey, data.updateServiceExpireAt);
+      if (data.updateServiceActive === false) {
+        window.$message?.warning('当前更新服务已过期，如需使用新版本请续费（¥2/月 或 ¥20/年）');
+        // ✅ 激活成功但更新服务已过期：立即弹「需续费才能继续使用」（激活码不变），
+        //    不必等下次启动才提示（DefaultLayout 监听此事件后调用 checkRenewRequired）
+        window.dispatchEvent(new CustomEvent('xyzw:show-renew-required'));
+      }
       emit('success');
+    } else if (data.code === 'UPDATE_SERVICE_REQUIRED') {
+      // 新版本类型且更新服务过期：激活码本身有效，不要求重新输码，
+      // 在激活码框内直接提供兑换码续费入口，续费成功后自动重新激活
+      errorMsg.value = data.error || '更新服务已过期，请续费（¥2/月 或 ¥20/年）后使用此版本';
+      showRenew.value = true;
     } else {
       errorMsg.value = data.error || '激活失败';
     }
@@ -214,6 +252,37 @@ const handleActivate = async () => {
       : `网络错误：${e.message}`;
   } finally {
     loading.value = false;
+  }
+};
+
+/**
+ * 续费兑换码：激活码有效但更新服务过期时，在激活码框内直接兑换续费（激活码不变），
+ * 成功后用同一激活码自动重新激活。
+ */
+const handleRenew = async () => {
+  const cardKey = inputCardKey.value.trim().toUpperCase();
+  if (!cardKey) {
+    errorMsg.value = '请先输入激活码';
+    return;
+  }
+  const code = (renewCode.value || '').trim().toUpperCase().replace(/[-\s]/g, '');
+  if (code.length < 12) {
+    errorMsg.value = '请输入有效的续费码';
+    return;
+  }
+  renewing.value = true;
+  errorMsg.value = '';
+  try {
+    const data = await redeemUpdateService(cardKey, renewCode.value);
+    window.$message?.success(`兑换成功，已续费 ${data.plan === 'year' ? '1 年' : '1 个月'}，正在重新激活…`);
+    renewCode.value = '';
+    showRenew.value = false;
+    // 续费成功后自动重新激活（激活码不变，此时服务端放行）
+    await handleActivate();
+  } catch (e) {
+    errorMsg.value = e?.message || '兑换失败';
+  } finally {
+    renewing.value = false;
   }
 };
 
@@ -303,5 +372,24 @@ const handleReset = async () => {
   justify-content: flex-end;
   gap: 8px;
   margin-top: 10px;
+}
+
+.renew-box {
+  margin-top: 12px;
+  background: #fff8f0;
+  border: 1px solid #f0d9b5;
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+
+.renew-desc {
+  color: #e67e22;
+  font-size: 12px;
+  margin: 0 0 8px;
+}
+
+.renew-row {
+  display: flex;
+  gap: 8px;
 }
 </style>

@@ -44,7 +44,7 @@
         { label: '答题领奖', name: 'batchStudyClaimReward', kind: 'task' },
         { label: '竞技场N次', name: 'arenaFight', kind: 'modal' },
         { label: '一键黑市采购', name: 'store_purchase', kind: 'task' },
-        { label: '同步采购清单', name: 'syncPurchase', kind: 'modal' },
+        { label: '日常黑市采购', name: 'syncPurchase', kind: 'modal' },
         { label: '邮箱领取清理', name: 'batch_mail_claim_and_cleanup', kind: 'task' },
         { label: '日常精简补齐', name: 'simplifiedDaily', kind: 'modal' },
       ],
@@ -170,6 +170,7 @@
       items: [
         { label: '开启残卷挂机', name: 'batchLegacyHangup', kind: 'task' },
         { label: '残卷领取', name: 'batchLegacyClaim', kind: 'task' },
+        { label: '残卷批量接收', name: 'batchLegacyGiftReceive', kind: 'task' },
         { label: '残卷赠送奖励', name: 'batchLegacyClaimGiftTask', kind: 'task' },
         { label: '残卷赠送', name: 'legacyGift', kind: 'modal' },
       ],

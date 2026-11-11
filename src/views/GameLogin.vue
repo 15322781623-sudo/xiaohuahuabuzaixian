@@ -509,6 +509,7 @@
           </n-radio-group>
         </div>
       </template>
+      <ClearBinCacheButton />
       <div
         v-if="addTokenGroupOptions.length > 0"
         style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 12px; margin-bottom: 12px; background: rgba(0,0,0,0.03); border-radius: 8px;"
@@ -579,6 +580,7 @@ import SingleBinTokenForm from '@/views/TokenImport/singlebin.vue';
 import WxQrcodeForm from '@/views/TokenImport/wxqrcode.vue';
 import PhoneTokenForm from '@/views/TokenImport/phone.vue';
 import YybQrcodeForm from '@/views/TokenImport/yybqrcode.vue';
+import ClearBinCacheButton from '@/components/Common/ClearBinCacheButton.vue';
 import { pickAsarFile, restoreAsarFile, requestStoredAsarFile, clearAsarHandle, parseAsarIndex, putCachedEntry, getCachedEntryStats, clearCachedEntries } from '@/utils/localResManager';
 import { ENHANCE_KEY, ENHANCE_CODES_KEY, SCRIPTS_KEY, ENHANCEMENTS, ENHANCE_CODE, DEFAULT_ENABLED, PANEL_ENHANCER_FILE, PANEL_ENHANCER_DEPS, LOCAL_RES_FILE, LOCAL_RES_CONFIG_KEY, loadScriptFile, buildAndCacheEnhanceCodes, migrateEnhancementConfig } from '@/utils/gameEnhanceConfig';
 import { getKV, setKV } from '@/utils/tokenDb';
@@ -1186,14 +1188,19 @@ const cdnStats = reactive({ count: 0, bytes: 0, loading: false });
 
 // 游戏侧 CDN 贴图缓存实时统计（由游戏窗口回传，见 public/game/cdn-texture-loader.js）
 // 独立游戏窗口没有开发者工具，这里把命中/新下载/失败数直接展示出来
-const cdnRuntime = reactive({ hit: 0, write: 0, fail: 0, drop: 0, lastErr: '', total: -1, enabled: true, ts: 0 });
+const cdnRuntime = reactive({ hit: 0, write: 0, fail: 0, drop: 0, lastErr: '', total: -1, enabled: true, store: '', ver: '', ts: 0 });
 const cdnRuntimeText = computed(() => {
   if (!cdnRuntime.ts) return '等待游戏窗口回传…';
   // 命中/新下载是本窗口本次会话的计数；库内条目数是所有账号共享的缓存总量
   const base = `命中 ${cdnRuntime.hit} / 新下载 ${cdnRuntime.write}`;
+  const hostStore = window.__TAURI_INTERNALS__ && typeof window.__TAURI_INTERNALS__.invoke === 'function' ? 'disk' : 'idb';
   const extra = (cdnRuntime.fail ? ` / 失败 ${cdnRuntime.fail}` : '')
     + (cdnRuntime.drop ? ` / 自愈丢弃 ${cdnRuntime.drop}` : '')
-    + (cdnRuntime.total >= 0 ? ` / 库内 ${cdnRuntime.total} 项` : '');
+    + (cdnRuntime.total >= 0 ? ` / 库内 ${cdnRuntime.total} 项` : '')
+    + (cdnRuntime.store ? ` / ${cdnRuntime.store === 'disk' ? '磁盘' : 'IndexedDB'}` : '')
+    // 游戏窗口与助手页用了不同存储后端时，统计/导出/清空都作用在另一份缓存上
+    + (cdnRuntime.store && cdnRuntime.store !== hostStore ? ' / ⚠ 存储后端不一致' : '')
+    + (cdnRuntime.ver ? ` / 键版本 ${String(cdnRuntime.ver).slice(0, 24)}` : '');
   return base + extra;
 });
 let cdnRuntimeTimer = null;
@@ -1208,6 +1215,8 @@ function readCdnRuntime() {
     cdnRuntime.lastErr = rep.lastErr || '';
     cdnRuntime.total = typeof rep.total === 'number' ? rep.total : -1;
     cdnRuntime.enabled = rep.enabled !== false;
+    cdnRuntime.store = rep.store || '';
+    cdnRuntime.ver = rep.ver || '';
     cdnRuntime.ts = rep.ts;
   } catch (e) {}
 }
@@ -2185,25 +2194,44 @@ async function decodeBinForToken(token) {
   }
   if (!binDecoded || typeof binDecoded !== 'object') throw new Error('BIN解码结果无效');
 
-  let info = '';
+  // ★ 抖音判定看 info.encryptCombUser（不看 platform 字段）
   const infoRaw = binDecoded.info;
-  if (typeof infoRaw === 'string') {
-    info = infoRaw;
-  } else if (infoRaw && typeof infoRaw === 'object') {
-    info = JSON.stringify(infoRaw);
-  }
-  if (!info) {
-    const fallback = binDecoded.skey || binDecoded.encryptCombUser;
-    if (fallback) info = typeof fallback === 'string' ? fallback : JSON.stringify(fallback);
-  }
-  if (!info) throw new Error('无法提取登录凭证');
+  const isDouyin = !!(
+    infoRaw && (
+      (typeof infoRaw === 'object' && !!infoRaw.encryptCombUser) ||
+      (typeof infoRaw === 'string' && infoRaw.indexOf('encryptCombUser') >= 0)
+    )
+  );
 
-  return {
+  // ★ info 必须保持原始类型（对象 → BON tag8 / 字符串 → BON tag5）。
+  //   绝不能 JSON.stringify：会破坏 {encryptCombUser, timestamp, sign} 嵌套结构，
+  //   服务端解出错误 ID，抖音 BIN 会完全识别不了。
+  let info = infoRaw;
+  if (info == null || info === '') {
+    const fallback = binDecoded.skey || binDecoded.encryptCombUser;
+    if (fallback != null && fallback !== '') info = fallback;
+  }
+  if (info == null || info === '') throw new Error('无法提取登录凭证');
+
+  // 抖音 BIN 未指定区服时显式传 null（服务器弹选区）；
+  // 补成 0 会让引擎残留 serverId 被当成「已指定区服」，进而找不到角色 / 60s 超时。
+  const hasServerId = binDecoded.serverId != null && binDecoded.serverId !== '';
+  const serverId = hasServerId ? binDecoded.serverId : (isDouyin ? null : 0);
+
+  const loginData = {
     info,
     platform: binDecoded.platform ?? 0,
     platformExt: binDecoded.platformExt ?? 'mix',
-    serverId: binDecoded.serverId ?? 0,
+    serverId,
+    isDouyin,
   };
+  // 透传 BIN 里的可选上下文字段，与 __saveInfoData 格式对齐
+  ['oriPlatform', 'scene', 'referrerInfo', 'roleId'].forEach((key) => {
+    if (binDecoded[key] != null) loginData[key] = binDecoded[key];
+  });
+
+  addLog(`🔓 ${token.name}: BIN解码成功 | ${isDouyin ? '抖音' : '普通'} | info=${typeof info} | srv=${serverId}`, 'info');
+  return loginData;
 }
 
 // ── 登录：创建 iframe ──

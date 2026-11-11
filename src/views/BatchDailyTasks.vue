@@ -5831,6 +5831,7 @@
         </div>
       </template>
       <div class="add-token-body">
+        <ClearBinCacheButton />
         <div v-if="addTokenGroupOptions.length > 0" class="import-group-row">
           <span class="import-group-label">导入后加入分组</span>
           <n-select
@@ -6043,65 +6044,16 @@
       <StarTeamCard />
     </n-modal>
 
-    <!-- 批量采购清单配置弹窗 -->
-    <n-modal
+    <!-- 日常黑市采购弹窗（一键黑市采购 + 同步采购清单 合二为一） -->
+    <PurchaseListSelector
       v-model:show="showBatchPurchaseConfigModal"
-      preset="card"
-      title="批量同步采购清单"
-      style="width: 90%; max-width: 560px"
-    >
-      <div class="settings-content">
-        <div style="margin-bottom: 12px; color: var(--text-secondary, #666); font-size: 13px;">
-          勾选要采购的商品并设置折扣，确认后同步到所有已勾选的 {{ selectedTokens.length }} 个账号
-        </div>
-        <div class="switch-row" style="margin-bottom: 10px;">
-          <span class="switch-label">采购次数</span>
-          <n-input-number
-            v-model:value="batchPurchaseCnt"
-            :min="1" :max="15" :step="1"
-            size="small" style="width: 80px;"
-          />
-          <n-button
-            size="small"
-            style="margin-left: auto;"
-            @click="batchPurchaseList = purchaseItemOptions.map(i => i.itemId)"
-          >全选</n-button>
-          <n-button
-            size="small"
-            style="margin-left: 6px;"
-            @click="batchPurchaseList = []"
-          >清空</n-button>
-        </div>
-        <div class="purchase-list-grid">
-          <label
-            v-for="item in purchaseItemOptions"
-            :key="item.itemId"
-            class="purchase-item-label"
-          >
-            <input
-              type="checkbox"
-              :checked="batchPurchaseList.includes(item.itemId)"
-              @change="togglePurchaseItem(batchPurchaseList, batchPurchaseDiscounts, item.itemId)"
-            />
-            <span>{{ item.name }}</span>
-            <input type="number" class="discount-input"
-              :value="getDiscount(batchPurchaseDiscounts, item.itemId)"
-              @input="(e) => setDiscount(batchPurchaseDiscounts, item.itemId, e.target.value, false)"
-              @change="(e) => setDiscount(batchPurchaseDiscounts, item.itemId, e.target.value, true)"
-              min="1" max="10"
-              :disabled="!batchPurchaseList.includes(item.itemId)"
-            />
-            <span class="discount-unit">折</span>
-          </label>
-        </div>
-        <div style="margin-top: 16px; text-align: right;">
-          <n-button @click="showBatchPurchaseConfigModal = false" style="margin-right: 12px;">取消</n-button>
-          <n-button type="primary" @click="applyBatchPurchaseConfig" :loading="batchPurchaseSyncing">
-            同步到 {{ selectedTokens.length }} 个账号
-          </n-button>
-        </div>
-      </div>
-    </n-modal>
+      :items="purchaseItemOptions"
+      :initial-config="batchPurchaseInitialConfig"
+      :account-count="selectedTokens.length"
+      :syncing="batchPurchaseSyncing"
+      @save="saveBatchPurchaseConfig"
+      @sync="applyBatchPurchaseConfig"
+    />
 
     <!-- 消耗活动弹窗 -->
     <n-modal
@@ -6875,20 +6827,23 @@ import {
   h,
 } from "vue";
 import { useTokenStore, gameTokens, tokenGroups } from "@/stores/tokenStore";
+import { importFullConfigFromFile } from "@/utils/fullConfigImport";
 import { useRouter, useRoute } from "vue-router";
 import { DailyTaskRunner, SIMPLIFIED_TASK_ITEMS, SIMPLIFIED_TASK_SCHEMA_VERSION, normalizeSimplifiedDailyItems } from "@/utils/dailyTaskRunner";
 import { preloadQuestions } from "@/utils/studyQuestionsFromJSON.js";
-import { useMessage } from "naive-ui";
+import { useMessage, useDialog } from "naive-ui";
 import { Settings, AddCircleOutline, CheckmarkCircleOutline, CloseCircleOutline, ListOutline, CloudDownloadOutline, CloudUploadOutline, SearchOutline, DocumentTextOutline, CreateOutline, TrashOutline, SettingsOutline, PlayOutline, Add, CopyOutline, ChevronDown, Person } from "@vicons/ionicons5";
 import { getFirstSaturdayOfMonth, getLastSaturday } from "@/utils/clubBattleUtils";
 import TokenCard from "@/components/TokenCard.vue";
 import GameWindowToolbar from "@/components/GameWindowToolbar.vue";
+import PurchaseListSelector from "@/components/batch/PurchaseListSelector.vue";
 import useIndexedDB from "@/hooks/useIndexedDB";
 import { storage } from "@/utils/crossPlatformStorage";
 import sponsorQrcode from "@/assets/sponsor-qrcode.png";
 
 // Import Token导入表单组件（用于添加Token弹窗）
 import ManualTokenForm from "@/views/TokenImport/manual.vue";
+import ClearBinCacheButton from "@/components/Common/ClearBinCacheButton.vue";
 import UrlTokenForm from "@/views/TokenImport/url.vue";
 import BinTokenForm from "@/views/TokenImport/bin.vue";
 import SingleBinTokenForm from "@/views/TokenImport/singlebin.vue";
@@ -6985,7 +6940,7 @@ import LazyMount from "@/components/LazyMount.vue";
 import BatchTaskCountdown from "@/components/BatchTaskCountdown.vue";
 import BatchNextTaskCountdown from "@/components/BatchNextTaskCountdown.vue";
 import ProxyPoolPanel from "@/components/Proxy/ProxyPoolPanel.vue";
-import { handle400340ForToken, consumeRouteSwitchPending, proxyEnabled, proxyDirectFirst, isProxied, isTunnelAlive, aliveProxies, getAssignedProxyFor, getAvoidedProxies, isProxyRouteForced } from "@/utils/proxyPool.js";
+import { handle400340ForToken, consumeRouteSwitchPending, consumeImmediateSwitchPending, proxyEnabled, proxyDirectFirst, isProxied, isTunnelAlive, aliveProxies, getAssignedProxyFor, getAvoidedProxies, isProxyRouteForced } from "@/utils/proxyPool.js";
 import { getModuleDelay, loadDelayGroups, saveDelayGroups, DELAY_GROUPS, DELAY_GROUP_LABELS, DELAY_GROUP_DESCRIPTIONS, DELAY_GROUP_MODULES, MODULE_DELAY_GROUP_MAP, awaitBatchInterval } from "@/utils/batch/delayManager";
 import { formatBeijing } from "@/utils/apexSchedule";
 import {
@@ -7005,7 +6960,7 @@ import {
 
 
 import { downloadFile } from "@/utils/imageExport";
-import { saveBinBackup, getBinBackupWithFallback } from "@/utils/binBackup";
+import { saveBinBackup, getBinBackupWithFallback, clearAllBinBackups, getLocalStorageUsage } from "@/utils/binBackup";
 import { wakeLockManager } from "@/utils/wakeLock";
 import { WebSocketPool } from "@/utils/WebSocketPool";
 
@@ -7019,6 +6974,7 @@ import { merchantConfig, goldItemsConfig } from "@/utils/dreamConstants";
 // Initialize token store, message service, and task runner
 const tokenStore = useTokenStore();
 const message = useMessage();
+const dialogApi = useDialog();
 const router = useRouter();
 const route = useRoute();
 const { storeArrayBuffer: storeArrayBufferToDB, getArrayBuffer: getArrayBufferFromDB } = useIndexedDB();
@@ -7729,10 +7685,9 @@ const detectCurrentApexRound = async () => {
     message.error("探测期次失败：" + error.message);
   } finally {
     apexRoundDetecting.value = false;
-    // 只关本次探测自己建的连接，原本就连着的不动
-    if (!wasConnected) {
-      try { tokenStore.closeWebSocketConnection(tokenId); } catch (e) { /* ignore */ }
-    }
+    // 探测建立的连接留给后续「获取可助威俱乐部列表 / 自动助威」复用，不在这里关闭。
+    // 原实现引用了从未定义的 `wasConnected`，会在 finally 抛 ReferenceError 让整个
+    // 助威任务失败（实际也从未执行到 close）；弹窗关闭时由 watch(showApexCheerModal) 统一释放。
   }
 };
 
@@ -11685,7 +11640,7 @@ const taskGroupDefinitions = [
   { name: 'pet', label: '宠物', tasks: ['legion_buy_spotted_egg', 'use_spotted_egg', 'claim_pet_book', 'batch_pet_merge', 'egg_merge_cycle', 'batch_pet_upgrade'] },
   { name: 'nightmare', label: '十殿', tasks: ['batchNightmareChallengePresets', 'nightmare_draw_lottery', 'nightmare_claim_book_reward', 'nightmare_take_kill_award', 'star_drawturntable', 'batch_star_challenge'] },
   { name: 'resource', label: '资源', tasks: ['batchOpenBox', 'batchOpenBoxByPoints', 'batchOpenDiamondBox', 'batchOpenFragmentPacks', 'batchClaimBoxWeeklyRewards', 'batchClaimBoxPointReward', 'batchFish', 'batchRecruit', 'legion_storebuygoods', 'legionStoreBuySkinCoins', 'weekly_market_buy', 'weekly_market_free_gift', 'store_purchase', 'manual_buy', 'collection_exchange', 'legion_buy_red_jade', 'salt_crystal_shop_buy', 'salt_ingot_shop_buy', 'apex_buy', 'batchGenieSweep', 'batchClaimCdkReward', 'batchClaimApexRewards', 'batchSaltCupBet'] },
-  { name: 'legacy', label: '功法', tasks: ['batchLegacyHangup', 'batchLegacyClaim', 'batchLegacyGiftSendEnhanced', 'batchLegacyClaimGiftTask'] },
+  { name: 'legacy', label: '功法', tasks: ['batchLegacyHangup', 'batchLegacyClaim', 'batchLegacyGiftSendEnhanced', 'batchLegacyGiftReceive', 'batchLegacyClaimGiftTask'] },
   { name: 'monthly', label: '月度', tasks: ['batchTopUpFish', 'batchTopUpArena', 'claim_guess_coin', 'legion_buy_store_items', 'batchSaltRoadCheer', 'batchApexGuess', 'batchApexGuessClaim', 'apexSchedule'] },
   // 注：原列有 batchApexCheer，但代码里并不存在该函数（助威只能通过弹窗交互完成），
   // 且 availableTasks 也没有对应项，属死条目，移除以免误导
@@ -14140,271 +14095,20 @@ const exportConfig = async () => {
 };
 
 // 全量导入（账号 + 定时任务 + 批量设置 + BIN数据 + 管理分组 + 任务模板 + 十殿预设）
-const importConfig = async ({ file }) => {
-  try {
-    const fileContent = await readFileAsText(file);
-    let importData;
-
-    try {
-      const result = await parseExportFile(fileContent);
-      if (result.cancelled) return;
-      importData = result.data;
-    } catch (e) {
-      message.error(e.message);
-      return;
-    }
-
-    if (!importData.version) {
-      message.error("无效的配置文件格式：缺少版本号");
-      return;
-    }
-
-    const stats = { tokens: 0, tasks: 0, bin: 0, settings: 0, groups: 0, templates: 0, nightmare: 0, lineups: 0, loginGroups: 0 };
-    const tokenIdMapping = {};
-
-    // 导入tokens
-    if (Array.isArray(importData.tokens) && importData.tokens.length > 0) {
-      importData.tokens.forEach((token) => {
-        if (!token.token) return;
-        const exists = gameTokens.value.some(t => t.token === token.token || t.id === token.id);
-        if (exists) {
-          // 建立映射：找到目标设备上的实际token ID
-          const actualToken = gameTokens.value.find(t => t.token === token.token || t.id === token.id);
-          if (actualToken) {
-            tokenIdMapping[token.id] = actualToken.id;
-          }
-          return;
-        }
-        const newId = token.id || "token_" + Date.now() + Math.random().toString(36).slice(2);
-        gameTokens.value.push({
-          id: newId,
-          name: token.name || "",
-          token: token.token,
-          server: token.server || "",
-          wsUrl: token.wsUrl || null,
-          remark: token.remark || "",
-          importMethod: token.importMethod || "manual",
-          sourceUrl: token.sourceUrl || null,
-          avatar: token.avatar || null,
-          upgradedToPermanent: token.upgradedToPermanent || false,
-          upgradedAt: token.upgradedAt || null,
-          updatedAt: token.updatedAt || new Date().toISOString(),
-          createdAt: token.createdAt || new Date().toISOString(),
-          lastUsed: token.lastUsed || new Date().toISOString(),
-          expiresAt: token.expiresAt || null,
-          lastRefreshAt: token.lastRefreshAt || null,
-        });
-        tokenIdMapping[token.id] = newId;
-        stats.tokens++;
-      });
-    }
-
-    // 导入BIN数据
-    if (importData.binData) {
-      const binResult = await importBinData(importData.binData, tokenIdMapping, importData.tokens);
-      stats.bin = binResult.importedCount;
-      if (binResult.skippedTokens && binResult.skippedTokens.length > 0) {
-        message.warning(`以下账号BIN数据导入失败：${binResult.skippedTokens.join('、')}`, { duration: 8000 });
-      }
-    }
-
-    // 导入定时任务
-    if (Array.isArray(importData.scheduledTasks)) {
-      // 构建本地有效token ID集合
-      const localTokenIds = new Set(gameTokens.value.map(t => t.id));
-
-      importData.scheduledTasks.forEach((task) => {
-        if (!task.id) return;
-        const exists = scheduledTasks.value.some(t => t.id === task.id);
-        if (!exists) {
-          // 用tokenIdMapping修复跨设备token ID，并过滤本地不存在的账号
-          if (Array.isArray(task.selectedTokens)) {
-            task.selectedTokens = task.selectedTokens
-              .map(id => tokenIdMapping[id] || id)  // 优先使用映射后的ID
-              .filter(id => localTokenIds.has(id));  // 只保留本地存在的
-          }
-          scheduledTasks.value.push(task);
-          stats.tasks++;
-        }
-      });
-      if (stats.tasks > 0) saveScheduledTasks();
-    }
-
-    // 导入批量设置
-    if (importData.batchSettings && typeof importData.batchSettings === 'object') {
-      const importedBatch = { ...importData.batchSettings };
-      // 深度合并 moduleDelays / delayGroups，保留新增模块的默认值
-      if (importedBatch.moduleDelays && batchSettings.moduleDelays) {
-        Object.assign(batchSettings.moduleDelays, importedBatch.moduleDelays);
-        delete importedBatch.moduleDelays;
-      }
-      if (importedBatch.delayGroups && batchSettings.delayGroups) {
-        Object.assign(batchSettings.delayGroups, importedBatch.delayGroups);
-        delete importedBatch.delayGroups;
-      }
-      Object.assign(batchSettings, importedBatch);
-      // 运行时标志不导入
-      batchSettings.singleAccountMode = false;
-      try { localStorage.setItem("batchSettings", JSON.stringify(batchSettings)); } catch (e) { /* ignore */ }
-    }
-
-    // 导入token设置（含 helperPresets 等全部账号任务设置）
-    if (importData.tokenSettings) {
-      stats.settings = importTokenSettings(importData.tokenSettings, tokenIdMapping);
-    }
-
-    // 导入排序配置
-    if (importData.sortConfig) {
-      try { localStorage.setItem("tokenSortConfig", JSON.stringify(importData.sortConfig)); } catch (e) { /* ignore */ }
-    }
-
-    // 导入管理分组
-    if (Array.isArray(importData.tokenGroups) && importData.tokenGroups.length > 0) {
-      const existingGroupIds = new Set(tokenGroups.value.map((g) => g.id));
-      // 构建本地有效token ID集合（用于过滤分组中的无效账号）
-      const localTokenIdsForGroups = new Set(gameTokens.value.map(t => t.id));
-
-      importData.tokenGroups.forEach((group) => {
-        if (!group.id || !group.name) return;
-        // 过滤分组中的无效tokenIds：先映射跨设备ID，再只保留本地存在的
-        const validTokenIds = (group.tokenIds || [])
-          .map(id => tokenIdMapping[id] || id)
-          .filter(id => localTokenIdsForGroups.has(id));
-
-        if (existingGroupIds.has(group.id)) {
-          // 已存在的分组：合并tokenIds（去重）
-          const existing = tokenGroups.value.find((g) => g.id === group.id);
-          if (existing) {
-            const mergedIds = new Set([...(existing.tokenIds || []), ...validTokenIds]);
-            existing.tokenIds = [...mergedIds];
-            existing.updatedAt = new Date().toISOString();
-            stats.groups++;
-          }
-        } else {
-          // 新分组：使用过滤后的tokenIds
-          tokenGroups.value.push({
-            id: group.id,
-            name: group.name,
-            color: group.color || '#18a058',
-            tokenIds: validTokenIds,
-            createdAt: group.createdAt || new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
-          });
-          stats.groups++;
-        }
-      });
-    }
-
-    // 导入任务模板
-    if (Array.isArray(importData.taskTemplates) && importData.taskTemplates.length > 0) {
-      const existingTemplates = taskTemplates.value || [];
-      const existingTemplateIds = new Set(existingTemplates.map((t) => t.id));
-      let importedTemplates = 0;
-      importData.taskTemplates.forEach((template) => {
-        if (!template.id || !template.name) return;
-        if (existingTemplateIds.has(template.id)) return; // 跳过已存在的模板
-        existingTemplates.push(template);
-        importedTemplates++;
-      });
-      if (importedTemplates > 0) {
-        taskTemplates.value = existingTemplates;
-        localStorage.setItem("task-templates", JSON.stringify(existingTemplates));
-      }
-      stats.templates = importedTemplates;
-    }
-
-    // 导入十殿预设
-    if (Array.isArray(importData.nightmarePresets) && importData.nightmarePresets.length > 0) {
-      try {
-        const existing = JSON.parse(localStorage.getItem('nightmare-presets') || '[]');
-        const existingIds = new Set(existing.map((p) => p.id));
-        let added = 0;
-        importData.nightmarePresets.forEach((p) => {
-          if (!p.id || !p.name) return;
-          if (existingIds.has(p.id)) return;
-          // 补充缺失的卡点/队伍默认值
-          if (p.waitLevel8 === undefined) p.waitLevel8 = false;
-          if (p.usePresetTeam === undefined) p.usePresetTeam = true;
-          if (!p.teamSlots) p.teamSlots = {};
-          if (!p.levelConfig) p.levelConfig = {};
-          if (!p.memberTokenIds) p.memberTokenIds = [];
-          existing.push(p);
-          added++;
-        });
-        if (added > 0) {
-          localStorage.setItem('nightmare-presets', JSON.stringify(existing));
-          stats.nightmare = added;
-        }
-      } catch (e) { /* ignore */ }
-    }
-
-    // 导入阵容数据
-    if (importData.lineups && typeof importData.lineups === 'object') {
-      for (const [oldTokenId, lineups] of Object.entries(importData.lineups)) {
-        if (!Array.isArray(lineups) || lineups.length === 0) continue;
-        const newTokenId = tokenIdMapping[oldTokenId] || oldTokenId;
-        try {
-          localStorage.setItem(`saved_lineups_${newTokenId}`, JSON.stringify(lineups));
-          stats.lineups += lineups.length;
-        } catch (e) { /* ignore */ }
-      }
-    }
-
-    // 导入游戏登录页分组
-    if (Array.isArray(importData.loginGroups) && importData.loginGroups.length > 0) {
-      try {
-        const existingLoginGroups = JSON.parse(localStorage.getItem('loginGroups') || '[]');
-        const existingLgIds = new Set(existingLoginGroups.map((g) => g.id));
-        const localTokenIdsForLg = new Set(gameTokens.value.map((t) => t.id));
-        importData.loginGroups.forEach((group) => {
-          if (!group.id || !group.name) return;
-          // 映射跨设备ID并过滤本地不存在的账号
-          const validTokenIds = (group.tokenIds || [])
-            .map((id) => tokenIdMapping[id] || id)
-            .filter((id) => localTokenIdsForLg.has(id));
-          if (existingLgIds.has(group.id)) {
-            // 已存在的分组：合并tokenIds（去重）
-            const existing = existingLoginGroups.find((g) => g.id === group.id);
-            if (existing) {
-              existing.tokenIds = [...new Set([...(existing.tokenIds || []), ...validTokenIds])];
-              stats.loginGroups++;
-            }
-          } else {
-            existingLoginGroups.push({
-              id: group.id,
-              name: group.name,
-              color: group.color || '#1677ff',
-              tokenIds: validTokenIds,
-            });
-            stats.loginGroups++;
-          }
-        });
-        if (stats.loginGroups > 0) {
-          localStorage.setItem('loginGroups', JSON.stringify(existingLoginGroups));
-        }
-      } catch (e) { /* ignore */ }
-    }
-
-    // 构建消息
-    const parts = [];
-    if (stats.tokens > 0) parts.push(`${stats.tokens} 个新账号`);
-    if (stats.tasks > 0) parts.push(`${stats.tasks} 个定时任务`);
-    if (stats.groups > 0) parts.push(`${stats.groups} 个分组`);
-    if (stats.templates > 0) parts.push(`${stats.templates} 个任务模板`);
-    if (stats.nightmare > 0) parts.push(`${stats.nightmare} 个十殿预设`);
-    if (stats.lineups > 0) parts.push(`${stats.lineups} 个阵容`);
-    if (stats.loginGroups > 0) parts.push(`${stats.loginGroups} 个登录分组`);
-    if (stats.bin > 0) parts.push(`${stats.bin} 个BIN数据`);
-    if (stats.settings > 0) parts.push(`${stats.settings} 个任务配置`);
-    if (parts.length === 0) parts.push('无新增数据（已存在）');
-    const encryptTag = importData.version >= "1.4" && importData.encrypted !== undefined ? ' [加密文件]' : '';
-
-    message.success(`全量导入成功: ${parts.join(', ')}${encryptTag}`, { duration: 4000 });
-  } catch (error) {
-    console.error("Full import failed:", error);
-    message.error("导入失败: " + (error.message || error));
-  }
-};
+// 具体实现已抽到 @/utils/fullConfigImport，与「添加游戏Token」弹窗中的全量导入共用
+const importConfig = ({ file }) =>
+  importFullConfigFromFile(file, {
+    message,
+    dialog: dialogApi,
+    state: {
+      gameTokens,
+      tokenGroups,
+      scheduledTasks,
+      taskTemplates,
+      batchSettings,
+      saveScheduledTasks,
+    },
+  });
 
 // ======================
 // 定时任务倒计时
@@ -16444,21 +16148,71 @@ const verifyTaskDependencies = async (task) => {
   });
 
   // Verify localStorage is available
+  // ✅ 修复：不能用 setItem 失败等同于「localStorage 不可用」——配额写满（QuotaExceededError）时
+  //    localStorage 依然可读、可删，任务完全可以正常执行（只是新写入可能失败）。
+  //    旧逻辑把「写满」误判为「不可用」，导致所有定时任务被依赖验证拦下、直接取消。
+  //    现在：配额满时先清理可安全删除的 BIN 备份缓存腾空间再重试；仍满也不阻断任务，仅告警。
+  const isQuotaError = (e) => {
+    if (!e) return false;
+    const name = String(e.name || "");
+    const code = Number(e.code);
+    const msg = String(e.message || "");
+    return name === "QuotaExceededError" || name === "NS_ERROR_DOM_QUOTA_REACHED"
+      || code === 22 || code === 1014 || /quota|exceeded/i.test(msg);
+  };
+  const tryProbe = () => {
+    localStorage.setItem("__ls_probe__", "1");
+    localStorage.removeItem("__ls_probe__");
+    return true;
+  };
   try {
-    localStorage.setItem("test", "test");
-    localStorage.removeItem("test");
+    tryProbe();
     addLog({
       time: new Date().toLocaleTimeString(),
       message: "✅ localStorage可用",
       type: "info",
     });
   } catch (error) {
-    addLog({
-      time: new Date().toLocaleTimeString(),
-      message: `❌ localStorage不可用: ${error.message}`,
-      type: "error",
-    });
-    return false;
+    if (isQuotaError(error)) {
+      // 配额满：localStorage 仍可用（可读可删），先尝试清理 BIN 备份缓存腾出空间
+      const usageKB = Math.round((getLocalStorageUsage?.() || 0) / 1024);
+      addLog({
+        time: new Date().toLocaleTimeString(),
+        message: `⚠️ localStorage 空间已满（占用约 ${usageKB}KB）：清理 BIN 备份缓存后重试...`,
+        type: "warning",
+      });
+      try {
+        const freed = clearAllBinBackups?.() || {};
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `🧹 已清理 BIN 备份缓存 ${freed.count || 0} 个，释放约 ${freed.freedKB || 0}KB`,
+          type: "info",
+        });
+      } catch { /* 清理失败忽略 */ }
+      try {
+        tryProbe();
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: "✅ 清理后 localStorage 已恢复可用",
+          type: "info",
+        });
+      } catch {
+        // 清理后仍写不进去：不影响任务执行（读取与删除仍可用），仅告警后继续
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: "⚠️ localStorage 仍接近满，任务继续执行（建议在「添加游戏Token」清理 BIN 备份缓存释放空间）",
+          type: "warning",
+        });
+      }
+    } else {
+      // 真正不可用（如浏览器禁用了本地存储）：仍然阻断
+      addLog({
+        time: new Date().toLocaleTimeString(),
+        message: `❌ localStorage不可用: ${error?.message || error}`,
+        type: "error",
+      });
+      return false;
+    }
   }
 
   // Verify token store is available
@@ -19111,9 +18865,10 @@ const loadSettings = (tokenId) => {
       claimEmail: true,
       clubSignin: true, // 每日俱乐部签到（可在「功能开关」关闭）
       blackMarketPurchase: true,
-  purchaseList: [],
-  purchaseDiscounts: {},
-  purchaseCnt: 15,
+      purchaseStrategy: 'gameListFirst',
+      purchaseList: [],
+      purchaseDiscounts: {},
+      purchaseCnt: 15,
       blackMarketStandalonePurchase: false,
       legacyGiftPassword: '', // 新增
         };
@@ -21675,9 +21430,11 @@ const retryConnectionFailedAccounts = async (processFn, concurrency) => {
 
 /** 取出整轮累积的连接失败账号（剔除已被删除的账号） */
 const takeRunLevelFailures = () => {
-  const list = [...runLevelFailureAccumulator.values()].filter((f) =>
-    tokens.value.some((t) => t.id === f.id),
-  );
+  // ★ Map 的 key 才是 tokenId，登记记录 {name, reason, at} 里并没有 id。
+  //   用 values() 会让 f.id 恒为 undefined，过滤后必然为空 → 定时任务永远生成不出补跑计划。
+  const list = [...runLevelFailureAccumulator.entries()]
+    .map(([id, v]) => ({ id, ...v }))
+    .filter((f) => tokens.value.some((t) => t.id === f.id));
   runLevelFailureAccumulator.clear();
   return list;
 };
@@ -22331,6 +22088,23 @@ const ensureConnection = async (tokenId, maxRetries = 3, skipSlot = false) => {
         slotAcquired = false;
       }
 
+      // ✅ 上游 WS 握手超时：tokenStore 已弃用该出口 IP 并立即用新 IP 开始重建连接。
+      //    本轮只等这条新连接，不再刷新 Token、不关闭重建中的连接、不做阶梯退避，
+      //    也不进入下一轮重新建连（否则会与重建连接撞车）。
+      const immediateSwitchReason = consumeImmediateSwitchPending(tokenId);
+      if (immediateSwitchReason) {
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `🔁 ${tokens.value.find((t) => t.id === tokenId)?.name || tokenId} ${immediateSwitchReason}，已切换下一个出口 IP，立即重连（不再在原 IP 上重试）`,
+          type: "warning",
+        });
+        if (await waitForConnection(tokenId)) {
+          clearConnectionRetry(tokenId);
+          return true;
+        }
+        // 新出口也连不上：标记已消费，落到下方按原重试上限收尾
+      }
+
       // 关闭可能存在的连接
       tokenStore.closeWebSocketConnection(tokenId);
 
@@ -22477,6 +22251,8 @@ const createTaskDeps = () => ({
   isRunning,
   shouldStop,
   ensureConnection,
+  // 供任务模块在「内部 catch 吞掉异常」时显式登记连接失败补跑（见 tasksLegacy.js）
+  registerConnectionRetry,
   releaseConnectionSlot,
   runStreaming,
   connectionQueue,
@@ -23454,10 +23230,12 @@ const togglePurchaseItem = (arr, discounts, itemId) => {
 };
 
 // 确保采购清单折扣全部初始化（返回新对象触发响应式更新）
+// 折扣键统一用 itemId（与 purchaseList / getDiscount / setDiscount 一致）；
+// 兼容早期误用 goodsId 写入的旧配置。
 const initPurchaseDiscounts = (discounts) => {
   const result = { ...(discounts || {}) };
   purchaseItemOptions.forEach(item => {
-    if (result[item.goodsId] == null) result[item.goodsId] = 10;
+    if (result[item.itemId] == null) result[item.itemId] = result[item.goodsId] ?? 10;
   });
   return result;
 };
@@ -23566,12 +23344,16 @@ const batchSyncPurchaseToGame = async () => {
   message.success(summary);
 };
 
-// ====== 批量采购清单配置弹窗 ======
+// ====== 日常黑市采购弹窗（一键黑市采购 + 同步采购清单 合二为一）======
 const showBatchPurchaseConfigModal = ref(false);
-const batchPurchaseList = ref([]);
-const batchPurchaseDiscounts = ref({});
-const batchPurchaseCnt = ref(15);
 const batchPurchaseSyncing = ref(false);
+const PURCHASE_STRATEGIES = ['gameListFirst', 'thisListFirst', 'gameListOnly', 'thisListOnly'];
+const batchPurchaseInitialConfig = ref({
+  strategy: 'gameListFirst',
+  list: [],
+  discounts: {},
+  cnt: 2,
+});
 
 // ====== 批量消耗活动兑换：金道具ID（与消耗活动卡片共享 localStorage，可在此保存）======
 // 数量为 0 的商品，将按每个账号背包中该金道具ID的实际数量购买
@@ -23592,78 +23374,93 @@ const openBatchPurchaseConfig = () => {
     message.warning('请先勾选账号');
     return;
   }
-  // 从第一个账号读取现有配置
   const firstTokenId = selectedTokens.value[0];
+  let settings = {};
   try {
     const raw = localStorage.getItem(`daily-settings:${firstTokenId}`);
-    if (raw) {
-      const settings = JSON.parse(raw);
-      batchPurchaseList.value = [...(settings.purchaseList || [])];
-      batchPurchaseDiscounts.value = initPurchaseDiscounts(settings.purchaseDiscounts);
-      batchPurchaseCnt.value = settings.purchaseCnt ?? 15;
-    } else {
-      batchPurchaseList.value = [];
-      batchPurchaseDiscounts.value = initPurchaseDiscounts({});
-      batchPurchaseCnt.value = 15;
-    }
-  } catch (e) {
-    batchPurchaseList.value = [];
-    batchPurchaseDiscounts.value = initPurchaseDiscounts({});
-    batchPurchaseCnt.value = 15;
-  }
+    if (raw) settings = JSON.parse(raw);
+  } catch (e) { /* 读取失败则使用默认配置 */ }
+
+  const discounts = {};
+  purchaseItemOptions.forEach(item => {
+    discounts[item.itemId] = normalizeDiscount(settings.purchaseDiscounts?.[item.itemId] ?? 10);
+  });
+  batchPurchaseInitialConfig.value = {
+    strategy: PURCHASE_STRATEGIES.includes(settings.purchaseStrategy) ? settings.purchaseStrategy : 'gameListFirst',
+    list: [...(settings.purchaseList || [])],
+    discounts,
+    cnt: Math.max(1, Math.min(15, Number(settings.purchaseCnt) || 2)),
+    // 从未保存过采购清单：默认套用「日常」预设；清空后保存过的账号保持空清单
+    applyDailyPreset: !Array.isArray(settings.purchaseList),
+  };
   showBatchPurchaseConfigModal.value = true;
 };
 
-// 保存并同步采购清单到所有勾选账号
-const applyBatchPurchaseConfig = async () => {
-  if (batchPurchaseList.value.length === 0) {
-    message.warning('请先勾选至少一个采购商品');
-    return;
-  }
-  showBatchPurchaseConfigModal.value = false;
-  batchPurchaseSyncing.value = true;
-
-  let successCount = 0;
-  let failCount = 0;
-
+// 把「策略 + 清单 + 折扣 + 次数」写入所有勾选账号的本地设置（不连游戏）
+const writeBatchPurchaseConfig = (config) => {
   for (const tokenId of selectedTokens.value) {
-    if (shouldStop.value) break;
-    const token = tokens.value.find(t => t.id === tokenId);
-    if (!token) continue;
-
-    // 1. 保存到该账号的 localStorage
     try {
       let settings = {};
       try {
         const raw = localStorage.getItem(`daily-settings:${tokenId}`);
         if (raw) settings = JSON.parse(raw);
       } catch (e) {}
-      settings.purchaseList = [...batchPurchaseList.value];
-      settings.purchaseDiscounts = { ...batchPurchaseDiscounts.value };
-      settings.purchaseCnt = batchPurchaseCnt.value;
+      settings.purchaseStrategy = config.strategy;
+      settings.purchaseList = [...config.list];
+      settings.purchaseDiscounts = { ...config.discounts };
+      settings.purchaseCnt = config.cnt;
       settings.blackMarketPurchase = true;
       localStorage.setItem(`daily-settings:${tokenId}`, JSON.stringify(settings));
     } catch (e) {
-      addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 保存采购清单到本地失败: ${e.message}`, type: "warning" });
+      addLog({ time: new Date().toLocaleTimeString(), message: `账号 ${tokenId} 保存黑市采购配置失败: ${e.message}`, type: "warning" });
     }
+  }
+};
 
-    // 2. 自动连接并同步到游戏
+// 「保存配置」：仅保存本地配置，关闭弹窗
+const saveBatchPurchaseConfig = (config) => {
+  if (!config?.list?.length) {
+    message.warning('请至少勾选一个采购商品');
+    return;
+  }
+  writeBatchPurchaseConfig(config);
+  showBatchPurchaseConfigModal.value = false;
+  message.success(`已保存日常黑市采购配置到 ${selectedTokens.value.length} 个账号`);
+};
+
+// 「同步到所有账号游戏内的采购清单」：保存本地 + 自动连接发 store_setpurchase
+const applyBatchPurchaseConfig = async (config) => {
+  if (!config?.list?.length) {
+    message.warning('请至少勾选一个采购商品');
+    return;
+  }
+  if (batchPurchaseSyncing.value) return;
+  batchPurchaseSyncing.value = true;
+  writeBatchPurchaseConfig(config);
+
+  let successCount = 0;
+  let failCount = 0;
+  const purchaseItemList = config.list.map(id => ({
+    itemId: id,
+    discount: normalizeDiscount(config.discounts[id]),
+  }));
+
+  for (const tokenId of selectedTokens.value) {
+    if (shouldStop.value) break;
+    const token = tokens.value.find(t => t.id === tokenId);
+    if (!token) continue;
+
     try {
       await ensureConnection(tokenId);
       await new Promise(r => setTimeout(r, 2000));
-
-      const purchaseItemList = batchPurchaseList.value.map(id => ({
-        itemId: id,
-        discount: normalizeDiscount(batchPurchaseDiscounts.value[id]),
-      }));
       await tokenStore.sendMessageWithPromise(tokenId, 'store_setpurchase', {
         purchaseItemList,
-        purchaseCnt: batchPurchaseCnt.value,
+        purchaseCnt: config.cnt,
       }, 8000);
-      addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 采购清单同步成功 (${purchaseItemList.length}项, 次数${batchPurchaseCnt.value})`, type: "success" });
+      addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 游戏内采购清单同步成功 (${purchaseItemList.length}项, 次数${config.cnt})`, type: "success" });
       successCount++;
     } catch (e) {
-      addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 采购清单同步失败: ${e.message}`, type: "error" });
+      addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 游戏内采购清单同步失败: ${e.message}`, type: "error" });
       failCount++;
     } finally {
       tokenStore.closeWebSocketConnection(tokenId);
@@ -23678,7 +23475,7 @@ const applyBatchPurchaseConfig = async () => {
 };
 
 const tasksLegacy = lazyTasks.modules.legacy;
-const { batchLegacyClaim, batchLegacyHangup, batchLegacyGiftSendEnhanced, batchLegacyClaimGiftTask } = tasksLegacy;
+const { batchLegacyClaim, batchLegacyHangup, batchLegacyGiftSendEnhanced, batchLegacyGiftReceive, batchLegacyClaimGiftTask } = tasksLegacy;
 
 // tasksLegacy 定义在 taskFunctionMap 之后（存在暂时性死区，不能在表内直接展开），
 // 故在此补登记，使其函数同样可按名查到，不依赖混淆后会失效的 eval
@@ -26470,6 +26267,7 @@ provide(MANUAL_TASK_CTX, {
   batchHeroUpgrade,
   batchLegacyClaim,
   batchLegacyClaimGiftTask,
+  batchLegacyGiftReceive,
   batchLegacyHangup,
   batchMergeItems,
   batchNightmareChallenge,

@@ -1787,18 +1787,17 @@ const isRefreshing = ref(false);
 
 const saveRoleIdsToTokens = (fightRoleBase) => {
   let savedCount = 0;
-  const newPillowData = {};
   for (const member of fightRoleBase) {
     const memberRoleId = String(member.roleId || "");
     if (!memberRoleId) continue;
-    // 缓存枕头数量
-    const pillowCnt = member.extParam?.itemCnt != null ? Number(member.extParam.itemCnt) : null;
+    // 只负责补齐本地账号的 roleId，不在这里写枕头缓存：
+    // extParam.itemCnt 只是入队时的服务器快照（可能是旧值），旧写法还以纯数字写入，
+    // 会破坏 v2 的 { cnt, ts } 格式并把 fetchBagPillow 查到的真实背包数量覆盖掉，
+    // 导致队长/成员又变回「?」或错值。快照的回退展示由 teamMembersWithTokens 直接读取 extParam.itemCnt 完成。
     const idx = tokenStore.gameTokens.findIndex(
       (t) => t.roleId && String(t.roleId) === memberRoleId
     );
     if (idx !== -1) {
-      // 已有 roleId，只缓存枕头
-      if (pillowCnt != null) newPillowData[tokenStore.gameTokens[idx].id] = pillowCnt;
       continue;
     }
     const memberServerId = String(member.serverId || "");
@@ -1814,17 +1813,7 @@ const saveRoleIdsToTokens = (fightRoleBase) => {
       tokenStore.gameTokens = tokenStore.gameTokens.map((t, i) => i === nameIdx ? updated : t);
       savedCount++;
       addLog(`自动保存 roleId: ${member.name} → ${memberRoleId}`, "success");
-      if (pillowCnt != null) newPillowData[token.id] = pillowCnt;
     }
-  }
-  // 合并到响应式 pillowCache ref 和 localStorage
-  if (Object.keys(newPillowData).length > 0) {
-    try {
-      const existing = JSON.parse(localStorage.getItem('nightmare-pillow-cache') || '{}');
-      Object.assign(existing, newPillowData);
-      pillowCache.value = { ...existing };
-      localStorage.setItem('nightmare-pillow-cache', JSON.stringify(existing));
-    } catch { /* ignore */ }
   }
   if (savedCount > 0) {
     addLog(`共自动保存 ${savedCount} 个队员的 roleId`, "success");
@@ -1917,10 +1906,20 @@ const createRoom = async (isRetry = false) => {
       if (createResp.teamInfo.fightRoleBase && createResp.teamInfo.fightRoleBase.length > 0) {
         teamMembers.value = createResp.teamInfo.fightRoleBase;
         saveRoleIdsToTokens(createResp.teamInfo.fightRoleBase);
-        // 枕头数据改由后续「加入并准备 / 准备」流程自然获取，不再主动连断每个成员
+        // 成员枕头由后续「加入并准备 / 准备」流程自然获取；队长不走那些流程，在下方单独查询
       } else {
         addLog("创建响应中无队员信息，正在刷新...");
         await refreshTeamMembers();
+      }
+      // ✅ 队长不会走「加入房间 / 准备」流程（那些流程才会查背包枕头），
+      //    建房后必须单独用队长自己的连接查一次 role.items[5054]，
+      //    否则队长这一行的枕头永远是「?」或入队时的旧快照，开房扣减也漏掉队长。
+      const captainToken = tokenStore.gameTokens.find((t) => t.id === captainTokenId.value);
+      const captainName = captainToken?.name || captainTokenId.value.slice(0, 8);
+      try {
+        await fetchBagPillow(captainTokenId.value, captainName);
+      } catch (pillowErr) {
+        addLog(`队长背包枕头查询失败（不影响建房）: ${pillowErr.message || pillowErr}`, "warning");
       }
       addLog(`房间创建成功！TeamId: ${teamId.value}`, "success");
       message.success(`房间创建成功！TeamId: ${teamId.value}`);

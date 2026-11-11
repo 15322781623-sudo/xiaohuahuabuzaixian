@@ -14,6 +14,107 @@ export const useChangelogStore = defineStore("changelog", () => {
    */
   const changelogs = ref([
     {
+      version: "v2.60.5",
+      date: "2026-11-10",
+      type: "patch",
+      title:
+        "功法模块新增「残卷批量接收」；定时任务与游戏内工具箱同步接入",
+      features: [
+        "**功法模块新增「残卷批量接收」**：按 4 份抓包接入 `legacy_getgifts {typ:0,p:1}`（返回 `gifts` / `total` / `itemCnt` / `state`，`state=0` 为未接收）与 `legacy_claimgift`（`id` 传空字符串表示一键领取全部，单个领取则传 `gift.id`；回包含 `reward[].value`、`role.items[37007].quantity`、`roleLegacy.receivedItemCnt`）。`xyzwWebSocket.js` 的 CommandRegistry 注册这两个命令并补 `legacy_claimgiftresp` 响应映射（原先只有 `legacy_getgiftsresp` 映射、请求命令一直没注册）；`tasksLegacy.js` 新增 `batchLegacyGiftReceive()`，先用 `legacy_getgifts` 查未接收份数与本页残卷合计写日志（查询失败不阻断），再一键领取并统计本次获得 / 当前持有 / 累计已接收，连接与状态管理沿用现有功法任务。功法 tab「残卷批量接收」按钮、游戏内工具箱「功法」分组按钮、定时任务可选列表（`availableTasks` + 功法分组 + 懒加载注册表 + `MANUAL_TASK_CTX`）均已接入",
+      ],
+      fixes: [
+        "**修复残卷批量接收把「无残卷可接收」报成未知错误**：服务器在没有待接收的赠送时返回 `12400050`，`batchLegacyGiftReceive()` 的 catch 原样打印「接收功法残卷失败: 服务器错误: 12400050 - 未知错误」并把账号标记为失败。现对 `12400050` 单独判定为正常空态，输出「当前无残卷可接收」（info 级别）、账号标记 `completed`、不写失败原因；其它错误码仍按原逻辑报失败，`finally` 里的连接释放照常执行",
+        "**修复本地 DDS 贴图被 CDN 漏斗覆盖、登录时贴图仍全量走 CDN**：`local_res_dds.js` 注入后（iframe 1s / 独立窗口 1.5s）立刻包装 `cc.assetManager.downloader.download`，而 `installRemoteAssetLoader()` 要等 `boot()` 里 `await fetchRemoteBundleVers()`（代理 5s + 远程 5s）返回后才对 `downloader.download` 整体赋值；前者抢先安装时会被整个覆盖，`__localResDdsHooked` 标记残留还会让脚本误判拦截仍在（日志显示「已安装」，实际全部回退 CDN）。现在 `install()` 必须等 `dl.__remoteAssetLoaderInstalled` 才挂包装，并用 `dl.download.__localResWrapper` 检查包装是否还在、被覆盖时重新挂上；`main.2a00e.js` 漏斗同时识别 `blob:` / `data:` 这类已本地化的 URL，直接交回引擎原生通道，避免被贴图层按「非 CDN 前缀」走重试甚至回退网络。另在 CDN 贴图缓存运行报告中补充存储后端与缓存键版本快照，助手页面板会显示磁盘 / IndexedDB 与键版本，并在游戏窗口与助手页后端不一致时给出提示，便于区分「缓存没生效」与「统计看的是另一份缓存」",
+        "**修复定时任务连接失败补跑计划永远生成不出来，并让功法领取/接收残卷的请求失败纳入补跑**：`registerConnectionRetry()` 登记的 `{name, reason, at}` 不含 `id`（tokenId 只作为 Map 的 key），而定时任务专用的 `takeRunLevelFailures()` 用 `[...runLevelFailureAccumulator.values()].filter(f => tokens.value.some(t => t.id === f.id))` 取记录，`f.id` 恒为 `undefined` 导致结果永远为空 → `handleRunRetryAfterFinish()` 拿不到失败账号，直接清掉计划并返回，不写 `batch-connection-retry-plan`、不刷新、不补跑。现改为从 `entries()` 取并以 `{id, ...v}` 补回 id，`accountIds` 与 token 过滤均恢复正常（页内补跑用的 `takeConnectionRetryList()` 本来就带 id，不受影响）。同时把 `registerConnectionRetry` 注入 `createTaskDeps()`，`tasksLegacy.js` 新增 `markRequestFailureForRetry()`，在「批量功法残卷领取」「残卷批量接收」「领取残卷赠送奖励」三个按钮的内部 catch 中显式登记：这些任务吞掉异常只标 `failed`，`runPass` 拿不到错误、超时兜底又只认「请求超时」，导致连接断开 / 服务器错误 / 未知网络错误都进不了补跑队列。登记后统一由连接设置的开关、冷却分钟、轮数与防止顶号模式控制；`12400160 / 200020 / 12400000 / 800040 / 12400050 / 700010 / 12400170 / 12400180` 等预期业务结果被排除，不占用补跑冷却与轮数",
+      ],
+    },
+    {
+      version: "v2.60.4",
+      date: "2026-11-09",
+      type: "patch",
+      title:
+        "逐鹿盐山定时：参与账号支持按分组添加；赛前提前量上限放宽到 10 小时、默认改为 1 小时",
+      features: [
+        "**「逐鹿盐山 · 定时」参与账号支持按分组添加**：面板「参与账号」下方新增「按分组添加」一行，直接列出批量日常页「分组管理」里的全部分组（沿用分组颜色、显示组内有效账号数），点击即把该组账号并入参与账号、不会移除已选账号；无分组时提示到「分组管理」创建，分组较多时按钮自动换行。分组在 UI 层展开成账号 id 后写入 `accountIds`，不保存分组 id——调度器与定时任务条目通过 `getApexSchedulerAccountIds()` 只认 token id，混入分组 id 会被当成不存在的账号",
+        "**逐鹿盐山定时「赛前提前量」上限放宽到 10 小时、默认改为 1 小时**：`ApexSchedulePanel.vue` 的 `n-input-number` 上限由 240 分钟（4 小时）放宽到 600 分钟（10 小时），默认值由 30 分钟改为 60 分钟；`useApexScheduler.js` 新增 `clampAdvance()`，在「读取本地配置 / `refresh()` 生成赛程窗口 / 持久化」三处统一夹取到 `1~600`，并把 `KEYS.advance` 升级为 `apex_sched_advance_v2`，让本地旧的 30 分钟配置（含曾手动改过的值）统一回到 1 小时默认（沿用 `cheerCount v2` 换 key 的做法）；`apexSchedule.js` 的 `buildApexWindows` / `getApexWindows` 默认参数同步为 60，并在 `advanceMs` 计算加 600 分钟上限。触发时点说明、配置提示与相关注释同步更新",
+        "**「添加游戏Token」新增「清理 BIN 备份缓存」按钮**：`src/components/Common/ClearBinCacheButton.vue` 显示当前 BIN 备份数量/体积与 localStorage 占用，点击前二次确认，清理后提示释放了多少 KB；配合「本地存储写入失败…请清理 BIN 备份/缓存后重试」的报错，用户在添加页内即可自助腾出空间并重试。三个入口（游戏登录页、批量日常页、Token 导入页）的弹窗统一放置。`binBackup.js` 新增 `clearAllBinBackups()`（只删 `xyzw-bin-backup:*` / `xyzw-bin-backup-z:*`，不碰账号 / 分组 / 任务 / 设置，BIN 主数据仍在 IndexedDB）与 `getLocalStorageUsage()`；同时给 `saveBinBackup` 加 3.5MB 软上限预检，空间不足时跳过备份并把空间留给关键数据，避免启动自愈 `verifyAllBinBackups()` 把配额重新写满导致按钮白点",
+        "**BIN 备份「软上限」改为页面上可调**：`binBackup.js` 把原来写死的 3.5MB 拆成 `getLocalStorageSoftLimit()` / `setLocalStorageSoftLimit()`，配置持久化在 `xyzw-localstorage-soft-limit`，允许 1~5MB、默认 3.5MB，`saveBinBackup()` 的 `hasRoomFor()` 每次写入按当前设置实时判断；「清理 BIN 备份缓存」组件新增数值输入可即时调整，并显示当前 localStorage 占用与上限。注意这只是**软阈值**：localStorage 硬配额约 5MB 由浏览器 / WebView 决定，JS 无法申请更多，调高软上限会挤压 `gameTokens` 等关键数据的空间；要真正扩大容量需把 BIN 备份、增强代码缓存等大对象迁到 IndexedDB（配额通常几十 MB 到几 GB）",
+      ],
+      fixes: [
+        "**修复「添加 Token 成功后退出软件重开账号丢失」**：账号写入只依赖 `useLocalStorage` 的 Vue watch（`flush:'pre'` 异步执行），且 VueUse 默认把 `setItem` 异常只打到 console、不向上抛；本项目会把 MB 级 BIN 备份写进同一个 localStorage，配额写满时写入静默失败，界面仍提示「添加成功」，退出重开账号就没了。现新增 `persistGameTokens()`：`addToken()` 与「全量导入」在账号入列后**立即同步**写 localStorage 的 `gameTokens` 键，写失败即回滚内存数组并抛错，由表单提示「本地存储写入失败…请清理 BIN 备份/缓存后重试」，不再出现假成功。另取消 `initTokenStore()` 启动时自动执行 `cleanExpiredTokens()`——手工导入的账号默认 `importMethod='manual'`，超过 24h 没有 `lastUsed` 更新就会被按「过期」删除，隔天重开必然少号；账号是用户手动添加的资产，「清理过期 Token」只保留为 Token 管理页的手动入口",
+        "**修复逐鹿盐山定时「助威: wasConnected is not defined」**：`detectCurrentApexRound()` 的 `finally` 写了 `if (!wasConnected)`，但整个函数从未定义该变量；期次探测一旦成功（日志「探测到当前活跃期次：第6期」）就会抛 `ReferenceError` 冒泡到 `runAutoApexCheer()`，使本次定时任务的助威项直接判失败，后续拉列表与投票全都不执行。现移除这段从未生效过的连接关闭代码（异常发生在 `close` 之前，连接本来就没被关掉），探测建立的连接留给后续拉列表 / 助威复用，弹窗关闭时仍由 `watch(showApexCheerModal)` 释放；既消除报错也省掉一次重复建连",
+      ],
+    },
+    {
+      version: "v2.60.3",
+      date: "2026-11-08",
+      type: "patch",
+      title:
+        "日常黑市采购合并改造（策略 / 清单 / 预设 / 自适应 UI）、游戏登录页支持抖音 BIN 登录；「添加游戏Token」弹窗新增全量导入并修复解密密码无法输入",
+      features: [
+        "**「一键黑市采购」与「同步采购清单」合并为「日常黑市采购」**：批量日常页手动页签与游戏内工具箱统一改为一个配置入口，同时保留「一键黑市采购」按钮，避免只想直接执行一键采购时无法触发；「保存配置」只写本地 `daily-settings:*`，绿色「同步到所有账号游戏内的采购清单」额外自动连接并发送 `store_setpurchase`，弹窗保持打开显示逐账号结果",
+        "**新增「日常黑市采购」弹窗**：按参考截图实现「采购说明 + 右侧策略下拉（游戏内采购清单优先 / 此清单优先 / 仅使用游戏内采购清单 / 仅使用此清单）」、说明文案、全选 / 清空 / 日常 / 消耗周 / 金鱼周 + 已选 N/16、采购次数、16 个商品卡片（勾选 + 期望折扣步进器）、取消 / 保存配置；策略随配置写入每个账号的 `purchaseStrategy`",
+        "**弹窗自适应手机与电脑宽度**：宽度改为 `min(96vw, 1000px)`，商品网格宽屏按可用宽度自动增减列数、手机端固定 3 列、极窄屏 2 列，去掉商品区内部滚动改为整个弹窗按视口滚动兜底，并全面收紧间距 / 字号 / 卡片尺寸，16 个商品与底部按钮可一页看全",
+        "**三套采购预设默认值**：日常 = 青铜 / 黄金 / 铂金宝箱 + 黄金鱼竿（5/6/6/6 折，2 次）；消耗周 = 三个宝箱 10 折 + 黄金鱼竿 8 折（3 次）；金鱼周 = 青铜 / 黄金 / 铂金宝箱、招募令、普通 / 黄金鱼竿、白玉 / 彩玉共 8 件全 10 折（15 次）；点击预设同时把未勾选商品折扣统一重置为 10 折",
+        "**日常任务黑市购买逻辑按参考说明重构**：按所选策略决定 `store_purchase` 一键采购与「按此清单购买」的先后与回落；清单购买先 `store_goodslist` 取商品，跳过已购买位置、按修约后的折扣与设定折扣比较，按顺序及命令间隔发 `store_buy`，多轮用 `store_refresh` 刷新，轮数取「用户设定次数与 VIP 上限」较小值（vip0 为 2 次，至 vip20~21 为 13 次），VIP 直接复用日常任务已有的 `role_getroleinfo` 响应、不额外发包；任一方式买到即成功，全部失败才购买一个青铜宝箱兜底",
+        "**添加游戏Token 弹窗新增「全量导入」按钮**：位于标题栏「云端账号同步」左侧，点击后直接选择全量配置文件，一次恢复账号、BIN 数据、定时任务、批量设置、管理分组、任务模板、十殿预设、阵容与登录分组，无需再切到批量日常页操作；头部改为标题 + 双按钮布局，窄屏自动换行不挤压表单",
+        "**全量导入逻辑下沉为公共模块**：原先只存在于批量日常页 `BatchDailyTasks.vue` 的导入实现抽到 `src/utils/fullConfigImport.js`，批量日常页与「添加游戏Token」弹窗共用同一份代码，避免两处逻辑分叉；未挂载批量日常页时，定时任务 / 任务模板 / 批量设置直接读写 localStorage（下次进入页面自动加载），账号与分组使用全局共享的 `useLocalStorage` 引用实时生效，仍兼容加密 / Base64 / 普通 JSON 三种配置文件",
+        "**游戏登录页支持抖音 BIN 登录**：实现抖音小游戏 BIN 的解码与注入。①抖音身份只看 `info.encryptCombUser`（对象含该字段或字符串含该关键字），不再依赖 `platform` 字段；②`info` 保持 BIN 原始类型（对象是对象、字符串是字符串）交给 BON 编码，不再 `JSON.stringify`，避免 `{encryptCombUser, timestamp, sign}` 嵌套结构被压成字符串导致校验失败；③抖音首登注入 `authUser` 时保留引擎原始 `deviceUniqueId`（覆盖成 hash 会触发 -10011）并显式传 `serverId=null`（补成 0 会被当成已指定区服，进而找不到角色 / 60s 超时），普通渠道仍用 `serverId=0`；④`serverList` 请求同样保留原始设备 ID、`info` 原样与 `serverId=null`；⑤账号热切换不再清空 `params`，新 BIN 的区服优先，抖音的 `serverId=null` 不覆盖旧值。`GameLogin.vue`、`TokenCard.vue` 与 `public/game.html` 三处入口统一实现，并补齐 `infoType` / `keys` / `applyOverride(首次·抖音PRO对齐)` 等诊断日志",
+      ],
+      fixes: [
+        "**修复弹窗内导入加密配置时密码框无法输入**：「添加游戏Token」是 `n-modal`，naive-ui 默认开启焦点陷阱（`VFocusTrap`），而旧密码框是直接挂到 `document.body` 的纯 DOM 弹层，位于焦点陷阱之外，`input.focus()` 一触发就被弹窗把焦点抢回去，表现为点不进输入框、打不了字。现改用 naive-ui `useDialog()` + `NInput` 实现密码框（自带焦点陷阱，激活后自动成为栈顶、原弹窗陷阱让位），配合 `autoFocus:false`、输入框自动聚焦与 `onAfterEnter` 兜底聚焦，支持回车确定、Esc / 取消、空密码提示；批量日常页同样改走该对话框，未传对话框实例的场景保留原 DOM 弹层兜底",
+        "**修复弹窗商品区内部滚动导致后几项与同步按钮被藏住**：原商品区限制 `68vh` 高度并单独滚动、手机端又退化成 2 列 / 1 列，最后几件商品和绿色同步按钮要滚动才能看到；现移除内部滚动并改为紧凑自适应列数，整个弹窗一起滚动兜底",
+        "**修复采购清单折扣键不一致**：`initPurchaseDiscounts` 原来用 `goodsId` 初始化折扣，而清单与读写逻辑都用 `itemId`，导致部分折扣读不到；现统一用 `itemId`，并兼容早期误写为 `goodsId` 的旧配置；各设置默认结构同步补齐 `purchaseStrategy` 字段",
+        "**修复对象型 `info` 导致设备 ID 计算异常**：抖音 BIN 的 `info` 是对象，旧 `getDeviceUniqueId()` 会把它直接喂给期望字符串的 `simpleHash`，生成无效设备 ID；现兼容对象 / 字符串两种输入，且抖音分支直接使用引擎保存的原始 `deviceUniqueId`",
+        "**修复十殿阎罗「队长创建房间后枕头一直显示 ?」**：查真实背包枕头（`role_getroleinfo` → `items[5054]`）的 `fetchBagPillow` 只挂在「加入房间 / 准备选中 / 全部准备 / 单独准备」这些**成员**流程里（`prepareAll` 还用 `idx !== 0` 明确排除队长），而 `createRoom` 建房成功只把 `fightRoleBase` 填进成员列表；队长不需要加入自己的房间，于是永远没有查询入口，队长那一行只能显示 `?` 或入队时的旧快照，开房扣减也漏掉队长。现建房成功后用队长自己的连接补查一次并写入 `roleId` / `tokenId` 两类缓存键；同时移除 `saveRoleIdsToTokens` 把 `extParam.itemCnt` 服务器快照以**纯数字**写进枕头缓存的旧逻辑——它会破坏 v2 的 `{ cnt, ts }` 格式并覆盖刚查到的真实数量，快照回退仍由 `teamMembersWithTokens` 直接读取 `extParam.itemCnt` 完成",
+      ],
+    },
+    {
+      version: "v2.60.2",
+      date: "2026-11-06",
+      type: "patch",
+      title:
+        "IP 代理修复：被上游 500 的坏出口计入失败并淘汰、优先使用延迟最低的出口；修复经代理时罐子命令首包超时",
+      features: [],
+      fixes: [
+        "**IP 代理：被上游 HTTP 500 的坏出口计入失败并淘汰**：原先 `reportProxyFailure` 对所有 5xx 一律豁免（当作服务器抖动不计数），导致「能连通但出口被游戏服拒绝(500)」的境外代理永远不被剔除、被反复选中而陷入死循环。现仅豁免 502/503/504 这类网关瞬时抖动，500 按普通失败累计、达到阈值即拉黑，后台巡检可复活误杀，循环大幅收窄",
+        "**IP 代理：优先使用延迟最低的出口**：`assignProxyFor` 本就按延迟升序择优（延迟相同再比活跃连接数）；本次补上「已分配出口若被巡检标记失效 / 剔除，则丢弃旧分配、重新按延迟优选」，避免一直粘在变慢或失效的旧出口上；代理清单默认按延迟升序展示，与分配策略一致。需先测速（全测试 / 自动巡检），未测速(0) 的出口排最后",
+        "**修复经代理时罐子命令首包超时**：`resetBottles` / `batchlingguanzi` 建连后立刻发第一条 `bottlehelper_stop/claim`，经代理时首个数据帧易被丢弃，表现为 10s 无响应、要等 1.5s 重试才成功。现建连后先用一条无害的 `role_getroleinfo` 暖场（仅代理链路），让可能被丢的首帧落在这条请求上并顺带完成会话初始化，罐子命令成为第二帧，稳定得多",
+      ],
+    },
+    {
+      version: "v2.60.1",
+      date: "2026-11-06",
+      type: "patch",
+      title:
+        "修复「IP 代理上游 WS 握手超时后仍在同一个坏出口 IP 上反复重试」：识别隧道侧真实失败原因并立即弃用旧 IP、换下一个出口重建连接，账号不再在原 IP 上刷新 Token / 阶梯退避重试",
+      features: [],
+      fixes: [
+        "**经代理握手失败改为读取隧道侧真实原因**：`onDisconnect` 的情况 C 原先把失败上报挂在 `canRefresh` 上，且原因写死为 `握手失败(1006)`——既拿不到隧道记录的 `上游 WS 握手超时`，也命中不了 `reportProxyFailure` 的致命错误正则；手动导入 / 刷新次数已用尽的账号（`canRefresh=false`）甚至完全不上报，于是 `assignProxyFor` 因分配关系没被释放而一直复用同一个坏出口。现把「经代理 + 1006 + 握手未完成」独立成不依赖 `canRefresh` 的分支：先向 `/api/tunnel-error` 取回真实原因，并针对 Node 版隧道「读后即删」增加会话级原因缓存 `lastTunnelErrorReason` 兜底；其它经代理握手失败仍走原有的坏代理累计 / 拉黑逻辑，直连握手失败继续按 Token 失效刷新",
+        "**上游 WS 握手超时立即换下一个 IP 重建连接**：新增 `forceSwitchProxyFor`，把旧出口加入该账号的 avoid 集合、上报致命失败并即时拉黑（后台巡检会自动复活，不会永久流失）、释放配额；随后 `createWebSocketConnection(..., { force: true })` 立即重新分配代理并用新 IP 建连，同时把状态切回 `connecting` 避免批量页 2 秒快速判失败、释放旧连接锁、取消保活退避重连。换路逻辑挂在连接层，手动连接 / 保活 / 定时任务 / 批量任务等所有建连入口统一生效，不再等累计 3 次失败才淘汰坏 IP",
+        "**账号不再在原 IP 上继续重试**：批量页 `ensureConnection` 的 catch 若竞态中拿到「立即换 IP」标记，本轮直接 `waitForConnection` 等待新出口的连接并返回成功，跳过 `closeWebSocketConnection`、Token 刷新与 2s / 4s 阶梯退避，也不会与连接层已发起的重建撞车；日志明确输出「已切换下一个出口 IP，立即重连（不再在原 IP 上重试）」。标记 10 秒内有效、连接成功即清理，不影响后续普通失败的处理",
+        "**换 IP 循环保护**：同一账号连续换 IP 上限 3 次，连接成功即清零；池中没有其它可用出口或达到上限时清掉标记并停止本账号重试，避免整池 IP 都不通时陷入「换 IP → 又超时 → 再换 IP」的无限快速循环。隧道侧（Go / Node 的 `/api/tunnel-error`）、400340 换路机制与底层 WebSocket 客户端均未改动",
+      ],
+    },
+    {
+      version: "v2.60.0",
+      date: "2026-11-05",
+      type: "minor",
+      title:
+        "新增「更新服务」：永久授权 + 可选续费（月付 ¥2 / 年付 ¥20）；顶栏新增「我的激活码与更新服务」入口，可查看本设备绑定激活码、更新服务有效期并自助续费",
+      features: [
+        "**顶栏新增「我的激活码与更新服务」**：云端同步按钮旁新增钥匙图标，弹窗内展示本设备绑定的激活码（一键复制）与更新服务有效期（有效 / 已过期状态、到期日期含年份），并支持一键刷新同步服务端权威状态",
+        "**自助续费（统一走兑换码）**：续费弹窗只提供兑换码入口，购买「月付 ¥2」或「年付 ¥20」（年付优惠）对应的续费码后输入即可续期；档位与时长由续费码决定，服务端按码写死续期时长（月 1 个月 / 年 12 个月），未到期自动顺延、已过期从当日起算，前端无法篡改时长",
+        "**取消扫码支付流程**：移除月付 / 年付档位选择、收款二维码、订单号与「等待支付确认」轮询面板，前端不再创建支付订单，续费只保留兑换码一种方式，兑换成功后立即显示新的到期时间，无需刷新、无需等待人工确认",
+        "**续费兑换码自助兑换**：在弹窗输入获取到的一次性续费码即可自动续期（16 位随机码、90 天有效、兑换后自动核销），付款后拿到码即可自助完成，无需等待人工开通",
+        "**更新服务过期不踢出已装版本**：更新服务过期时仅提示续费，不清除本地激活记录，已安装运行的版本仍可继续使用；断网或服务端异常时保留本地激活状态，离线可用不受影响",
+      ],
+      fixes: [
+        "**存量激活码平滑过渡**：未设置过更新服务到期时间的激活码，自动获得从当日起算的 1 个月宽限，不会因历史激活 / 创建时间过早而立即显示过期",
+        "**更新服务状态本地同步**：激活、校验与状态刷新时把服务端权威的到期时间写回本地缓存，避免页面显示的有效期与服务端不一致；到期时间显示完整到年月日",
+      ],
+    },
+    {
       version: "v2.59.3",
       date: "2026-11-04",
       type: "patch",

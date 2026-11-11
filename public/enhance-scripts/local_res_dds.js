@@ -620,10 +620,16 @@
   function install() {
     if (typeof cc === 'undefined' || !cc.assetManager || !cc.assetManager.downloader) return false;
     var dl = cc.assetManager.downloader;
-    if (dl.__localResDdsHooked) return true;
+    // ★ 必须等「唯一漏斗」installRemoteAssetLoader() 装完再挂包装：
+    //   它在 boot() 里 await fetchRemoteBundleVers() 之后才执行，并直接赋值
+    //   dl.download = ...。登录时 manifest 常耗时 1~5s，而本脚本 1~1.5s 就被注入，
+    //   若抢在漏斗之前 hook，整个包装会被覆盖 → 本地贴图全部回退 CDN（日志却显示已安装）。
+    if (!dl.__remoteAssetLoaderInstalled) return false;
+    // 包装被覆盖 / downloader 被重建时允许重新挂上（旧标记不足以证明拦截还生效）
+    if (dl.__localResDdsHooked && dl.download && dl.download.__localResWrapper) return true;
     dl.__localResDdsHooked = true;
     var orig = dl.download.bind(dl);
-    dl.download = function (id, url, ext, options, onComplete) {
+    var wrapper = function (id, url, ext, options, onComplete) {
       try {
         var cfg = getConfig();
         if (cfg && cfg.enabled && cfg.mode === 'dds' && IMG_EXT[ext] && typeof url === 'string') {
@@ -697,6 +703,8 @@
       } catch (e) { /* 任何异常回退原始下载 */ }
       return orig(id, url, ext, options, onComplete);
     };
+    wrapper.__localResWrapper = true;
+    dl.download = wrapper;
     var p = window.__localResProvider;
     console.log(TAG, p
       ? ('✅ DDS 本地贴图拦截已安装(父页面资源), 索引条目: ' + (p.count || 0))
@@ -705,11 +713,13 @@
     return true;
   }
 
-  // 引擎可能晚于脚本就绪，轮询安装（最长 2 分钟）
-  if (!install()) {
-    var tries = 0;
-    var timer = setInterval(function () {
-      if (install() || ++tries > 240) clearInterval(timer);
-    }, 500);
-  }
+  // 引擎可能晚于脚本就绪，轮询安装（最长 2 分钟）。
+  // ★ 即使首次就装好也保留自检：启动期其它脚本仍可能整体重新赋值 dl.download，
+  //   发现包装不在（__localResWrapper 标记丢失）就立刻重装，避免再度全量回退 CDN。
+  install();
+  var tries = 0;
+  var timer = setInterval(function () {
+    install();
+    if (++tries > 240) clearInterval(timer);
+  }, 500);
 })();

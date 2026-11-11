@@ -113,6 +113,7 @@ export const availableTasks = [
   { label: "批量领取功法残卷", value: "batchLegacyClaim" },
   { label: "批量赠送功法残卷", value: "batchLegacyGiftSendEnhanced" },
   { label: "领取残卷赠送奖励", value: "batchLegacyClaimGiftTask" },
+  { label: "残卷批量接收", value: "batchLegacyGiftReceive" },
   { label: "英雄四圣升级", value: "openHeroFourSaintsModal" },
   { label: "一键英雄升星", value: "batchHeroUpgrade" },
   { label: "一键领取英雄图鉴", value: "batchBookUpgrade" },

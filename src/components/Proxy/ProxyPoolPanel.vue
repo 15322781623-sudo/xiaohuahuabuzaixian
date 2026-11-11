@@ -454,6 +454,8 @@ const columns = [
     width: 90,
     // 升序：延迟小的在前；无延迟(0/未测)排最后
     sorter: (a, b) => (a.latency || 999999) - (b.latency || 999999),
+    // 默认按延迟升序，和「分配优先最低延迟」保持一致，便于直接看到最快的出口
+    defaultSortOrder: "ascend",
     render: (row) => (row.latency ? `${row.latency}ms` : "-"),
   },
   {

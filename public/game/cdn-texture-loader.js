@@ -175,7 +175,11 @@
               drop: imgDrop,
               lastErr: imgLastErr,
               total: imgDbTotal,
-              enabled: isCacheEnabled()
+              enabled: isCacheEnabled(),
+              // 诊断：确认游戏窗口实际用的存储后端与缓存键版本快照
+              // （与助手页统计的后端不一致、或每次启动 ver 都变，都会表现为「缓存没生效」）
+              store: useDisk ? 'disk' : 'idb',
+              ver: versionSnapshot
             })
           )
         } catch (e) {}

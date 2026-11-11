@@ -16,6 +16,53 @@
 const BIN_BACKUP_PREFIX = "xyzw-bin-backup:";
 const BIN_BACKUP_Z_PREFIX = "xyzw-bin-backup-z:"; // gzip 压缩格式
 
+// localStorage 硬配额约 5MB，由浏览器/WebView 决定，JS 无法申请更多。
+// 这里只是「软上限」：BIN 备份体积大，超过它就不再写备份，给 gameTokens /
+// 分组 / 定时任务等关键数据留余量，避免启动自愈（verifyAllBinBackups）
+// 把配额吃满导致「添加账号成功但重启后丢失」。软上限可在添加 Token 页面调整。
+const DEFAULT_SOFT_LIMIT = 3.5 * 1024 * 1024;
+const SOFT_LIMIT_KEY = "xyzw-localstorage-soft-limit";
+const MIN_SOFT_LIMIT = 1 * 1024 * 1024;
+const MAX_SOFT_LIMIT = 5 * 1024 * 1024;
+
+/** 读取用户设置的软上限（字符数），未设置或非法时回退默认 3.5MB */
+export const getLocalStorageSoftLimit = () => {
+  try {
+    const raw = Number(localStorage.getItem(SOFT_LIMIT_KEY));
+    return Number.isFinite(raw) && raw >= MIN_SOFT_LIMIT && raw <= MAX_SOFT_LIMIT
+      ? raw
+      : DEFAULT_SOFT_LIMIT;
+  } catch {
+    return DEFAULT_SOFT_LIMIT;
+  }
+};
+
+/** 设置软上限（字符数），超出 1~5MB 自动夹取，返回实际生效值 */
+export const setLocalStorageSoftLimit = (chars) => {
+  const next = Math.min(
+    MAX_SOFT_LIMIT,
+    Math.max(MIN_SOFT_LIMIT, Number(chars) || DEFAULT_SOFT_LIMIT),
+  );
+  try { localStorage.setItem(SOFT_LIMIT_KEY, String(next)); } catch {}
+  return next;
+};
+
+/** 当前 localStorage 已占用字符数（key + value） */
+export const getLocalStorageUsage = () => {
+  let chars = 0;
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k) chars += k.length + (localStorage.getItem(k) || "").length;
+    }
+  } catch {}
+  return chars;
+};
+
+/** 写入前判断剩余空间是否够用，避免把账号数据的空间挤掉 */
+const hasRoomFor = (valueLength) =>
+  getLocalStorageUsage() + valueLength <= getLocalStorageSoftLimit();
+
 // ==================== 编解码工具 ====================
 
 export const arrayBufferToBase64 = (buffer) => {
@@ -84,6 +131,10 @@ export const saveBinBackup = async (tokenId, arrayBuffer) => {
     try {
       const compressed = await gzipCompress(arrayBuffer);
       const base64 = arrayBufferToBase64(compressed);
+      if (!hasRoomFor(base64.length + compKey.length)) {
+        console.warn(`[binBackup] ⚠️ localStorage 空间不足，跳过压缩备份 [${tokenId}]（为账号数据预留空间，可在「添加游戏Token」点「清理 BIN 备份缓存」释放）`);
+        return false;
+      }
       localStorage.setItem(compKey, base64);
       // 成功后清理旧的未压缩备份（迁移完成）
       try { localStorage.removeItem(key); } catch {}
@@ -100,6 +151,10 @@ export const saveBinBackup = async (tokenId, arrayBuffer) => {
     const estimatedKB = (base64.length / 1024).toFixed(1);
     if (base64.length > 3 * 1024 * 1024) {
       console.warn(`[binBackup] ⚠️ BIN 备份较大 [${tokenId}]: ${estimatedKB}KB, 建议使用支持压缩的浏览器以节省空间`);
+    }
+    if (!hasRoomFor(base64.length + key.length)) {
+      console.warn(`[binBackup] ⚠️ localStorage 空间不足，跳过原始备份 [${tokenId}]（为账号数据预留空间，可在「添加游戏Token」点「清理 BIN 备份缓存」释放）`);
+      return false;
     }
     localStorage.setItem(key, base64);
     console.debug(`[binBackup] ✅ 原始备份成功 [${tokenId}]: ${estimatedKB}KB`);
@@ -320,4 +375,32 @@ export const getBinBackupSummary = () => {
     totalSizeKB: (totalBytes / 1024).toFixed(1),
     totalSizeMB: (totalBytes / 1024 / 1024).toFixed(2),
   };
+};
+
+/**
+ * 清除全部 BIN 备份缓存（localStorage），释放空间给账号数据。
+ * 只删 `xyzw-bin-backup:*` / `xyzw-bin-backup-z:*`，不碰 gameTokens、分组、任务等任何配置。
+ * BIN 主数据仍在 IndexedDB（getBinBackupWithFallback 会读），需要时启动自愈会重建备份。
+ * @returns {{ count: number, keys: number, freedKB: string }} count 为账号数，keys 为实际删除的 key 数
+ */
+export const clearAllBinBackups = () => {
+  const keys = [];
+  const ids = new Set();
+  for (let i = 0; i < localStorage.length; i++) {
+    const k = localStorage.key(i);
+    if (!k) continue;
+    if (k.startsWith(BIN_BACKUP_Z_PREFIX)) {
+      keys.push(k);
+      ids.add(k.slice(BIN_BACKUP_Z_PREFIX.length));
+    } else if (k.startsWith(BIN_BACKUP_PREFIX)) {
+      keys.push(k);
+      ids.add(k.slice(BIN_BACKUP_PREFIX.length));
+    }
+  }
+  let freedBytes = 0;
+  keys.forEach((k) => {
+    freedBytes += (localStorage.getItem(k) || "").length * 2; // UTF-16
+    try { localStorage.removeItem(k); } catch {}
+  });
+  return { count: ids.size, keys: keys.length, freedKB: (freedBytes / 1024).toFixed(1) };
 };

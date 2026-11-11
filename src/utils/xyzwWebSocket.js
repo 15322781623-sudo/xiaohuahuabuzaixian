@@ -539,6 +539,9 @@ export function registerDefaultCommands(reg) {
     .register("role_commitpassword", { password: "", passwordType: 1 })
     // 功法残卷发送
     .register("legacy_sendgift", { itemCnt: 0, legacyUIds: [], targetId: 0 })
+    // 功法残卷批量接收：legacy_getgifts 查未接收列表，legacy_claimgift 的 id 为空表示一键领取全部
+    .register("legacy_getgifts", { typ: 0, p: 1 })
+    .register("legacy_claimgift", { id: "" })
 
     // 直播预约相关
     .register("pkroom_appoint")
@@ -1718,6 +1721,7 @@ export class XyzwWebSocketClient {
       legacy_claimhangupresp: "legacy_claimhangup",
       legacy_sendgiftresp: "legacy_sendgift",
       legacy_getgiftsresp: "legacy_getgifts",
+      legacy_claimgiftresp: "legacy_claimgift",
       legacy_claimgifttaskresp: "legacy_claimgifttask",
       // 换皮闯关相关响应映射
       towers_getinforesp: "towers_getinfo",

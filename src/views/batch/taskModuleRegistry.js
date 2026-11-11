@@ -20,7 +20,7 @@ export const TASK_MODULE_KEYS = {
   dungeon: ["batchmengjing", "batchBuyDreamItems", "batchGenieChallenge", "batchDeepSeaChallenge"],
   arena: ["batcharenafight", "batchTopUpFish", "batchTopUpArena"],
   store: ["legion_storebuygoods", "legionStoreBuySkinCoins", "store_purchase", "manual_buy", "collection_exchange", "charge_claimaddup_rewards", "collection_claimfreereward", "weekly_market_free_gift", "claim_recruit_welfare", "claim_weird_tower_all", "claim_weird_tower_pass", "use_spotted_egg", "claim_pet_book", "batch_pet_merge", "egg_merge_cycle", "batch_pet_upgrade", "store_buy_selectable", "batchCollectionExchange", "gacha_drawreward", "legion_buy_red_jade", "legion_buy_spotted_egg", "salt_crystal_shop_buy", "saltCrystalShopConfig", "apex_buy", "apexShopConfig", "salt_ingot_shop_buy", "saltIngotShopConfig", "star_drawturntable", "batch_star_challenge", "nightmare_draw_lottery", "nightmare_claim_book_reward", "nightmare_take_kill_award", "pkroom_appoint", "claim_guess_coin", "legion_buy_store_items", "weeklyMarketBuy", "batch_mail_claim_and_cleanup", "batchSaltCupBet", "getSaltCupBetInfo", "batchApexGuess", "batchApexGuessClaim", "batchSaltRoadCheer"],
-  legacy: ["batchLegacyClaim", "batchLegacyHangup", "batchLegacyGiftSendEnhanced", "batchLegacyClaimGiftTask"],
+  legacy: ["batchLegacyClaim", "batchLegacyHangup", "batchLegacyGiftSendEnhanced", "batchLegacyGiftReceive", "batchLegacyClaimGiftTask"],
 };
 
 export const ALL_TASK_KEYS = Object.values(TASK_MODULE_KEYS).flat();

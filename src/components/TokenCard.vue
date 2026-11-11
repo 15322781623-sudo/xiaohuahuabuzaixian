@@ -3068,43 +3068,51 @@ const jumpGame = async () => {
       return;
     }
 
-    // 3. 提取 info 字段 — 保留完整格式供游戏 authUser 使用
-    // ★ 123项目的1.js: params.info = d.info 直接传递, 不做字段提取
-    // ★ BON解码后 info 可能是 JSON字符串 或 对象, 游戏期望 JSON字符串
-    let info = '';
+    // 3. 提取 info 字段 — 必须保持原始类型（对象 → BON tag8 / 字符串 → BON tag5）
+    // ★ 抖音 BIN 的 info 是 {encryptCombUser, timestamp, sign} 复杂对象，
+    //   JSON.stringify 会破坏嵌套结构，服务端解出错误 ID、抖音完全识别不了。
     const infoRaw = binDecoded.info;
-    if (typeof infoRaw === 'string') {
-      // BON解码返回字符串, 直接作为 info (包含skey/encryptCombUser等)
-      info = infoRaw;
-    } else if (infoRaw && typeof infoRaw === 'object') {
-      // BON解码返回对象, 序列化为JSON字符串
-      info = JSON.stringify(infoRaw);
-    }
+    const isDouyin = !!(
+      infoRaw && (
+        (typeof infoRaw === 'object' && !!infoRaw.encryptCombUser) ||
+        (typeof infoRaw === 'string' && infoRaw.indexOf('encryptCombUser') >= 0)
+      )
+    );
+    let info = infoRaw;
     // 兜底: 尝试顶层字段
-    if (!info) {
+    if (info == null || info === '') {
       const fallback = binDecoded.skey || binDecoded.encryptCombUser;
-      if (fallback) info = typeof fallback === 'string' ? fallback : JSON.stringify(fallback);
+      if (fallback != null && fallback !== '') info = fallback;
     }
 
-    if (!info) {
+    if (info == null || info === '') {
       message.error(`${token.name}: 无法提取登录凭证(info/skey)`);
       return;
     }
 
+    // 抖音未指定区服时显式传 null（服务器弹选区），补 0 会被当成已指定区服
+    const hasServerId = binDecoded.serverId != null && binDecoded.serverId !== '';
+    const serverId = hasServerId ? binDecoded.serverId : (isDouyin ? null : 0);
+
     // 4. 构造登录数据 (匹配123项目1.js的__saveInfoData格式)
     const loginData = {
-      info: info,
+      info,
       platform: binDecoded.platform ?? 0,
       platformExt: binDecoded.platformExt ?? 'mix',
-      serverId: binDecoded.serverId ?? 0,
+      serverId,
+      isDouyin,
     };
+    ['oriPlatform', 'scene', 'referrerInfo', 'roleId'].forEach((key) => {
+      if (binDecoded[key] != null) loginData[key] = binDecoded[key];
+    });
 
     console.log('[jumpGame] 登录数据:', {
       platform: loginData.platform,
       platformExt: loginData.platformExt,
       serverId: loginData.serverId,
-      infoType: typeof infoRaw,
-      infoLen: loginData.info.length
+      isDouyin,
+      infoType: typeof info,
+      infoLen: typeof info === 'string' ? info.length : Object.keys(info).length
     });
 
     // 5. 确保增强代码已缓存（供 game.html 自注入）

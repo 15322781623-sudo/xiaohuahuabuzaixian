@@ -313,6 +313,7 @@ const settings = reactive({
   claimEmail: true,
   clubSignin: true, // 每日俱乐部签到（可在「功能开关」关闭）
   blackMarketPurchase: true,
+  purchaseStrategy: 'gameListFirst',
   purchaseList: [],
   purchaseDiscounts: {},
   purchaseCnt: 15,

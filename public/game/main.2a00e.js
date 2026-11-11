@@ -651,6 +651,12 @@ window.installRemoteAssetLoader = function () {
   //   - 贴图层脚本缺失时（texture 为 null）降级为直接走 CDN，不影响进游戏
   downloader.download = function (id, url, ext, options, onComplete) {
     const finalUrl = toRemoteUrl(url)
+    // ★ 本地资源脚本命中后会把 URL 换成 blob:（本地 asar / 预热缓存的字节），
+    //   此时资源已在本地、不该再交给贴图层：贴图层会因「非 CDN 前缀」走引擎重试通道，
+    //   本地字节解码失败时甚至会回退网络。直接交回引擎原生通道即可。
+    if (/^(?:blob|data):/i.test(finalUrl)) {
+      return originalDownload(id, finalUrl, ext, options, onComplete)
+    }
     const kind =
       texture && window.CdnTextureLoader
         ? window.CdnTextureLoader.classify(ext, finalUrl, encryptedBundleRE.test(finalUrl))

@@ -86,7 +86,7 @@
                   @click="openBatchPurchaseConfig"
                   :disabled="isRunning || selectedTokens.length === 0"
                 >
-                  同步采购清单
+                  日常黑市采购
                 </n-button>
                 <n-button
                   size="small"

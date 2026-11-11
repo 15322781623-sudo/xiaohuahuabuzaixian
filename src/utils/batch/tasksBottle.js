@@ -4,6 +4,7 @@
  */
 
 import { getModuleDelayCompat } from "@/utils/batch/delayManager";
+import { isProxied } from "@/utils/proxyPool";
 
 /**
  * 创建罐子类任务执行器
@@ -33,6 +34,23 @@ export function createTasksBottle(deps) {
   const _getModuleDelay = (moduleName) => {
     if (getModuleDelay) return getModuleDelay(moduleName);
     return getModuleDelayCompat(moduleName, batchSettings);
+  };
+
+  /**
+   * 经代理时「建连后的第一条命令」容易被代理链路丢弃或服务器会话尚未就绪，
+   * 表现为首个 bottlehelper_stop/start 10s 无响应、要等 1.5s 重试才成功。
+   * 这里先用一条无害的 role_getroleinfo 做暖场（既是会话初始化，也让可能被
+   * 丢弃的首帧落在这条请求上），失败无所谓——随后的罐子命令就是第二帧，稳定得多。
+   * 仅代理链路需要；直连不做额外请求，避免无谓调用。
+   */
+  const warmupBottleConnection = async (tokenId) => {
+    if (shouldStop.value) return;
+    let proxied = false;
+    try { proxied = isProxied(tokenId); } catch { proxied = false; }
+    if (!proxied) return;
+    try {
+      await tokenStore.sendMessageWithPromise(tokenId, "role_getroleinfo", {}, 5000);
+    } catch { /* 暖场失败不影响后续，罐子命令自身仍有重试 */ }
   };
 
   /**
@@ -111,6 +129,8 @@ export function createTasksBottle(deps) {
 
       try {
         await ensureConnection(tokenId);
+        // 代理链路：建连后先暖场一次，避免第一条 bottlehelper_stop 因首帧丢失而必超时
+        await warmupBottleConnection(tokenId);
 
         addLog({
           time: new Date().toLocaleTimeString(),
@@ -207,6 +227,8 @@ export function createTasksBottle(deps) {
         await ensureConnection(tokenId);
         if (shouldStop.value)
           return;
+        // 代理链路：建连后先暖场一次，避免第一条 bottlehelper_claim 因首帧丢失而必超时
+        await warmupBottleConnection(tokenId);
         // ✅ claim 接口 3000ms 较短，免费代理场景更容易超时，同样加重试
         await callBottleWithRetry(
           tokenId,

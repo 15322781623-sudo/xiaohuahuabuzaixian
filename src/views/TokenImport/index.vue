@@ -83,19 +83,27 @@
         v-model:show="showImportForm"
       >
         <template #header>
-          <div style="display: flex; justify-content: space-between; align-items: center;">
-            <h2 style="margin: 0; display: flex; align-items: center; gap: 6px">
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
+            <h2 style="margin: 0; display: flex; align-items: center; gap: 6px; white-space: nowrap;">
               <NIcon>
                 <Add></Add>
               </NIcon>
               添加游戏Token
             </h2>
-            <n-button size="small" quaternary type="primary" title="登录云端账号恢复配置" @click="showCloudSync = true">
-              <template #icon>
-                <n-icon><CloudOutline /></n-icon>
-              </template>
-              云端账号同步
-            </n-button>
+            <div style="display: flex; align-items: center; gap: 8px; flex-shrink: 0;">
+              <n-button size="small" quaternary type="primary" title="从全量配置文件恢复账号与任务配置" @click="handleFullConfigImport">
+                <template #icon>
+                  <n-icon><DownloadOutline /></n-icon>
+                </template>
+                全量导入
+              </n-button>
+              <n-button size="small" quaternary type="primary" title="登录云端账号恢复配置" @click="showCloudSync = true">
+                <template #icon>
+                  <n-icon><CloudOutline /></n-icon>
+                </template>
+                云端账号同步
+              </n-button>
+            </div>
           </div>
         </template>
         <div class="card-header">
@@ -115,6 +123,7 @@
           </n-radio-group>
         </div>
         <div class="card-body">
+          <ClearBinCacheButton />
           <div v-if="importGroupOptions.length > 0" class="import-group-row">
             <span class="import-group-label">导入后加入分组</span>
             <n-select
@@ -753,7 +762,9 @@ import { getBinBackupWithFallback, saveBinBackup } from "@/utils/binBackup";
 import { g_utils } from "@/utils/bonProtocol";
 import { useAutoRedirect, useAutoRedirectSettings, DEFAULT_START_PAGES } from "@/composables/useAutoRedirect";
 import CloudSyncModal from "@/components/Common/CloudSyncModal.vue";
+import ClearBinCacheButton from "@/components/Common/ClearBinCacheButton.vue";
 import { downloadFile } from "@/utils/imageExport";
+import { triggerFullConfigImport } from "@/utils/fullConfigImport";
 
 // 接收路由参数
 const props = defineProps({
@@ -822,6 +833,18 @@ const saveScheduledTasksToStorage = () => {
   } catch (e) {
     console.error("保存定时任务失败", e);
   }
+};
+
+/** 全量导入：与批量日常页「全量导入」共用同一份实现 */
+const handleFullConfigImport = () => {
+  triggerFullConfigImport({
+    message,
+    dialog,
+    state: {
+      scheduledTasks,
+      saveScheduledTasks: saveScheduledTasksToStorage,
+    },
+  });
 };
 
 /** 导入成功：把本次新增的账号加入所选定时任务（addedTokens 为快照差集算出的新账号） */

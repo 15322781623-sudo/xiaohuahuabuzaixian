@@ -20,6 +20,9 @@ import {
   markProxySuccess,
   handle400340ForToken,
   isProxied,
+  forceSwitchProxyFor,
+  consumeImmediateSwitchPending,
+  lastTunnelErrorReason,
 } from "@/utils/proxyPool.js";
 import { emitPlus } from "./events/index.js";
 import router from "@/router";
@@ -90,6 +93,25 @@ declare interface TokenGroup {
 }
 
 export const gameTokens = useLocalStorage<TokenData[]>("gameTokens", []);
+
+/**
+ * 立即把账号列表同步写入 localStorage。
+ *
+ * useLocalStorage 的持久化依赖 Vue watch（flush:'pre'，异步执行），且默认只把 setItem 的
+ * 异常打到 console、不会向上抛；本项目会把 MB 级 BIN 备份写进同一个 localStorage，配额写满时
+ * 写入静默失败，界面依旧提示「添加成功」，退出重开账号就没了。新增账号是关键写入，
+ * 这里同步落盘并让失败可见，也避免添加后立刻关闭软件时 watch 还没执行。
+ */
+export const persistGameTokens = () => {
+  try {
+    localStorage.setItem("gameTokens", JSON.stringify(gameTokens.value));
+  } catch (e: any) {
+    throw new Error(
+      `本地存储写入失败，账号未保存（可能是存储空间已满，请清理 BIN 备份/缓存后重试）：${e?.message || e}`,
+    );
+  }
+};
+
 export const hasTokens = computed(() => gameTokens.value.length > 0);
 export const selectedTokenId = useLocalStorage("selectedTokenId", "");
 export const selectedToken = computed(() => {
@@ -310,6 +332,13 @@ export const useTokenStore = defineStore("tokens", () => {
     };
 
     gameTokens.value.push(newToken);
+    try {
+      persistGameTokens();
+    } catch (e) {
+      // 回滚内存，避免界面显示一个根本没保存下来的账号
+      gameTokens.value = gameTokens.value.filter((t) => t.id !== id);
+      throw e;
+    }
     return newToken;
   };
 
@@ -703,6 +732,11 @@ export const useTokenStore = defineStore("tokens", () => {
   // 连接稳定计时器：连接成功 30s 后才清零 disconnectRefreshCount，
   // 避免「连上几秒又断」不断清零，使 MAX_DISCONNECT_REFRESH 失效 → 无限刷新 Token+重连
   const disconnectRefreshResetTimers: Record<string, any> = {};
+
+  // 上游 WS 握手超时：同一账号连续「立即换 IP 重建」次数上限，连接成功即清零。
+  // 防止池中所有出口都不通时陷入「换 IP → 又超时 → 再换 IP」的无限快速循环。
+  const handshakeSwitchAttempts: Record<string, number> = {};
+  const MAX_HANDSHAKE_SWITCH = 3;
 
   // ==================== 保活连接（Keep-Alive） ====================
   // 开启保活的账号：连接建立后不随批量任务收尾 / 切换选中账号 / 连接池回收自动断开；
@@ -1723,6 +1757,9 @@ export const useTokenStore = defineStore("tokens", () => {
         }, 30000);
         // 保活重连成功 → 重置退避次数，下次断开仍从最短间隔开始
         keepAliveReconnectAttempts.value[tokenId] = 0;
+        // 换 IP 重建已成功，清空连续换路计数与未消费的「立即换 IP」标记
+        handshakeSwitchAttempts[tokenId] = 0;
+        try { consumeImmediateSwitchPending(tokenId); } catch { /* 忽略 */ }
         // ✅ 连接成功：清除该代理的失败累计（避免偶发抖动把可用代理误判为坏）
         try { markProxySuccess(tokenId); } catch { /* 忽略 */ }
         // ✅ 连接已成功建立，清除「主动断开」标记。
@@ -1786,6 +1823,14 @@ export const useTokenStore = defineStore("tokens", () => {
 
           // ✅ 是否经代理：经代理时 1006 更可能是出口 IP / 隧道问题，不能当 Token 失效去刷新
           const proxied = isProxied(tokenId);
+          // 经代理 + 握手阶段就断开（onopen 从未触发）：浏览器只看到 1006，
+          // 真实原因要问隧道服务（上游 WS 握手超时 / DNS / 拒绝等），见下方独立分支。
+          const proxyHandshakeFailed =
+            event.code === 1006 &&
+            !conn.connectedAt &&
+            !client?.fatalError &&
+            proxied &&
+            !intentionallyDisconnected.has(tokenId);
 
           // ✅ 记录顶号时间：服务端以 other login 拒绝连接时（fatalError）打标，
           //    即使连接对象随后被删除，批量任务仍能靠 isAccountConflict() 识别「被顶号」
@@ -1814,24 +1859,73 @@ export const useTokenStore = defineStore("tokens", () => {
               }
             }
           }
-          // 情况C（原有逻辑）: 握手失败（socket.onopen未触发就断开）
-          else if (event.code === 1006 && !conn.connectedAt && canRefresh) {
-            if (proxied) {
-              const r = reportProxyFailure(tokenId, "握手失败(1006)");
-              wsLogger.warn(`[WS] 经代理握手失败(1006)，判定为代理/出口问题，不刷新Token${r?.disabled ? "（该代理已拉黑）" : ""} [${tokenId}]`);
-            } else {
-              disconnectRefreshCount.value[tokenId] = refreshCount + 1;
-              wsLogger.warn(`检测到握手失败(1006)，尝试刷新Token (${refreshCount + 1}/${MAX_DISCONNECT_REFRESH}) [${tokenId}]`);
-              await attemptTokenRefresh(tokenId, true);
-            }
+          // 情况C: 直连握手失败（socket.onopen 未触发就断开）→ 按 Token 失效处理
+          //    经代理的握手失败由下方 proxyHandshakeFailed 分支独立处理（含真实原因与换 IP）
+          else if (event.code === 1006 && !conn.connectedAt && canRefresh && !proxied) {
+            disconnectRefreshCount.value[tokenId] = refreshCount + 1;
+            wsLogger.warn(`检测到握手失败(1006)，尝试刷新Token (${refreshCount + 1}/${MAX_DISCONNECT_REFRESH}) [${tokenId}]`);
+            await attemptTokenRefresh(tokenId, true);
           }
           else if (event.code === 1006 && refreshCount >= MAX_DISCONNECT_REFRESH && !keepAliveActive) {
             wsLogger.error(`异常断开(1006)已达最大自动刷新次数(${MAX_DISCONNECT_REFRESH})，停止自动重连 [${tokenId}]，请手动重新连接`);
           }
 
+          // ✅ 经代理握手失败：向隧道服务取回真实原因（浏览器侧只有 1006）。
+          //    原实现把上报挂在 canRefresh 上、且写死「握手失败(1006)」，
+          //    既读不到「上游 WS 握手超时」，也命中不了 fatal 判定，
+          //    结果是同一个坏出口 IP 被反复重试、账号一直卡在刷新 Token / 阶梯退避里。
+          let handshakeSwitching = false;
+          if (proxyHandshakeFailed) {
+            // Node 版隧道该接口「读后即删」，被别处消费时用本地缓存兜底
+            const tunnelReason = (await fetchTunnelError(tokenId)) || lastTunnelErrorReason(tokenId);
+            const failReason = tunnelReason || "握手失败(1006)";
+            if (/上游\s*WS\s*握手超时/i.test(tunnelReason || "")) {
+              const sw = forceSwitchProxyFor(tokenId, failReason);
+              const attempts = (handshakeSwitchAttempts[tokenId] || 0) + 1;
+              handshakeSwitchAttempts[tokenId] = attempts;
+              if (sw && sw.remaining > 0 && attempts <= MAX_HANDSHAKE_SWITCH) {
+                handshakeSwitching = true;
+                // 让批量页 waitForConnection 不因这次断开触发 2s 快速失败（马上要用新 IP 重建）
+                conn.status = "connecting";
+                // 本次连接已结束，主动释放可能仍被占用的 connect 锁，避免立即重建等满 30s 超时
+                releaseConnectionLock(tokenId, "connect");
+                // 取消保活重连，避免 2s 后又叠一条同账号的退避重连
+                cancelKeepAliveReconnect(tokenId);
+                const latest = gameTokens.value.find((t) => t.id === tokenId);
+                if (latest) {
+                  wsLogger.warn(
+                    `[代理池] [${tokenId}] 上游 WS 握手超时：弃用 ${sw.from}，立即切换下一个出口 IP 重连（第 ${attempts}/${MAX_HANDSHAKE_SWITCH} 次），不再在原 IP 上重试`,
+                  );
+                  createWebSocketConnection(
+                    tokenId,
+                    latest.token,
+                    latest.wsUrl,
+                    undefined,
+                    { origin: (conn as any).origin || "manual", force: true },
+                  ).catch((e: any) => {
+                    wsLogger.warn(`[代理池] [${tokenId}] 换 IP 立即重连异常: ${e?.message || e}`);
+                  });
+                }
+              } else {
+                // 不再重建：清掉待消费标记，避免批量页误以为新连接已在进行中
+                consumeImmediateSwitchPending(tokenId);
+                wsLogger.warn(
+                  `[代理池] [${tokenId}] 上游 WS 握手超时已弃用 ${sw?.from || "当前出口"}：` +
+                    (sw?.remaining ? `连续换 IP 已达上限(${MAX_HANDSHAKE_SWITCH})` : "暂无其它可用出口 IP") +
+                    "，本账号停止重试",
+                );
+              }
+            } else {
+              // 非握手超时的经代理失败：沿用原「坏代理累计/拉黑」逻辑，但带上真实原因
+              const r = reportProxyFailure(tokenId, failReason);
+              wsLogger.warn(`[WS] 经代理握手失败(1006): ${failReason}，判定为代理/出口问题，不刷新Token${r?.disabled ? "（该代理已拉黑）" : ""} [${tokenId}]`);
+            }
+          }
+
           // ✅ 保活兜底：无论是否触发了 Token 刷新（手动导入的 token 无法刷新、刷新失败、上号优先等待等），
-          //    只要该账号开着保活且不是用户主动断开，就安排自动重连（已连上时 schedule 内部会跳过）
-          if (keepAliveActive) {
+          //    只要该账号开着保活且不是用户主动断开，就安排自动重连（已连上时 schedule 内部会跳过）。
+          //    换 IP 立即重建时已自行安排连接，不再叠加一条退避重连。
+          if (keepAliveActive && !handshakeSwitching) {
             scheduleKeepAliveReconnect(tokenId, reason || "连接断开");
           }
         }
@@ -2744,8 +2838,9 @@ export const useTokenStore = defineStore("tokens", () => {
     //   selectedTokenId.value = savedSelectedId
     // }
 
-    // 清理过期token
-    cleanExpiredTokens();
+    // 账号是用户手动添加的资产，启动时不再按「24h 未使用」自动删除：
+    // 添加后隔天重开会出现「账号全部消失」，且用系统时间判定容易误删。
+    // 「清理过期 Token」只保留为 Token 管理页的手动操作入口。
     // 启动连接监控
     connectionMonitor.startMonitoring();
     // // 启动自动刷新Token - 已取消

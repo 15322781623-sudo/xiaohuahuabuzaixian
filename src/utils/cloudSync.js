@@ -6,6 +6,7 @@
  * - 同步范围：localStorage 全量快照（排除易失/设备相关 key）
  */
 
+import { getDeviceId } from "@/utils/deviceFingerprint";
 import { saveBinBackup } from "@/utils/binBackup";
 import { useTokenStore } from "@/stores/tokenStore";
 import { Capacitor, CapacitorHttp } from "@capacitor/core";
@@ -36,8 +37,26 @@ const SNAPSHOT_BLACKLIST = new Set([
   AUTH_APPROVED_KEY,
   DEVICE_NAME_KEY,
   ENC_KEY_STORAGE, // ✅ 加密密钥本地专用，不应上传
+  // ✅ 激活码与设备 ID 属于「本机」：一个激活码只绑定一台设备，跨设备同步会让新设备
+  //    显示旧设备绑定的激活码，甚至把本机设备 ID 也改成旧设备的（后台校验因此误判匹配）
+  "xyzw_activated",
+  "xyzw_device_id",
+  "xyzw_local_instance_id", // ✅ 本机安装实例 ID：判定激活记录归属，绝不能跨设备同步
+  "xyzw_device_owner_instance", // ✅ 设备码归属标记：证明 xyzw_device_id 由本机写入
+  "xyzw_device_id_legacy", // ✅ 被丢弃的旧设备码备份，仅本机排查用
+  "xyzw_card_key_cache", // ✅ 离线兜底的卡密快照，属于本机，绝不能跨设备同步
 ]);
-const SNAPSHOT_BLACKLIST_PREFIX = ["ws_connection_"];
+const SNAPSHOT_BLACKLIST_PREFIX = ["ws_connection_", "card_reset_records_"];
+
+/** 恢复快照时必须原样保留的本机状态（先暂存 → clear 后写回） */
+const DEVICE_LOCAL_KEYS = [
+  "xyzw_activated",
+  "xyzw_device_id",
+  "xyzw_local_instance_id",
+  "xyzw_device_owner_instance",
+  "xyzw_device_id_legacy",
+  "xyzw_card_key_cache",
+];
 
 /** 账号「任务设置 → 安全设置」的功法赠送验证密码汇总表（快照内专用，不写回 localStorage） */
 const LEGACY_PASSWORD_SNAPSHOT_KEY = "cloud-legacy-passwords";
@@ -45,6 +64,21 @@ const DAILY_SETTINGS_PREFIX = "daily-settings:";
 
 const isBlacklistedKey = (key) =>
   SNAPSHOT_BLACKLIST.has(key) || SNAPSHOT_BLACKLIST_PREFIX.some((p) => key.startsWith(p));
+
+// ✅ 设备身份键正则：即使以后新增同类键（或历史遗留别名），也不会被传上云
+const DEVICE_IDENTITY_KEY_PATTERN = /^xyzw_(device_id|activated|local_instance_id|device_owner_instance)/i;
+
+/** 上传前最后一道闸：从快照里剔除任何设备身份键，返回被剔除的键名 */
+const stripDeviceIdentityFromSnapshot = (data) => {
+  const removed = [];
+  Object.keys(data || {}).forEach((key) => {
+    if (DEVICE_LOCAL_KEYS.includes(key) || isBlacklistedKey(key) || DEVICE_IDENTITY_KEY_PATTERN.test(key)) {
+      delete data[key];
+      removed.push(key);
+    }
+  });
+  return removed;
+};
 
 /** 从快照数据里汇总各账号的功法赠送验证密码：{ [tokenId]: password } */
 const collectLegacyPasswords = (data) => {
@@ -497,11 +531,15 @@ const restoreBinData = async (map) => {
 
 // ==================== 快照收集/应用 ====================
 
+/** 最近一次上传被剔除的设备身份键（供上传结果提示 / 排查） */
+let lastStrippedDeviceKeys = [];
+
 export const collectSnapshot = async () => {
   const data = {};
   for (let i = 0; i < localStorage.length; i++) {
     const key = localStorage.key(i);
-    if (!key || isBlacklistedKey(key)) continue;
+    // ✅ 双保险：设备身份键既在黑名单里，也再按 DEVICE_LOCAL_KEYS 过滤一次，绝不上传
+    if (!key || isBlacklistedKey(key) || DEVICE_LOCAL_KEYS.includes(key)) continue;
     data[key] = localStorage.getItem(key);
   }
   // ✅ 账号「任务设置 → 安全设置」的功法赠送验证密码单独汇总一份：
@@ -512,6 +550,12 @@ export const collectSnapshot = async () => {
   // BIN 二进制数据存于 IndexedDB，需一并纳入快照（否则恢复后 BIN 账号无法连接/刷新）
   const bins = await collectBinData();
   if (Object.keys(bins).length) data[BIN_SNAPSHOT_KEY] = JSON.stringify(bins);
+  // ✅ 上传前最后一道闸：再剔除一次设备身份键，确保本机设备码/激活记录绝不上云
+  const strippedDeviceKeys = stripDeviceIdentityFromSnapshot(data);
+  if (strippedDeviceKeys.length) {
+    console.warn("[云同步] 已剔除设备身份键，不上传:", strippedDeviceKeys.join(", "));
+  }
+  lastStrippedDeviceKeys = strippedDeviceKeys;
   return data;
 };
 
@@ -522,6 +566,25 @@ export const applySnapshot = async (data, adoptDeviceName) => {
   const auth = getCloudAuth();
   const autoSync = localStorage.getItem(AUTO_SYNC_KEY);
   const deviceName = adoptDeviceName || localStorage.getItem(DEVICE_NAME_KEY);
+  // ✅ 旧版快照里可能还带着上传时的设备码：记下来，恢复后据此判断有没有被写进本机
+  const incomingDeviceId = typeof data?.xyzw_device_id === "string" ? data.xyzw_device_id : null;
+  // ✅ 恢复前先固化本机设备身份：本机还没有设备码时也在此按本机生成，
+  //    这样后面的 localStorage.clear() 与快照写入都不可能让云端设备码顶替本机身份
+  try {
+    await getDeviceId();
+  } catch { /* 生成失败时仍继续恢复，后续按已有值保护 */ }
+  // ✅ 设备绑定态属于本机：云端恢复不能清掉本机激活记录/设备ID，也不能用别台设备上传的覆盖
+  const deviceLocal = {};
+  DEVICE_LOCAL_KEYS.forEach((k) => {
+    try {
+      const v = localStorage.getItem(k);
+      if (v !== null) deviceLocal[k] = v;
+    } catch { /* ignore */ }
+  });
+  const hadOwnDeviceId = Object.prototype.hasOwnProperty.call(deviceLocal, "xyzw_device_id");
+  if (incomingDeviceId && deviceLocal.xyzw_device_id && incomingDeviceId !== deviceLocal.xyzw_device_id) {
+    console.warn("[云同步] 该快照带有其它设备的设备码（旧版上传），恢复时已忽略，不会影响本机设备码");
+  }
   localStorage.clear();
   try {
     sessionStorage.clear();
@@ -556,10 +619,13 @@ export const applySnapshot = async (data, adoptDeviceName) => {
   localStorage.setItem(AUTH_APPROVED_KEY, auth.approved ? "1" : "0");
   if (autoSync !== null) localStorage.setItem(AUTO_SYNC_KEY, autoSync);
   if (deviceName) localStorage.setItem(DEVICE_NAME_KEY, deviceName);
+  Object.entries(deviceLocal).forEach(([k, v]) => localStorage.setItem(k, v));
   // BIN 数据写回 IndexedDB（不写入 localStorage）；无 BIN 时也需清空旧 BIN，保证全量覆盖语义
   let binMap = null;
   Object.entries(data || {}).forEach(([key, value]) => {
     if (typeof value !== "string") return;
+    // ✅ 历史快照里可能存着旧版本上传的激活码/设备ID，一律忽略，绝不覆盖本机值
+    if (DEVICE_LOCAL_KEYS.includes(key) || key.startsWith("card_reset_records_")) return;
     if (key === BIN_SNAPSHOT_KEY) {
       try {
         binMap = JSON.parse(value);
@@ -597,6 +663,28 @@ export const applySnapshot = async (data, adoptDeviceName) => {
   }
   if (failed.length) {
     console.error(`[云同步] BIN 恢复失败 ${failed.length} 条:`, failed.map((f) => f.id).join(", "));
+  }
+  // ✅ 恢复后复核本机设备身份：任何遗漏路径改动了设备码/激活记录都按恢复前的值回滚
+  Object.entries(deviceLocal).forEach(([k, v]) => {
+    try {
+      if (localStorage.getItem(k) !== v) {
+        console.warn(`[云同步] 恢复过程改动了本机设备身份 ${k}，已回滚`);
+        localStorage.setItem(k, v);
+      }
+    } catch { /* ignore */ }
+  });
+  // ✅ 恢复前本机没有设备码，而恢复后恰好等于快照携带的那个：说明来自旧快照，丢弃并按本机重新生成
+  if (!hadOwnDeviceId && incomingDeviceId) {
+    let currentId = null;
+    try { currentId = localStorage.getItem("xyzw_device_id"); } catch { /* ignore */ }
+    if (currentId && currentId === incomingDeviceId) {
+      console.warn("[云同步] 快照携带的设备码被写入本机，已丢弃并按本机重新生成");
+      try {
+        localStorage.removeItem("xyzw_device_id");
+        localStorage.removeItem("xyzw_device_owner_instance");
+      } catch { /* ignore */ }
+      try { await getDeviceId(); } catch { /* ignore */ }
+    }
   }
   // 将恢复结果写入 sessionStorage（跨 location.reload 保留），
   // 页面重启后在 App.vue 中读取并打印，避免 reload 清空 console 导致日志丢失
@@ -729,13 +817,13 @@ export const pushConfig = async (deviceName = getDeviceName()) => {
       throw new Error((respData && respData.error) || `请求失败（${capResult.status}）`);
     }
     lastPushedHash = quickHash(jsonStr);
-    return { result: respData, details: { binCount, tokenCount, legacyPasswordCount, rawBytes, compressedBytes, compressed } };
+    return { result: respData, details: { binCount, tokenCount, legacyPasswordCount, rawBytes, compressedBytes, compressed, strippedDeviceKeys: lastStrippedDeviceKeys } };
   }
 
   console.info("[云同步] 正在上传至云端...");
   const result = await cloudRequest(`/api/cloud/config?device=${encodeURIComponent(deviceName)}`, options);
   lastPushedHash = quickHash(jsonStr);
-  return { result, details: { binCount, tokenCount, legacyPasswordCount, rawBytes, compressedBytes, compressed, encrypted } };
+  return { result, details: { binCount, tokenCount, legacyPasswordCount, rawBytes, compressedBytes, compressed, encrypted, strippedDeviceKeys: lastStrippedDeviceKeys } };
 };
 
 /** 字符串 → gzip 字节（CompressionStream） */

@@ -30,6 +30,14 @@
                 >
                   领取残卷赠送奖励
                 </n-button>
+                <n-button
+                  size="small"
+                  @click="executeManualTaskWithRecord('batchLegacyGiftReceive', '残卷批量接收', batchLegacyGiftReceive)"
+                  :disabled="isRunning || selectedTokens.length === 0"
+                  title="一键领取所有未接收的功法残卷赠送（legacy_claimgift id 为空）"
+                >
+                  残卷批量接收
+                </n-button>
               </n-space>
 </template>
 
@@ -63,6 +71,7 @@ const {
   batchHeroUpgrade,
   batchLegacyClaim,
   batchLegacyClaimGiftTask,
+  batchLegacyGiftReceive,
   batchLegacyHangup,
   batchMergeItems,
   batchNightmareChallenge,

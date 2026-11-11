@@ -135,12 +135,31 @@ export function createTasksLegacy(deps) {
     securityPassword,
     getModuleDelay,
     safeDelay,
+    registerConnectionRetry,
   } = deps;
 
   // 使用集中式延迟管理器（兼容新旧API）
   const _getModuleDelay = (moduleName) => {
     if (getModuleDelay) return getModuleDelay(moduleName);
     return getModuleDelayCompat(moduleName, batchSettings);
+  };
+
+  // 预期内的业务结果：重跑也改变不了结果，不应占用补跑冷却与轮数
+  const LEGACY_EXPECTED_FAILURE_RE = /12400160|200020|12400000|800040|12400050|700010|12400170|12400180|挂机奖励领取过于频繁/;
+
+  /**
+   * 把「请求级失败」登记进主页面的连接失败补跑队列。
+   * 本模块各领取/接收任务在内部 catch 里吞掉异常、只标 failed 并写 error 日志，
+   * runStreaming 的 runPass 拿不到错误、超时兜底也只认「请求超时」，
+   * 因此请求失败（连接断开 / 服务器错误 / 未知网络错误）不会进补跑队列，需显式登记。
+   * 登记后由连接设置的开关 / 冷却 / 轮数决定何时补跑（手动走页内，定时任务走跨刷新计划）。
+   */
+  const markRequestFailureForRetry = (tokenId, error) => {
+    if (typeof registerConnectionRetry !== "function" || shouldStop.value) return false;
+    const msg = String(error?.message || error || "").trim();
+    if (!msg || LEGACY_EXPECTED_FAILURE_RE.test(msg)) return false;
+    registerConnectionRetry(tokenId, `请求失败: ${msg}`);
+    return true;
   };
 
   /**
@@ -253,6 +272,8 @@ export function createTasksLegacy(deps) {
           });
           tokenFailReasons.value[tokenId] = errorMsg.substring(0, 100);
         }
+        // 非预期业务错误（请求超时 / 连接断开 / 服务器错误等）纳入连接失败补跑
+        markRequestFailureForRetry(tokenId, error);
       } finally {
         tokenStore.closeWebSocketConnection(tokenId);
         releaseConnectionSlot();
@@ -902,6 +923,118 @@ export function createTasksLegacy(deps) {
   };
 
   /**
+   * 批量接收功法残卷（一键领取所有未接收的赠送）
+   *
+   * 抓包协议：
+   *   legacy_getgifts { typ: 0, p: 1 } → { gifts: [{ id, itemCnt, sender, state, ... }], p, total }
+   *   legacy_claimgift { id: "" }      → { role: { items: { 37007: { quantity } } },
+   *                                        reward: [{ type: 3, itemId: 37007, value, ext: 0 }],
+   *                                        roleLegacy: { receivedItemCnt } }
+   * 请求 id 为空字符串表示批量领取全部；单个领取时传 gift.id。
+   */
+  const batchLegacyGiftReceive = async () => {
+    if (selectedTokens.value.length === 0) return;
+    isRunning.value = true;
+    shouldStop.value = false;
+
+    selectedTokens.value.forEach((id) => { tokenStatus.value[id] = "waiting"; });
+
+    await runStreaming(selectedTokens.value, async (tokenId) => {
+      if (shouldStop.value) return;
+      tokenStatus.value[tokenId] = "running";
+      const token = tokens.value.find((t) => t.id === tokenId);
+      try {
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `=== 开始接收功法残卷: ${token.name} ===`,
+          type: "info",
+        });
+        await ensureConnection(tokenId);
+
+        // 先查未接收列表，仅用于日志展示；查询失败不阻断一键领取
+        let pendingTotal = 0;
+        let pendingItemCnt = 0;
+        try {
+          const giftsResp = await tokenStore.sendMessageWithPromise(
+            tokenId,
+            "legacy_getgifts",
+            { typ: 0, p: 1 },
+            5000,
+          );
+          const gifts = Array.isArray(giftsResp?.gifts) ? giftsResp.gifts : [];
+          pendingTotal = Number(giftsResp?.total) || gifts.length;
+          pendingItemCnt = gifts
+            .filter((g) => Number(g?.state ?? 0) === 0)
+            .reduce((sum, g) => sum + (Number(g?.itemCnt) || 0), 0);
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `${token.name} 当前未接收残卷赠送 ${pendingTotal} 份（本页合计 ${pendingItemCnt} 个残卷）`,
+            type: "info",
+          });
+        } catch (listError) {
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `${token.name} 查询未接收列表失败，仍尝试一键领取: ${listError.message || listError}`,
+            type: "warning",
+          });
+        }
+
+        const claimResp = await tokenStore.sendMessageWithPromise(
+          tokenId,
+          "legacy_claimgift",
+          { id: "" },
+          8000,
+        );
+
+        const rewardList = Array.isArray(claimResp?.reward) ? claimResp.reward : [];
+        const claimedValue = rewardList.reduce((sum, r) => sum + (Number(r?.value) || 0), 0);
+        const ownedQuantity = claimResp?.role?.items?.[37007]?.quantity ?? 0;
+        const receivedItemCnt = claimResp?.roleLegacy?.receivedItemCnt ?? 0;
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `=== ${token.name} 成功接收 ${rewardList.length} 份赠送，共 ${claimedValue} 个残卷；当前持有 ${ownedQuantity}，累计已接收 ${receivedItemCnt} ===`,
+          type: "success",
+        });
+        tokenStatus.value[tokenId] = "completed";
+      } catch (error) {
+        const errorMsg = error.message || "";
+        // 12400050 = 当前没有待接收的残卷赠送，属于正常空态：
+        // 不要显示「服务器错误: ... - 未知错误」，也不要把账号标成失败。
+        if (errorMsg.includes("12400050")) {
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `=== ${token.name} 当前无残卷可接收 ===`,
+            type: "info",
+          });
+          tokenStatus.value[tokenId] = "completed";
+          return;
+        }
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `=== ${token.name} 接收功法残卷失败: ${errorMsg} ===`,
+          type: "error",
+        });
+        tokenStatus.value[tokenId] = "failed";
+        tokenFailReasons.value[tokenId] = errorMsg.substring(0, 100);
+        // 12400050 已按正常空态 return；其余请求级失败纳入连接失败补跑
+        markRequestFailureForRetry(tokenId, error);
+      } finally {
+        tokenStore.closeWebSocketConnection(tokenId);
+        releaseConnectionSlot();
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `${token.name} 连接已关闭  (队列: ${connectionQueue.active}/${batchSettings.maxActive})`,
+          type: "info",
+        });
+      }
+    });
+
+    isRunning.value = false;
+    currentRunningTokenId.value = null;
+    message.success("批量接收功法残卷结束");
+  };
+
+  /**
    * 批量领取残卷赠送奖励
    * 领取功法赠送任务的奖励（任务ID 1-6）
    */
@@ -936,6 +1069,8 @@ export function createTasksLegacy(deps) {
         let successCount = 0;
         let skipCount = 0;
         let failCount = 0;
+        // 多个任务 id 都请求失败时只登记一次补跑，避免重复调用 registerConnectionRetry
+        let retryRegistered = false;
 
         for (const taskId of taskIds) {
           if (shouldStop.value)
@@ -1000,6 +1135,11 @@ export function createTasksLegacy(deps) {
                 type: "error",
               });
               failCount++;
+              // 700010/12400170/12400180 是「未达成/已领取」类业务结果，helper 会跳过；
+              // 其余请求级失败即使账号最终标 completed，也要登记补跑重跑该账号
+              if (!retryRegistered) {
+                retryRegistered = markRequestFailureForRetry(tokenId, error);
+              }
             }
           }
         }
@@ -1017,6 +1157,7 @@ export function createTasksLegacy(deps) {
           type: "error",
         });
         tokenStatus.value[tokenId] = "failed";
+        markRequestFailureForRetry(tokenId, error);
       } finally {
         tokenStore.closeWebSocketConnection(tokenId);
         releaseConnectionSlot();
@@ -1049,6 +1190,7 @@ export function createTasksLegacy(deps) {
     batchLegacyClaim,
     batchLegacyHangup,
     batchLegacyGiftSendEnhanced,
+    batchLegacyGiftReceive,
     batchLegacyClaimGiftTask,
   };
 }

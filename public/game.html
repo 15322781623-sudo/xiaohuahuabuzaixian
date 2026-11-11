@@ -205,17 +205,30 @@
       } catch(e) { console.warn(TAG, '备份写入失败:', e.message); }
     }
 
+    // ★ 抖音判定（见《1js登录逻辑分析》§3.1）：只看 info.encryptCombUser，不看 platform 字段。
+    //   每个注入入口都双向重算，防止跨 BIN 残留把普通 BIN 误判成抖音。
+    window.__detectDouyin = function (info) {
+      try {
+        if (info && typeof info === 'object') return !!info.encryptCombUser;
+        if (typeof info === 'string') return info.indexOf('encryptCombUser') >= 0;
+      } catch (e) {}
+      return false;
+    };
+
     // ★ 设置全局登录数据 (供 1.js hook 读取)
     // 匹配123项目的 __saveInfoData 格式
     window.__saveInfoData = loginData;
     window.__saveData = null;
     // tokenId 从 URL 参数获取，可能未定义
     window._gameTokenId = (typeof tokenId !== 'undefined' ? tokenId : '') || ''; // 不需要原始BIN字节，直接用解码后的数据
+    window.__isDouyin = window.__detectDouyin(loginData.info);
     console.log(TAG, '登录数据已注入:',
       'platform=' + loginData.platform,
       'platformExt=' + loginData.platformExt,
       'serverId=' + loginData.serverId,
-      'infoLen=' + (loginData.info ? loginData.info.length : 0));
+      'isDouyin=' + window.__isDouyin,
+      'infoType=' + (loginData.info && typeof loginData.info === 'object' ? 'object' : typeof loginData.info),
+      'infoLen=' + (typeof loginData.info === 'string' ? loginData.info.length : 0));
 
     // ★ 同步模块: UI事件转发 + 回放
     window._syncEnabled = false;
@@ -744,7 +757,11 @@
     }
     function getDeviceUniqueId() {
       try {
-        var cacheKey = '__deviceUniqueId_' + (win.__saveInfoData && win.__saveInfoData.info ? simpleHash(win.__saveInfoData.info) : 'default');
+        // info 可能是对象（抖音三件套），simpleHash 只接受字符串
+        var infoVal = win.__saveInfoData && win.__saveInfoData.info;
+        var hashInput = typeof infoVal === 'string' ? infoVal
+          : (infoVal && typeof infoVal === 'object' ? JSON.stringify(infoVal) : '');
+        var cacheKey = '__deviceUniqueId_' + (hashInput ? simpleHash(hashInput) : 'default');
         var id = localStorage.getItem(cacheKey);
         if (id && id.indexOf('DID-') === 0) return id;
         id = 'DID-' + generateUUID();
@@ -753,24 +770,93 @@
       } catch(e) { return 'DID-' + generateUUID(); }
     }
 
+    // ★ 抖音判定：每次从当前 __saveInfoData 双向重算，防跨 BIN 残留
+    function isDouyin() {
+      var d = win.__saveInfoData;
+      var v = false;
+      try { v = d && win.__detectDouyin ? win.__detectDouyin(d.info) : false; } catch (e) {}
+      win.__isDouyin = !!v;
+      return !!v;
+    }
+
+    // ★ PRO 对齐分支用：清空 params 后写回 merged（仅 serverId 允许 null 通过，其余过滤 null）
+    function replaceParams(params, merged, allowNullKeys) {
+      try {
+        for (var k in params) {
+          if (Object.prototype.hasOwnProperty.call(params, k)) delete params[k];
+        }
+      } catch (e) {}
+      for (var key in merged) {
+        if (!Object.prototype.hasOwnProperty.call(merged, key)) continue;
+        var value = merged[key];
+        if (value == null && (!allowNullKeys || allowNullKeys.indexOf(key) < 0)) continue;
+        params[key] = value;
+      }
+    }
+
+    // BIN 解码结果的非空字段覆盖同名；info 保持原始类型（绝不 JSON.stringify）
+    function copyBinFields(target, d) {
+      var keys = ['platform', 'platformExt', 'oriPlatform', 'scene', 'referrerInfo', 'roleId'];
+      for (var i = 0; i < keys.length; i++) {
+        var k = keys[i];
+        if (d[k] != null && d[k] !== '') target[k] = d[k];
+      }
+      if (d.info != null && d.info !== '') target.info = d.info;
+    }
+
     win.__injectLoginData = function(data) {
-      if (data) win.__saveInfoData = data;
+      if (data) { win.__saveInfoData = data; isDouyin(); }
       if (win.__authUserResolve) { win.__authUserResolve(); win.__authUserResolve = null; }
     };
 
     function applyOverride(params) {
-      try { params.deviceUniqueId = getDeviceUniqueId(); } catch(e) {}
-      if (win.__saveInfoData) {
-        var d = win.__saveInfoData;
-        if (d.info) params.info = d.info;
+      var d = win.__saveInfoData;
+      var dy = isDouyin();
+      var isSwitch = !!win.__firstAuthDone;
+      // 抖音系必须保留引擎原始 deviceUniqueId（覆盖成 hash 会触发 -10011 校验失败）
+      var savedDeviceId = params.deviceUniqueId;
+
+      if (!d) {
+        if (!dy) { try { params.deviceUniqueId = getDeviceUniqueId(); } catch (e) {} }
+        return;
+      }
+
+      if (dy && !isSwitch) {
+        // ★ 抖音首次登录（PRO 对齐分支）：保留引擎全部认证字段，只做 BIN 覆盖
+        var merged = Object.assign({}, params);
+        copyBinFields(merged, d);                 // info 原样（对象 → BON tag8）
+        merged.serverId = (d.serverId != null && d.serverId !== '') ? d.serverId : null; // null 显式传，服务器弹选区
+        merged.deviceUniqueId = savedDeviceId;
+        replaceParams(params, merged, ['serverId']);
+        win.__firstAuthDone = true;
+        console.log(TAG, 'applyOverride(首次·抖音PRO对齐): srv=' + params.serverId +
+          ' ext=' + params.platformExt + ' infoType=' + (typeof params.info) +
+          ' keys=[' + Object.keys(params).join(',') + ']');
+        return;
+      }
+
+      if (!isSwitch) {
+        // 普通平台首登：维持原有行为
+        try { params.deviceUniqueId = getDeviceUniqueId(); } catch (e) {}
+        if (d.info != null && d.info !== '') params.info = d.info;
         if (d.platform != null) params.platform = d.platform;
         if (d.platformExt) params.platformExt = d.platformExt;
-        if (!win.__firstAuthDone) {
-          win.__firstAuthDone = true;
-          if (d.serverId) params.serverId = d.serverId;
-        }
-        console.log(TAG, 'applyOverride: plat=' + params.platform + ' srv=' + params.serverId);
+        if (d.serverId) params.serverId = d.serverId;
+        win.__firstAuthDone = true;
+        console.log(TAG, 'applyOverride(首次): plat=' + params.platform + ' srv=' + params.serverId);
+        return;
       }
+
+      // ★ 热切换：不清空 params（清空会让抖音两步法 authUser({}) 丢失认证字段）
+      if (!dy) { try { params.deviceUniqueId = getDeviceUniqueId(); } catch (e) {} }
+      if (d.info != null && d.info !== '') params.info = d.info;
+      if (d.platform != null) params.platform = d.platform;
+      if (d.platformExt) params.platformExt = d.platformExt;
+      if (d.serverId != null && d.serverId !== '') {
+        params.serverId = d.serverId;            // 新 BIN 区服优先，避免跨区热切进错区
+      }
+      // 抖音 d.serverId=null 时不覆盖，服务器从 encryptCombUser 解正确区服
+      console.log(TAG, 'applyOverride(切换): srv=' + params.serverId + (dy ? ' (抖音不保留会话区服)' : ''));
     }
 
     function _hookAuthUser(loginService, name) {
@@ -803,13 +889,16 @@
         loginService.__serverListHooked = true;
         var origSL = loginService.serverList;
         loginService.serverList = function(params) {
-          try { params.deviceUniqueId = getDeviceUniqueId(); } catch(e) {}
+          var dy = isDouyin();
+          // 抖音保留引擎原始 deviceUniqueId（覆盖会触发 -10011 校验失败）
+          if (!dy) { try { params.deviceUniqueId = getDeviceUniqueId(); } catch(e) {} }
           if (win.__saveInfoData) {
             var d = win.__saveInfoData;
-            if (d.info) params.info = d.info;
+            if (d.info != null && d.info !== '') params.info = d.info;
             if (d.platform != null) params.platform = d.platform;
             if (d.platformExt) params.platformExt = d.platformExt;
-            if (d.serverId) params.serverId = d.serverId;
+            if (d.serverId != null && d.serverId !== '') params.serverId = d.serverId;
+            else if (dy) params.serverId = null; // 抖音未指定区服：显式 null，服务器弹选区
           }
           return origSL.call(this, params);
         };

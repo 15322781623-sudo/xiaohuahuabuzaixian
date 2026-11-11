@@ -47,12 +47,17 @@ import { useTheme } from "@/composables/useTheme";
 import { useTokenStore } from "@/stores/tokenStore";
 import ApkUpdateHandler from "@/components/ApkUpdateHandler.vue";
 import CardKeyDialog from "@/components/CardKeyDialog.vue";
-import { isActivated } from "@/utils/deviceFingerprint";
+import { isActivated, revalidateActivation } from "@/utils/deviceFingerprint";
 
 const { isDark, initTheme, setupSystemThemeListener, updateReactiveState }
   = useTheme();
 
 const showCardKeyDialog = ref(false);
+
+// 「我的激活码与更新服务」弹窗按设备校验发现卡密属于其它设备时，要求本设备重新激活
+const handleActivationInvalid = () => {
+  showCardKeyDialog.value = true;
+};
 
 // ── EXE/桌面端：点 X 弹「最小化到任务栏 / 退出」确认 ──
 // 直接 close 会丢失后台任务，故拦截关闭请求让用户二选一；allowWindowClose 标记已确认退出，
@@ -208,21 +213,38 @@ onMounted(() => {
   // 初始化时更新状态
   updateReactiveState();
 
-  // 检查设备激活状态
+  // 检查设备激活状态：只在「本地完全没有激活记录」时弹激活框
   const checkActivation = async () => {
     try {
       console.log('[App] 开始检查激活状态...');
       const activated = await isActivated();
       console.log('[App] 激活检查结果:', activated);
-      showCardKeyDialog.value = !activated;
+      // ✅ 双保险：即使 isActivated 因设备码 / 存储异常返回 false，
+      //    只要本地存在有效激活记录就不弹重新激活框。
+      //    只有用户主动「重新激活 / 重新生成本机设备码」才允许弹出。
+      let hasLocalActivation = false;
+      try {
+        const raw = JSON.parse(localStorage.getItem('xyzw_activated') || 'null');
+        hasLocalActivation = !!(raw?.activated && raw?.cardKey);
+      } catch { /* ignore */ }
+      showCardKeyDialog.value = !activated && !hasLocalActivation;
       console.log('[App] showCardKeyDialog:', showCardKeyDialog.value);
     } catch (e) {
-      console.error('[App] 激活检查失败:', e);
-      showCardKeyDialog.value = true;
+      // ✅ 本地优先：检查过程异常（如 getDeviceId 失败）时，只要本地有激活记录就不弹激活框
+      let hasLocal = false;
+      try { hasLocal = !!localStorage.getItem('xyzw_activated'); } catch { /* ignore */ }
+      console.error('[App] 激活检查失败（按本地记录放行）:', e);
+      showCardKeyDialog.value = !hasLocal;
     }
   };
 
   checkActivation();
+  window.addEventListener("xyzw:activation-invalid", handleActivationInvalid);
+
+  // ✅ 后台核实只负责把服务端的更新服务有效期写回本地，绝不触发弹框。
+  //    设备码或服务端绑定口径临时不一致时，不允许异步流程在打开软件一段时间后
+  //    突然清除记录并弹出重新激活框；只有用户主动点「重新激活」才会弹。
+  revalidateActivation().catch(() => { /* ignore */ });
 
   // EXE/桌面端：注册窗口关闭守卫（点 X 弹「最小化 / 退出」确认）
   if (isTauri()) setupWindowCloseGuard();
@@ -232,10 +254,13 @@ onMounted(() => {
 
 const handleActivationSuccess = () => {
   showCardKeyDialog.value = false;
+  // 通知已打开的「我的激活码与更新服务」弹窗立即刷新为本设备新绑定的卡密
+  window.dispatchEvent(new CustomEvent("xyzw:activation-success"));
 };
 
 onUnmounted(() => {
   window.removeEventListener("theme-change", handleThemeChange);
+  window.removeEventListener("xyzw:activation-invalid", handleActivationInvalid);
 });
 </script>
 

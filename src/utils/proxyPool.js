@@ -70,6 +70,10 @@ const PROXY_FAIL_THRESHOLD = 3;
 const routeOverrides = new Map();
 /** tokenId → Set<proxyUrl>：400340 换 IP 时该账号需要避开的代理（上次触发限流的出口 IP） */
 const avoidProxyMap = new Map();
+/** tokenId → { reason, at }：最近一次隧道失败原因（会话级缓存，兼容 Node 版隧道「读后即删」） */
+const tunnelFailReasonCache = new Map();
+/** tokenId → { reason, at }：上游 WS 握手超时已弃用旧 IP，待上层「立即重连 / 跳过原重试」消费 */
+const immediateSwitchPending = new Map();
 
 /** 本会话统计 */
 export const proxyStats = ref({ proxied: 0, direct: 0 });
@@ -727,7 +731,15 @@ export function stopProxyHealthCheck() {
  * 返回代理条目；无可用代理时返回 null（调用方回退直连）。
  */
 export function assignProxyFor(tokenId) {
-  if (assignedMap.has(tokenId)) return assignedMap.get(tokenId);
+  const existing = assignedMap.get(tokenId);
+  if (existing) {
+    // 已分配到某个出口：仍存活就复用（保持连接稳定）；若该出口已被巡检剔除/标记失效，
+    // 丢弃旧分配、重新按「延迟最低」择优，避免一直粘在已经不可用 / 变慢的旧出口上。
+    const stillAlive = proxyList.value.some((p) => p.url === existing.url && p.alive);
+    if (stillAlive) return existing;
+    activeCount.set(existing.url, Math.max(0, (activeCount.get(existing.url) || 0) - 1));
+    assignedMap.delete(tokenId);
+  }
   const max = Math.max(1, Number(proxyMaxConnPerIp.value) || 3);
   let candidates = aliveProxies().filter((p) => (activeCount.get(p.url) || 0) < max);
   // 400340 换 IP：避开该账号上次触发限流的代理（全被避开/池子太小时退回原候选）
@@ -773,6 +785,8 @@ export function resetAssignments() {
   routeOverrides.clear();
   avoidProxyMap.clear();
   routeSwitchPending.clear();
+  tunnelFailReasonCache.clear();
+  immediateSwitchPending.clear();
 }
 
 // ────────────────────────── 建连失败上报（坏代理自动淘汰）──────────────────────────
@@ -784,9 +798,12 @@ export function resetAssignments() {
  * IP 级故障（代理连不上 / 游戏服拒绝该出口 IP）与账号无关，换账号重试没意义，
  * 因此这类原因直接把代理拉黑，避免每个账号都为同一个坏 IP 付出一次超时等待。
  *
- * ★ 例外：上游 5xx（如游戏服偶发 HTTP 500）是服务器侧错误——代理已成功送达
- *   Upgrade 请求，失败原因不在代理，不计入失败、不判死也不进冷却，
- *   避免一次服务器抖动把整池代理逐个拉黑。
+ * ★ 上游 5xx 区分对待：
+ *   - 502/503/504 多为网关/上游瞬时抖动，代理已把请求送达，偶发不计失败，
+ *     避免服务器一次抖动把整池代理逐个拉黑；
+ *   - 500 往往是「出口 IP 被游戏服/WAF 拒绝」（本项目实测：境外 SOCKS5 出口反复 500，
+ *     直连/国内出口正常），属于出口级问题，必须计入失败并累计到阈值后淘汰，
+ *     否则同一坏出口会被反复选中、陷入「选中→500→再选中」死循环。
  *
  * @param {string} tokenId
  * @param {string} [reason] 隧道服务回传的失败原因（可为空）
@@ -797,8 +814,8 @@ export function reportProxyFailure(tokenId, reason) {
   if (!p) return null;
   assignedMap.delete(tokenId);
   activeCount.set(p.url, Math.max(0, (activeCount.get(p.url) || 0) - 1));
-  // 上游 5xx：服务器侧错误，不算代理的锅
-  if (reason && /HTTP\s*5\d\d/.test(reason)) {
+  // 仅网关瞬时抖动（502/503/504）豁免；500 计数累计（出口被拒属代理问题）
+  if (reason && /HTTP\s*5(02|03|04)\b/.test(reason)) {
     return { url: p.url, fails: failCount.get(p.url) || 0, disabled: false };
   }
   // ★ 对「建连阶段」的硬失败即时拉黑（IP 不可达 / 被拒绝 / DNS 失败 / 代理连不上游 /
@@ -827,21 +844,43 @@ export function markProxySuccess(tokenId) {
   failCount.delete(p.url);
 }
 
+const TUNNEL_FAIL_REASON_TTL_MS = 120000;
+
+/**
+ * 取本地缓存的最近一次隧道失败原因（不发起网络请求）。
+ * Node 版隧道的 /api/tunnel-error 读后即删，因此读到的原因必须在这里留一份，
+ * 供 onDisconnect 与批量页先后判定「上游 WS 握手超时」时复用。
+ */
+export function lastTunnelErrorReason(tokenId) {
+  const item = tunnelFailReasonCache.get(tokenId);
+  if (!item) return null;
+  if (Date.now() - item.at > TUNNEL_FAIL_REASON_TTL_MS) {
+    tunnelFailReasonCache.delete(tokenId);
+    return null;
+  }
+  return item.reason || null;
+}
+
 /** 查询隧道服务记录的本次建连失败原因（无记录返回 null） */
 export async function fetchTunnelError(tokenId) {
+  let timer;
   try {
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 700);
+    timer = setTimeout(() => ctrl.abort(), 700);
     const res = await fetch(
       `${TUNNEL_BASE}/api/tunnel-error?tk=${encodeURIComponent(tokenId)}`,
       { signal: ctrl.signal },
     );
-    clearTimeout(timer);
     if (!res.ok) return null;
     const d = await res.json();
-    return d && d.found ? d.reason || "上游连接失败" : null;
+    if (!d || !d.found) return null;
+    const reason = d.reason || "上游连接失败";
+    tunnelFailReasonCache.set(tokenId, { reason, at: Date.now() });
+    return reason;
   } catch (e) {
     return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -860,6 +899,50 @@ export function attachFailureReason(tokenId, proxyUrl) {
       if (entry) entry.error = reason;
     })
     .catch(() => {});
+}
+
+// ─────────────────── 上游 WS 握手超时：立即弃用当前出口 IP ───────────────────
+
+/**
+ * 隧道侧报「上游 WS 握手超时」时立即换下一个 IP，不在坏出口上继续重试：
+ * - 把旧 IP 加入该账号的 avoid 集合，下次分配必定换 IP
+ * - 上报致命失败 → 释放配额、把该代理标记为不可用（后台巡检可自动复活）
+ * - 打「立即换 IP」标记，供批量页 ensureConnection 跳过刷新 Token / 阶梯退避
+ *
+ * @param {string} tokenId
+ * @param {string} reason 隧道服务回传的失败原因
+ * @returns {{from:string, disabled:boolean, remaining:number}|null} null 表示当前无代理分配，无需切换
+ */
+export function forceSwitchProxyFor(tokenId, reason) {
+  const cur = assignedMap.get(tokenId);
+  if (!cur) return null;
+  let avoid = avoidProxyMap.get(tokenId);
+  if (!avoid) {
+    avoid = new Set();
+    avoidProxyMap.set(tokenId, avoid);
+  }
+  avoid.add(cur.url);
+  const r = reportProxyFailure(tokenId, reason);
+  // 旧 IP 已被 reportProxyFailure 置为不可用，这里算的是「还能换到几个出口」
+  const remaining = aliveProxies().filter((p) => !avoid.has(p.url)).length;
+  // 没有下一个 IP 可换时不打「立即重连」标记：此时应让账号按原重试上限结束，
+  // 而不是再重建一次（那只会回退直连，等于换个方式继续重试）
+  if (remaining > 0) {
+    immediateSwitchPending.set(tokenId, {
+      reason: reason || "上游 WS 握手超时",
+      at: Date.now(),
+    });
+  }
+  return { from: cur.url, disabled: !!r?.disabled, remaining };
+}
+
+/** 取走「立即换 IP」标记（10 秒内有效，过期作废，避免残留影响后续普通失败处理） */
+export function consumeImmediateSwitchPending(tokenId) {
+  const item = immediateSwitchPending.get(tokenId);
+  if (!item) return null;
+  immediateSwitchPending.delete(tokenId);
+  if (Date.now() - item.at > 10000) return null;
+  return item.reason || "上游 WS 握手超时";
 }
 
 // ────────────────────────── 建连包装 ──────────────────────────

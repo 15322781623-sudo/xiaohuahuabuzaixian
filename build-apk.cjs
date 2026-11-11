@@ -482,8 +482,8 @@ const main = async () => {
       // Node 22 PATH 已在脚本顶部设置，wrangler 要求 Node >= 22
 
       try {
-        // 8.1 上传 APK 文件到 R2（使用英文文件名避免编码问题）
-        const r2ApkKey = `xyzw_helper_${version}.apk`;
+        // 8.1 上传 APK 文件到 R2（键名必须与 worker.js 下载接口一致：肝王之王_${version}.apk）
+        const r2ApkKey = `肝王之王_${version}.apk`;
         log(`上传 APK 到 R2: ${r2ApkKey} ...`, 'info');
         execSync(`${wranglerCmd} r2 object put "${R2_BUCKET}/${r2ApkKey}" --file "${destPath}" --remote`, {
           stdio: 'inherit',

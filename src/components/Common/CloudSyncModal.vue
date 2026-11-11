@@ -335,7 +335,10 @@ const handlePush = async () => {
       : details.compressed
         ? `${(details.rawBytes / 1024).toFixed(1)}KB → ${(details.compressedBytes / 1024).toFixed(1)}KB(gzip)`
         : `${(details.rawBytes / 1024).toFixed(1)}KB`;
-    message.success(`已上传为「${deviceName.value}」${totalConfigCount.value >= 10 ? `（已达上限 ${totalConfigCount.value}/10）` : ``}${details.encrypted ? "（已加密）" : ""}`);
+    const strippedTip = details.strippedDeviceKeys?.length
+      ? `，已剔除设备身份键 ${details.strippedDeviceKeys.length} 项`
+      : "";
+    message.success(`已上传为「${deviceName.value}」${totalConfigCount.value >= 10 ? `（已达上限 ${totalConfigCount.value}/10）` : ``}${details.encrypted ? "（已加密）" : ""}${strippedTip}`);
     // 推送执行日志
     try {
       const tokenStore = useTokenStore();

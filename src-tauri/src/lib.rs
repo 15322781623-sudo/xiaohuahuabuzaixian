@@ -1034,6 +1034,75 @@ fn toggle_main(app: &tauri::AppHandle) {
   }
 }
 
+// ── 本机稳定设备码（激活绑定用）──
+// 存在 app_data/machine-id，与 WebView2 的 localStorage / Cookie 完全分离：
+// 清浏览器数据、WebView2 profile 重建、前端重装都不会换码，避免「每次打开都要重新激活」。
+// 首次调用优先沿用前端已有的设备码，保证老用户服务端绑定关系不变、无需重置卡密。
+
+const MACHINE_ID_FILE: &str = "machine-id";
+
+fn machine_id_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+  let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+  std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+  Ok(dir.join(MACHINE_ID_FILE))
+}
+
+fn generate_machine_id() -> String {
+  let seed = format!(
+    "{}|{}|{}|{}",
+    std::time::SystemTime::now()
+      .duration_since(std::time::UNIX_EPOCH)
+      .map(|d| d.as_nanos())
+      .unwrap_or(0),
+    std::process::id(),
+    std::env::var("COMPUTERNAME").unwrap_or_default(),
+    std::env::var("USERNAME").unwrap_or_default(),
+  );
+  // FNV-1a，纯标准库，无需额外依赖
+  let mut h: u64 = 0xcbf29ce484222325;
+  for b in seed.as_bytes() {
+    h ^= *b as u64;
+    h = h.wrapping_mul(0x100000001b3);
+  }
+  format!("XYZW-{:016X}", h)
+}
+
+/// 取本机稳定设备码；existing 为前端 localStorage 里已有的设备码（首次迁移用）
+#[tauri::command]
+fn get_machine_id(app: tauri::AppHandle, existing: Option<String>) -> Result<String, String> {
+  use std::io::{Read, Write};
+  let path = machine_id_path(&app)?;
+
+  if let Ok(mut f) = std::fs::File::open(&path) {
+    let mut saved = String::new();
+    if f.read_to_string(&mut saved).is_ok() {
+      let id = saved.trim().to_string();
+      if !id.is_empty() {
+        return Ok(id);
+      }
+    }
+  }
+
+  let inherited = existing
+    .map(|s| s.trim().to_string())
+    .filter(|s| !s.is_empty());
+  let id = inherited.unwrap_or_else(generate_machine_id);
+
+  let mut f = std::fs::File::create(&path).map_err(|e| e.to_string())?;
+  f.write_all(id.as_bytes()).map_err(|e| e.to_string())?;
+  Ok(id)
+}
+
+/// 用户主动「重新生成本机设备码」时调用：连 app_data 里的持久值一起换，
+/// 否则下次 getDeviceId() 会把同一个码读回来，重新生成形同无效。
+#[tauri::command]
+fn reset_machine_id(app: tauri::AppHandle) -> Result<String, String> {
+  let path = machine_id_path(&app)?;
+  let id = generate_machine_id();
+  std::fs::write(&path, id.as_bytes()).map_err(|e| e.to_string())?;
+  Ok(id)
+}
+
 // 前端选择「退出程序」时调用：置位 force_exit，使下一次 CloseRequested 放行真正的退出
 #[tauri::command]
 fn request_exit(state: tauri::State<CloseConfig>) {
@@ -1137,6 +1206,8 @@ pub fn run() {
       Ok(())
     })
     .invoke_handler(tauri::generate_handler![
+      get_machine_id,
+      reset_machine_id,
       request_exit,
       prevent_sleep,
       allow_sleep,

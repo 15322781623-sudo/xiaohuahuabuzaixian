@@ -15,6 +15,65 @@ const BOX_TYPES = {
   BRONZE: { id: 1, name: '青铜宝箱' },
 };
 
+// 日常黑市商品表：goodsId = store_buy / store_goodslist 中的位置，
+// itemId = 采购清单（store_setpurchase / 本地配置）中的物品ID
+const BLACK_MARKET_GOODS = [
+  { goodsId: 1, itemId: 2002, name: '青铜宝箱' },
+  { goodsId: 2, itemId: 2003, name: '黄金宝箱' },
+  { goodsId: 3, itemId: 2004, name: '铂金宝箱' },
+  { goodsId: 4, itemId: 1003, name: '进阶石' },
+  { goodsId: 5, itemId: 1006, name: '精铁' },
+  { goodsId: 6, itemId: 1001, name: '招募令' },
+  { goodsId: 7, itemId: 3007, name: '随机红将碎片' },
+  { goodsId: 8, itemId: 3006, name: '随机橙将碎片' },
+  { goodsId: 9, itemId: 3005, name: '随机紫将碎片' },
+  { goodsId: 10, itemId: 1016, name: '梦魇晶石' },
+  { goodsId: 11, itemId: 1011, name: '普通鱼竿' },
+  { goodsId: 12, itemId: 1012, name: '黄金鱼竿' },
+  { goodsId: 13, itemId: 1030, name: '咸神门票' },
+  { goodsId: 14, itemId: 1022, name: '白玉' },
+  { goodsId: 15, itemId: 1023, name: '彩玉' },
+  { goodsId: 16, itemId: 1026, name: '扳手' },
+];
+
+const PURCHASE_STRATEGY = {
+  GAME_LIST_FIRST: 'gameListFirst', // 游戏内采购清单优先（= 一键采购优先）
+  THIS_LIST_FIRST: 'thisListFirst', // 此清单优先
+  GAME_LIST_ONLY: 'gameListOnly',   // 仅使用游戏内采购清单（= 仅一键采购）
+  THIS_LIST_ONLY: 'thisListOnly',   // 仅使用此清单
+};
+
+const normalizePurchaseStrategy = (value) => {
+  const allowed = Object.values(PURCHASE_STRATEGY);
+  return allowed.includes(value) ? value : PURCHASE_STRATEGY.GAME_LIST_FIRST;
+};
+
+// VIP 等级对应的黑市最大允许购买轮数（含初始商店，与游戏内刷新上限一致）
+const getVipMaxPurchaseRounds = (vip) => {
+  const level = Math.max(0, Math.floor(Number(vip) || 0));
+  const limits = [
+    [0, 2], [2, 3], [4, 4], [6, 5], [8, 6], [10, 7],
+    [12, 8], [14, 9], [16, 10], [17, 11], [19, 12],
+  ];
+  for (const [maxVip, rounds] of limits) {
+    if (level <= maxVip) return rounds;
+  }
+  return 13;
+};
+
+// 服务端折扣是 0~1 的小数（如 0.8 表示 8 折），四舍五入保留 1 位折数
+const toDiscountLevel = (value) => {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return 10;
+  return Math.round(n * 100) / 10;
+};
+
+const normalizeDesiredDiscount = (value) => {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return 10;
+  return Math.max(1, Math.min(10, n));
+};
+
 const ARENA_TIME = {
   START_HOUR: 6,
   END_HOUR: 22,
@@ -168,6 +227,7 @@ const DEFAULT_SETTINGS = {
   claimEmail: true,
   clubSignin: true, // 每日俱乐部签到（可在账号设置「功能开关」关闭）
   blackMarketPurchase: true,
+  purchaseStrategy: PURCHASE_STRATEGY.GAME_LIST_FIRST,
   purchaseList: [],
   purchaseDiscounts: {},
   purchaseCnt: 15,
@@ -1276,44 +1336,147 @@ export class DailyTaskRunner {
   }
 
   /**
-   * 黑市任务
+   * 黑市任务：按「日常黑市采购」弹窗配置的策略执行
+   * - gameListFirst：先游戏内一键采购(store_purchase)，失败再按此清单逐个买
+   * - thisListFirst：先按此清单逐个买，一件没买到再游戏内一键采购
+   * - gameListOnly：仅游戏内一键采购
+   * - thisListOnly：仅按此清单逐个买
+   * 任一方式买到即算成功；全部失败则购买一个青铜宝箱兜底。
    */
-  buildBlackMarketTask() {
+  buildBlackMarketTask(roleData = null) {
     if (!this.settings.blackMarketPurchase) return [];
 
-    return [async () => {
-      try {
-        // 直接执行黑市采购（采购清单由独立模块控制）
-        const result = await this.sendCommand('store_purchase', {}, 
-          { context: 'blackMarket' });
+    const strategy = normalizePurchaseStrategy(this.settings.purchaseStrategy);
+    const vip = Math.max(0, Math.floor(Number(roleData?.vip ?? roleData?.role?.vip ?? 0) || 0));
+    const vipMaxRounds = getVipMaxPurchaseRounds(vip);
+    const userRounds = Math.max(1, Number(this.settings.purchaseCnt) || 1);
+    const maxRounds = Math.min(userRounds, vipMaxRounds);
 
+    // 方式一：游戏内采购清单（一键采购）
+    const purchaseByGameList = async () => {
+      try {
+        const result = await this.sendCommand('store_purchase', {},
+          { context: 'blackMarket', description: '游戏内一键采购', timeout: this.getTimeout('store_purchase') });
+        if (result?.error) throw new Error(String(result.error));
         const hasItems = result && (
           result.buyList?.length || result.goodsList?.length ||
-          result.items?.length || result.reward?.length || 
+          result.items?.length || result.reward?.length ||
           result.rewards?.length || result.code === 0 || result.ret === 0
         );
-
-        if (hasItems) {
-          this.success('黑市购买成功');
-          return;
-        }
-
-        throw new Error('未购买到物品');
+        if (!hasItems) throw new Error('未购买到物品');
+        this.success('游戏内采购清单购买成功');
+        return true;
       } catch (error) {
-        this.warn(`黑市采购失败，尝试兜底...`);
-        
-        try {
-          await this.sendCommand('store_buy', { goodsId: BOX_TYPES.BRONZE.id }, 
-            { description: '青铜宝箱(兜底)', timeout: this.getTimeout('store_buy') });
-          this.success('兜底购买成功');
-        } catch (bronzeError) {
-          if (getErrorCode(bronzeError) === '1100010') {
-            this.info('青铜宝箱已购买过');
-          } else {
-            this.error(`兜底购买失败: ${bronzeError.message}`);
+        this.warn(`游戏内一键采购失败：${error.message || error}`);
+        return false;
+      }
+    };
+
+    // 方式二：按此清单逐个买（store_goodslist → store_buy，多轮用 store_refresh）
+    const purchaseByThisList = async () => {
+      const list = Array.isArray(this.settings.purchaseList) ? this.settings.purchaseList : [];
+      const discounts = this.settings.purchaseDiscounts || {};
+      const wanted = BLACK_MARKET_GOODS
+        .filter(goods => list.includes(goods.itemId))
+        .map(goods => ({ ...goods, desired: normalizeDesiredDiscount(discounts[goods.itemId]) }));
+      if (wanted.length === 0) {
+        this.info('本地采购清单为空，跳过清单购买');
+        return 0;
+      }
+
+      let goodsList = {};
+      let refresh = 0;
+      try {
+        const resp = await this.sendCommand('store_goodslist', { storeId: 1 },
+          { description: '获取黑市商品', silent: true, timeout: this.getTimeout('store_goodslist') });
+        if (resp?.error) throw new Error(String(resp.error));
+        goodsList = resp?.goodsList || {};
+        refresh = Number(resp?.refresh ?? 0) || 0;
+      } catch (error) {
+        this.warn(`获取黑市商品失败：${error.message || error}`);
+        return 0;
+      }
+
+      let bought = 0;
+      let executedRounds = 0;
+      for (let round = 1; round <= maxRounds; round++) {
+        executedRounds = round;
+        for (const item of wanted) {
+          const goods = goodsList?.[item.goodsId] ?? goodsList?.[String(item.goodsId)];
+          // buy_quantity > 0 表示该位置今日已购买，跳过
+          if (!goods || Number(goods.buy_quantity) > 0) continue;
+          const level = toDiscountLevel(goods.discount);
+          if (level > item.desired) continue;
+          try {
+            const buyResp = await this.sendCommand('store_buy', { goodsId: item.goodsId },
+              { description: `${item.name}(${level}折)`, silent: true, timeout: this.getTimeout('store_buy') });
+            if (buyResp?.error) throw new Error(String(buyResp.error));
+            bought++;
+            // 用响应刷新本地商品状态，避免同一轮重复购买
+            if (buyResp?.goodsList) goodsList = buyResp.goodsList;
+            else if (goodsList?.[item.goodsId]) goodsList[item.goodsId] = { ...goods, buy_quantity: 1 };
+            else if (goodsList?.[String(item.goodsId)]) goodsList[String(item.goodsId)] = { ...goods, buy_quantity: 1 };
+            this.success(`清单购买成功：${item.name} ${level}折`);
+          } catch (error) {
+            this.warn(`清单购买失败：${item.name}（${error.message || error}）`);
           }
         }
+        // 响应的 refresh + 1 即已用轮数，达到「用户设定与 VIP 上限取小」就停止刷新
+        if (round >= maxRounds || refresh + 1 >= maxRounds) break;
+        try {
+          const refreshResp = await this.sendCommand('store_refresh', { storeId: 1 },
+            { description: `刷新黑市(${round}/${maxRounds})`, silent: true, timeout: this.getTimeout('store_refresh') });
+          if (refreshResp?.error) throw new Error(String(refreshResp.error));
+          goodsList = refreshResp?.goodsList || goodsList;
+          refresh = Number(refreshResp?.refresh ?? refresh + 1) || refresh + 1;
+        } catch (error) {
+          this.warn(`刷新黑市失败，停止后续购买：${error.message || error}`);
+          break;
+        }
       }
+      this.info(`清单购买结束：共 ${bought} 件，${executedRounds}/${maxRounds} 轮（VIP${vip} 上限 ${vipMaxRounds}）`);
+      return bought;
+    };
+
+    const buyBronzeFallback = async () => {
+      try {
+        await this.sendCommand('store_buy', { goodsId: BOX_TYPES.BRONZE.id },
+          { description: '青铜宝箱(兜底)', timeout: this.getTimeout('store_buy') });
+        this.success('兜底购买成功');
+      } catch (bronzeError) {
+        if (getErrorCode(bronzeError) === '1100010') {
+          this.info('青铜宝箱已购买过');
+        } else {
+          this.error(`兜底购买失败: ${bronzeError.message}`);
+        }
+      }
+    };
+
+    return [async () => {
+      let gameListOk = false;
+      let listBought = 0;
+      try {
+        if (strategy === PURCHASE_STRATEGY.THIS_LIST_FIRST) {
+          listBought = await purchaseByThisList();
+          if (listBought === 0) gameListOk = await purchaseByGameList();
+        } else if (strategy === PURCHASE_STRATEGY.GAME_LIST_ONLY) {
+          gameListOk = await purchaseByGameList();
+        } else if (strategy === PURCHASE_STRATEGY.THIS_LIST_ONLY) {
+          listBought = await purchaseByThisList();
+        } else {
+          gameListOk = await purchaseByGameList();
+          if (!gameListOk) listBought = await purchaseByThisList();
+        }
+
+        if (gameListOk || listBought > 0) {
+          this.success(`黑市采购完成（游戏内清单${gameListOk ? '成功' : '未成功'}，此清单购买 ${listBought} 件）`);
+          return;
+        }
+        this.warn('两种方式都没买到商品，购买青铜宝箱兜底');
+      } catch (error) {
+        this.warn(`黑市采购异常，购买青铜宝箱兜底：${error.message || error}`);
+      }
+      await buyBronzeFallback();
     }];
   }
 
@@ -1902,7 +2065,7 @@ export class DailyTaskRunner {
         { build: () => this.buildBossTasks(statistics, statisticsTime), module: 'treasure' },
         { build: () => this.buildFixedRewardTasks(), module: 'club' },
         { build: () => this.buildActivityTasks(statistics, statisticsTime), module: 'activity' },
-        { build: () => this.buildBlackMarketTask(), module: 'store' },
+        { build: () => this.buildBlackMarketTask(roleData), module: 'store' },
         { build: () => this.buildDreamWorldTask(), module: 'treasure' },
         { build: () => this.buildDeepSeaLampTask(statisticsTime), module: 'treasure' },
         { build: () => this.originalFormation ? [() => this.restoreFormation()] : [], module: 'daily' },
