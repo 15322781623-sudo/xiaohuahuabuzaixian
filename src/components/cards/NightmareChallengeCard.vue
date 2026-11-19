@@ -356,7 +356,7 @@
         <div class="battle-control-row">
           <span class="battle-time">{{ b.startedAt }}</span>
           <n-tag v-if="b.status === 'waiting_midnight'" size="small" type="warning">
-            等待 00:00<template v-if="typeof b.remainMinutes === 'number'">（还剩 {{ b.remainMinutes }} 分钟）</template>
+            等待 00:01<template v-if="typeof b.remainMinutes === 'number'">（还剩 {{ b.remainMinutes }} 分钟）</template>
           </n-tag>
           <n-tag v-else-if="b.status === 'cooling'" size="small" type="info">冷却中</n-tag>
           <n-tag v-else-if="b.status === 'completed'" size="small" type="success">✅完成</n-tag>

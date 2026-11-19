@@ -45,6 +45,7 @@ export function buildAnnivActIds(prefix) {
   const mk = (slot) => Number(`${p}${ANNIV_ACT_SLOTS[slot]}`);
   return {
     tower: mk('tower'),
+    gacha: mk('gacha'),
     giftKey: mk('merchandise'),
     chargeKey: mk('charge'),
     photo: mk('photo'),

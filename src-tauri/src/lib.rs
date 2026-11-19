@@ -85,7 +85,15 @@ fn game_window_diag(app: tauri::AppHandle, label: String, message: String) {
 /// src-tauri/capabilities/default.json 中 http:default 的 wss 条目保持一致）。
 /// 注：填入裸域名 "yuanxing.icu" 即可经下方 ends_with(".yuanxing.icu") 逻辑放行
 /// al/tx 等所有子域，覆盖全部俱乐部（不再按俱乐部 ID 单独加白）。
-const ALLOWED_WS_HOSTS: &[&str] = &["al.yuanxing.icu", "tx.yuanxing.icu", "yuanxing.icu"];
+///
+/// "hortorgames.com" 是游戏自身域名：game.html 的 wx.connectSocket 走本命令直连
+/// （握手头由这里注入微信 Origin/Referer/UA），从而 EXE 不必再绕 Worker 中继。
+const ALLOWED_WS_HOSTS: &[&str] = &[
+  "al.yuanxing.icu",
+  "tx.yuanxing.icu",
+  "yuanxing.icu",
+  "hortorgames.com",
+];
 
 static WS_CONN_ID: AtomicU64 = AtomicU64::new(1);
 static WS_CONNS: OnceLock<AsyncMutex<HashMap<String, mpsc::UnboundedSender<Message>>>> =

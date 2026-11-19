@@ -626,29 +626,241 @@
     });
     window.addEventListener('focus', function () { _wxFireShow(); });
 
+    // ══════════════════════════════════════════════════════════════════════
+    // 请求通道：让 Web / EXE 也能「走我们的路径」而不是硬碰 CORS
+    // ══════════════════════════════════════════════════════════════════════
+    // 背景（对应《蟠桃盐场登录器-请求处理修复方案》第三节）：
+    //   浏览器（Web / EXE 的 WebView）发请求时，Origin/Referer/UA 是禁改头，
+    //   直接打 comb-platform.hortorgames.com 这类跨域域名会被 CORS 拦，而且
+    //   服务端还会校验微信身份 → 必然失败。
+    //   正确做法是改写成「同源代理路径」，由 Worker / dev server 在网络层注入
+    //   微信 UA/Origin 后再转发：
+    //     comb-platform.hortorgames.com   → /api/hortor
+    //     ucenter-app-server.hortorgames  → /api/ucenter
+    //     open.weixin.qq.com              → /api/weixin
+    //     long.open.weixin.qq.com         → /api/weixin-long
+    //   盐场/主游戏 WebSocket 同理改写成 /ws-salt、/ws-agent 中继（Worker 会把
+    //   握手的 Origin 重写为 servicewechat，绕过浏览器禁改 Origin 的限制）。
+    //   APK 走线上中继：Capacitor 的 location.origin 是 https://localhost，
+    //   本地没有 /api/* 路由，必须显式指向线上 Worker 再由其映射真实域名。
+    // ══════════════════════════════════════════════════════════════════════
+    // 是否运行在原生外壳里（EXE 的 Tauri / APK 的 Capacitor）
+    // 注意：APK 的 location 也是 https://localhost（Capacitor hostname 配置），
+    // 光看 hostname 会把它误判成 dev，导致代理路径打到本地服务 404，必须单独识别。
+    var IS_NATIVE_SHELL = (function () {
+      try {
+        if (window.Capacitor && typeof window.Capacitor.isNativePlatform === 'function' && window.Capacitor.isNativePlatform()) return true;
+        if (window.__TAURI_INTERNALS__ || /^tauri\./.test(location.hostname || '')) return true;
+      } catch (e) {}
+      return false;
+    })();
+
+    var REMOTE_RELAY = 'https://xiaohuaxyzw.top';
+
+    var RELAY_BASE = (function () {
+      try {
+        // 原生外壳（EXE / APK）没有本地 Worker，直接指向线上中继；
+        // 线上部署（pages.dev / 自定义域）与 dev(localhost) 都用同源：
+        // 线上由 Worker /api/* 处理，dev 由 vite server.proxy 处理。
+        if (IS_NATIVE_SHELL) return REMOTE_RELAY;
+        return location.origin;
+      } catch (e) { return REMOTE_RELAY; }
+    })();
+
+    // WebSocket 一律走中继：浏览器（含 WebView）发的握手 Origin 改不了，
+    // 直连真实域名会被服务端拒绝。dev 没有 ws 代理 → 同样指向线上 Worker 中继。
+    var WS_RELAY_BASE = (function () {
+      try {
+        if (IS_NATIVE_SHELL) return REMOTE_RELAY;
+        var h = location.hostname || '';
+        var isLocal = h === 'localhost' || h === '127.0.0.1' || /^\d+\.\d+\.\d+\.\d+$/.test(h);
+        if (isLocal) return REMOTE_RELAY;
+        return location.origin;
+      } catch (e) { return REMOTE_RELAY; }
+    })();
+
+    var HTTP_PROXY_RULES = [
+      { re: /^https?:\/\/comb-platform\.hortorgames\.com/i, prefix: '/api/hortor' },
+      { re: /^https?:\/\/ucenter-app-server\.hortorgames\.com/i, prefix: '/api/ucenter' },
+      { re: /^https?:\/\/long\.open\.weixin\.qq\.com/i, prefix: '/api/weixin-long' },
+      { re: /^https?:\/\/open\.weixin\.qq\.com/i, prefix: '/api/weixin' }
+    ];
+
+    /**
+     * 对齐微信 wx.request 的响应体语义：默认 dataType=json，能解析就返回对象，
+     * 解析失败才回退字符串（InjectScripts.kt 的 wx.request 也是这么处理的）。
+     * 游戏里普遍写 res.data.xxx，若只给字符串会静默取不到字段。
+     */
+    function normalizeWxData(text, dataType) {
+      if (dataType === 'text') return text;
+      try { return JSON.parse(text); } catch (e) { return text; }
+    }
+
+    /** 响应头归一化：XHR 给的是 "k: v\r\n" 原始串，原生桥有时也给字符串 */
+    function normalizeWxHeaders(raw) {
+      if (!raw) return {};
+      if (typeof raw === 'object') return raw;
+      var out = {};
+      String(raw).split(/\r?\n/).forEach(function (line) {
+        var i = line.indexOf(':');
+        if (i > 0) {
+          var k = line.slice(0, i).trim();
+          var v = line.slice(i + 1).trim();
+          if (k) out[k] = v;
+        }
+      });
+      return out;
+    }
+
+    /** 把跨域目标 URL 改写成同源代理 URL；未命中规则时原样返回 */
+    function toProxyUrl(u) {
+      if (!u) return u;
+      try {
+        var abs = new URL(u, location.href);
+        for (var i = 0; i < HTTP_PROXY_RULES.length; i++) {
+          if (HTTP_PROXY_RULES[i].re.test(abs.href)) {
+            return RELAY_BASE + HTTP_PROXY_RULES[i].prefix + abs.pathname + abs.search;
+          }
+        }
+      } catch (e) {}
+      return u;
+    }
+
+    // WS 中继恒启用：线上用同源 /ws-*，dev 与 EXE 指向线上 Worker 中继
+    // （浏览器直连真实域名时无法改 Origin，必然被服务端拒绝，所以必须走中继）
+    var WS_RELAY_ENABLED = true;
+
+    var WS_PROXY_RULES = [
+      { re: /^wss?:\/\/xxz-xyzw-new\.hortorgames\.com/i, prefix: '/ws-salt' },
+      { re: /^wss?:\/\/xxz-xyzw\.hortorgames\.com/i, prefix: '/ws-agent' }
+    ];
+
+    /** 把盐场/主游戏 WS 改写成 Worker 中继地址；dev 或未命中规则时原样返回 */
+    function toProxyWsUrl(u) {
+      if (!WS_RELAY_ENABLED || !u) return u;
+      try {
+        var abs = new URL(u, location.href);
+        for (var i = 0; i < WS_PROXY_RULES.length; i++) {
+          if (WS_PROXY_RULES[i].re.test(abs.href)) {
+            var base = WS_RELAY_BASE.replace(/^http/i, 'ws');
+            return base + WS_PROXY_RULES[i].prefix + abs.pathname + abs.search;
+          }
+        }
+      } catch (e) {}
+      return u;
+    }
+
+    // ══════════════════════════════════════════════════════════════════════
+    // 原生 WebSocket 桥：EXE(Tauri ws_connect) / APK(Capacitor WsBridge)
+    // ══════════════════════════════════════════════════════════════════════
+    // 原生桥由 Rust / OkHttp 建立真实 wss，握手时自带微信 Origin/Referer/UA，
+    // 因此 EXE / APK 可以直连游戏服务器，不必绕 Worker 中继（少一跳、不依赖外部服务）。
+    // 协议与 src-tauri/src/lib.rs 的 ws_connect/ws_send/ws_close 严格一致：
+    //   connect(url) -> id
+    //   事件 ws-state-<id>: {t:'open'|'close'|'error', message?}
+    //   事件 ws-msg-<id>:   {kind:'text'|'binary', data}（binary 时 data 为字节数组）
+    //   send(id, kind, data)（binary 时 data 为 JSON 数组字符串）
+    var NATIVE_WS_BRIDGE = (function () {
+      try {
+        var cap = window.Capacitor;
+        if (cap && cap.isNativePlatform && cap.isNativePlatform()) {
+          // 已注册插件通常在 Capacitor.Plugins 上；部分版本需 registerPlugin 动态取代理
+          var wsPlugin = (cap.Plugins && cap.Plugins.WsBridge)
+            || (typeof cap.registerPlugin === 'function' ? cap.registerPlugin('WsBridge') : null);
+          if (wsPlugin && typeof wsPlugin.connect === 'function') {
+            return { kind: 'capacitor', plugin: wsPlugin };
+          }
+        }
+        var ti = window.__TAURI_INTERNALS__;
+        if (ti && typeof ti.invoke === 'function') {
+          return { kind: 'tauri', internals: ti };
+        }
+      } catch (e) {}
+      return null;
+    })();
+
+    /** 订阅原生桥事件（Tauri 走 plugin:event|listen + transformCallback，Capacitor 走 addListener） */
+    function nativeWsListen(eventName, handler) {
+      if (!NATIVE_WS_BRIDGE) return;
+      try {
+        if (NATIVE_WS_BRIDGE.kind === 'tauri') {
+          var handlerId = NATIVE_WS_BRIDGE.internals.transformCallback(handler);
+          NATIVE_WS_BRIDGE.internals.invoke('plugin:event|listen', {
+            event: eventName,
+            target: { kind: 'Any' },
+            handler: handlerId
+          });
+          return;
+        }
+        NATIVE_WS_BRIDGE.plugin.addListener(eventName, handler);
+      } catch (e) {
+        console.warn('[wx.connectSocket] 原生事件订阅失败:', eventName, e && e.message);
+      }
+    }
+
+    // ★ 蟠桃/盐场「客户端数据异常，请使用官方最新客户端」的根因修复：
+    //   服务端会再次校验 getSystemInfo 返回的客户端身份，必须与登录时上报的
+    //   sysInfo 逐字段一致。本项目的 BIN 登录身份见 hortorLogin.ts 的
+    //   makeMiniLoginInput()（PC 微信小程序）：
+    //     SDKVersion 3.16.1 / version 4.1.9.62 / brand & model microsoft /
+    //     system "Windows 10 x64" / screenWidth 415 / screenHeight 736 /
+    //     pixelRatio 1 / benchmarkLevel -1 / hortorSDKVersion 1.10.15 / scene 1168
+    //   注意：screenWidth/screenHeight 也要照抄登录值——服务端会比对，
+    //   若返回 WebView 真实分辨率（如 1920×1080）同样会被判「客户端数据异常」。
+    //   渲染布局走的是 canvas / window.innerWidth，不受这两个字段影响。
+    var MINI_SCREEN = { width: 415, height: 736 };
     window.wx = window.wx || {
       getSystemInfo: function() { 
         if (isWeChatMini) {
-          // ★ 微信小程序潘桃园专用 UA
+          // ★ 微信小程序（蟠桃园/盐场）：身份与登录 BIN 逐字段对齐（PC 微信小程序）
           return {
-            system: 'iOS',
+            SDKVersion: '3.16.1',
+            brand: 'microsoft',
+            model: 'microsoft',
+            system: 'Windows 10 x64',
+            systemVersion: 'Windows 10 x64',
+            version: '4.1.9.62',
+            wechatVersion: '4.1.9.62',
             platform: 'wechat',
-            model: 'iPhone 13 Pro',
-            screenWidth: 390,
-            screenHeight: 844,
-            pixelRatio: 3,
-            SDKVersion: '3.3.0',
+            screenWidth: MINI_SCREEN.width,
+            screenHeight: MINI_SCREEN.height,
+            windowWidth: window.innerWidth || MINI_SCREEN.width,
+            windowHeight: window.innerHeight || MINI_SCREEN.height,
+            pixelRatio: 1,
+            devicePixelRatio: 1,
+            benchmarkLevel: -1,
             language: 'zh_CN',
-            version: '8.0.3',
-            systemVersion: '15.6',
-            brand: 'iPhone',
-            wechatVersion: '8.0.3',
-            devicePixelRatio: 3
+            hortorSDKVersion: '1.10.15',
+            scene: 1168
           };
         } else {
           // ★ 通用 Android 环境
           return { platform: 'android', brand: 'Android', system: 'Android 12', model: 'Android' }; 
         }
+      },
+      // ★ 同步版 getSystemInfo：新版微信基础库/部分游戏框架直接调 Sync 版本，
+      //   与 getSystemInfo 返回同一套「登录身份一致」的数据，避免拿到 WebView 真实信息
+      getSystemInfoSync: function() { return window.wx.getSystemInfo(); },
+      // ★ 字段名对齐微信 wx.getDeviceInfo / hsdk-mock 的 getDeviceInfo：
+      //   它返回的是 deviceBrand / deviceModel / deviceSystem 等，而不是 brand / model / system。
+      //   若照抄 getSystemInfo 的字段名，游戏读 deviceSystem 会拿到 undefined。 
+      getDeviceInfo: function() {
+        var s = window.wx.getSystemInfo();
+        return {
+          deviceBrand: s.brand,
+          deviceModel: s.model,
+          deviceSystem: s.system,
+          deviceVersion: s.system,
+          deviceName: s.model,
+          hortorSDKVersion: s.hortorSDKVersion
+        };
+      },
+      getWindowInfo: function() {
+        var s = window.wx.getSystemInfo();
+        // 窗口尺寸用真实值（渲染布局依赖它），screenWidth/screenHeight 仍保持登录身份值
+        var w = window.innerWidth || s.windowWidth || MINI_SCREEN.width;
+        var h = window.innerHeight || s.windowHeight || MINI_SCREEN.height;
+        return { windowWidth: w, windowHeight: h, pixelRatio: window.devicePixelRatio || 1, screenWidth: s.screenWidth, screenHeight: s.screenHeight, statusBarHeight: 0, safeArea: { left: 0, right: w, top: 0, bottom: h, width: w, height: h } };
       },
       getStorageInfo: function() { return { keys: [] }; },
       onShow: function(cb) {
@@ -660,7 +872,91 @@
       // 挂机窗口在后台也要继续加载资源，故永不触发 hide（仅登记以兼容调用方）
       onHide: function() {},
       login: function(opts) { if (opts && opts.success) setTimeout(function() { opts.success({ code: 'wx_mock_' + Date.now() }); }, 100); },
-      request: function(opts) { if (opts && opts.success) setTimeout(function() { opts.success({ data: '{}' }); }, 50); },
+      // ★ 蟠桃/盐场「无法发送请求」的根因修复
+      //   原实现是空壳，只回调 { data:'{}' }，游戏用 wx.request 发「盐场发起挑战」等
+      //   API 请求时根本发不出去。这里改为真实发送：
+      //   ① 优先走 AndroidBridge.gmRequest 原生桥（可跨域，APK 环境）；
+      //   ② 无原生桥时退回 XMLHttpRequest（同源请求仍能成，Web 环境）。
+      //   回调字段按微信 wx.request 规范补齐：data/statusCode/header。
+      request: function(opts) {
+        if (!opts || !opts.url) { opts && opts.fail && opts.fail({ errMsg: 'request:fail url 为空' }); return; }
+        var method = (opts.method || 'GET').toUpperCase();
+        var header = opts.header || {};
+        var data = (opts.data === undefined || opts.data === null) ? null : opts.data;
+        // ★ 与微信/一致：非字符串 body 自动 JSON 序列化。
+        //   直接 String(obj) 会发出 "[object Object]"，服务端只会回参数错误。
+        if (data != null && typeof data !== 'string') {
+          try { data = JSON.stringify(data); } catch (e) { data = String(data); }
+        }
+        var complete = opts.complete;
+        var done = function(result) {
+          try { complete && complete(result); } catch(e) {}
+        };
+
+        // ① 原生桥（APK）：gmRequest 可跨域，返回 JSON 字符串
+        if (window.AndroidBridge && AndroidBridge.gmRequest) {
+          var id = 'wxr_' + Date.now() + '_' + Math.floor(Math.random() * 1e6);
+          window.__wxReqCbs = window.__wxReqCbs || {};
+          window.__wxReqCbs[id] = { success: opts.success, fail: opts.fail, complete: complete };
+          window.__wxReqResolve = function(id, json) {
+            var cb = window.__wxReqCbs && window.__wxReqCbs[id];
+            if (!cb) return;
+            delete window.__wxReqCbs[id];
+            var res;
+            try { res = JSON.parse(json); } catch(e) { res = { status: 0, error: 'bad response' }; }
+            if (res.status && res.status >= 200 && res.status < 300) {
+              var r = { data: normalizeWxData(res.responseText, opts.dataType), statusCode: res.status, header: normalizeWxHeaders(res.responseHeaders) };
+              cb.success && cb.success(r); cb.complete && cb.complete(r);
+            } else {
+              var f = { errMsg: 'request:fail ' + (res.status || res.error || 'network') };
+              cb.fail && cb.fail(f); cb.complete && cb.complete(f);
+            }
+          };
+          try {
+            AndroidBridge.gmRequest(id, JSON.stringify({
+              url: opts.url, method: method, headers: header,
+              data: data, timeout: opts.timeout || 20000
+            }));
+          } catch(e) {
+            delete window.__wxReqCbs[id];
+            opts.fail && opts.fail({ errMsg: 'request:fail ' + e.message });
+          }
+          return;
+        }
+
+        // ② Web / EXE / APK：把跨域目标改写成代理路径，由 Worker（或 dev server）
+        //    在网络层注入微信 UA/Origin 后转发，绕开浏览器 CORS 与禁改头限制
+        // 与微信一致：POST 默认 content-type: application/json（header 显式指定时不覆盖）
+        if (method === 'POST' && !header['content-type'] && !header['Content-Type']) {
+          header['content-type'] = 'application/json';
+        }
+        var reqUrl = toProxyUrl(opts.url);
+        try {
+          var x = new XMLHttpRequest();
+          x.open(method, reqUrl, true);
+          x.timeout = opts.timeout || 20000;
+          Object.keys(header).forEach(function(k) {
+            try { x.setRequestHeader(k, header[k]); } catch(e2) {}
+          });
+          if (opts.responseType) x.responseType = opts.responseType;
+          x.onload = function() {
+            var body = (opts.responseType === 'arraybuffer') ? x.response : x.responseText;
+            var r = {
+              data: (opts.responseType === 'arraybuffer') ? body : normalizeWxData(body, opts.dataType),
+              statusCode: x.status,
+              header: normalizeWxHeaders(x.getAllResponseHeaders())
+            };
+            if (x.status >= 200 && x.status < 300) { opts.success && opts.success(r); done(r); }
+            else { var f = { errMsg: 'request:fail ' + x.status }; opts.fail && opts.fail(f); done(f); }
+          };
+          x.onerror = function() { var f = { errMsg: 'request:fail network' }; opts.fail && opts.fail(f); done(f); };
+          x.ontimeout = function() { var f = { errMsg: 'request:fail timeout' }; opts.fail && opts.fail(f); done(f); };
+          x.send(data);
+        } catch(e3) {
+          opts.fail && opts.fail({ errMsg: 'request:fail ' + e3.message });
+          done({ errMsg: 'request:fail ' + e3.message });
+        }
+      },
       shareAppMessage: function(opts) { if (opts && opts.success) setTimeout(function() { opts.success(); }, 50); },
       showShareMenu: function(opts) { if (opts && opts.success) opts.success(); },
       hideShareMenu: function(opts) { if (opts && opts.success) opts.success(); },
@@ -686,6 +982,251 @@
       onNetworkStatusChange: function() {},
       exitMiniProgram: function() {},
       navigateToMiniProgram: function(opts) { if (opts && opts.success) opts.success(); },
+
+      // ★ 蟠桃/盐场「战斗 WS 连不上」的根因修复
+      //   游戏引擎（src/xyzw/index.js）大量调用 wx.connectSocket / sendSocketMessage /
+      //   onSocketOpen / onSocketMessage / closeSocket，此前这些方法不存在 → 盐场布阵、
+      //   蟠桃互动等需要 socket 的玩法直接报 wx.connectSocket is not a function。
+      //   这里用浏览器原生 WebSocket 实现全局事件式 socket（单实例，与一致）。
+      _socket: null,
+      _socketTasks: [],
+      _socketOpen: false,
+      _socketCallbacks: { open: [], message: [], close: [], error: [] },
+      _native: null, // { id, opened, pending, send(data), close() } —— 原生桥连接句柄
+      connectSocket: function(opts) {
+        opts = opts || {};
+        var self = this;
+        // ★ 微信 wx.connectSocket 会返回 SocketTask，游戏可能用 task.onOpen/onMessage/send/close
+        //   而不是全局 onSocket*。这里返回等价视图，两种写法都能用。
+        var task = {
+          send: function(o) { self.sendSocketMessage(o); },
+          close: function(o) { self.closeSocket(o); },
+          onOpen: function(cb) { self.onSocketOpen(cb); },
+          onMessage: function(cb) { self.onSocketMessage(cb); },
+          onClose: function(cb) { self.onSocketClose(cb); },
+          onError: function(cb) { self.onSocketError(cb); }
+        };
+        if (self._native && self._native.opened) return task;
+        if (self._socket && (self._socket.readyState === 0 || self._socket.readyState === 1)) {
+          return task; // 已连接/连接中，忽略重复 connect（与微信行为一致）
+        }
+        // ① 原生桥优先（EXE / APK）：Rust / OkHttp 直连，握手头由原生层补齐，不经中继
+        if (NATIVE_WS_BRIDGE && !opts.__noNative) {
+          if (self._startNativeSocket(opts)) return task;
+        }
+        // ② 浏览器 WebSocket（Web 走 Worker 中继，失败回退直连）
+        self._startWebSocket(opts);
+        return task;
+      },
+      /** 原生桥建连：直连游戏服务器，失败（未 open）自动回退浏览器 WebSocket */
+      _startNativeSocket: function(opts) {
+        var self = this;
+        var bridge = NATIVE_WS_BRIDGE;
+        var state = { id: null, opened: false, closed: false, pending: [] };
+        self._native = state;
+        self._socketTasks = [];
+
+        var fire = function (name, payload) {
+          var cbs = self._socketCallbacks[name] || [];
+          for (var i = 0; i < cbs.length; i++) { try { cbs[i](payload || {}); } catch (e) {} }
+        };
+        var fallback = function (reason) {
+          if (state.closed || state.opened) return;
+          state.closed = true;
+          self._native = null;
+          self._socketOpen = false;
+          console.warn('[wx.connectSocket] 原生桥不可用(' + reason + ')，回退 WebSocket:', opts.url.replace(/\?.*$/, ''));
+          var fbOpts = {};
+          for (var k in opts) { if (Object.prototype.hasOwnProperty.call(opts, k)) fbOpts[k] = opts[k]; }
+          self._startWebSocket(fbOpts);
+        };
+
+        state.send = function (data) {
+          if (!state.opened || !state.id) { state.pending.push(data); return; }
+          var kind = 'text';
+          var payload = String(data);
+          if (typeof ArrayBuffer !== 'undefined' && (data instanceof ArrayBuffer || ArrayBuffer.isView(data))) {
+            var u8 = data instanceof ArrayBuffer
+              ? new Uint8Array(data)
+              : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+            kind = 'binary';
+            payload = JSON.stringify(Array.prototype.slice.call(u8));
+          }
+          try {
+            if (bridge.kind === 'tauri') bridge.internals.invoke('ws_send', { id: state.id, kind: kind, data: payload }).catch(function(){});
+            else bridge.plugin.send({ id: state.id, kind: kind, data: payload }).catch(function(){});
+          } catch (e) {}
+        };
+        state.close = function () {
+          if (state.closed) return;
+          state.closed = true;
+          self._socketOpen = false;
+          self._socketTasks = [];
+          var sid = state.id;
+          state.id = null;
+          if (!sid) return;
+          try {
+            if (bridge.kind === 'tauri') bridge.internals.invoke('ws_close', { id: sid }).catch(function(){});
+            else bridge.plugin.close({ id: sid }).catch(function(){});
+          } catch (e) {}
+        };
+
+        var onMsg = function (payload) {
+          var kind = payload && payload.kind;
+          var data = payload && payload.data;
+          if (kind === 'binary' && data) {
+            try {
+              var bytes = Array.isArray(data) ? data : (typeof data === 'string' ? JSON.parse(data) : []);
+              data = new Uint8Array(bytes).buffer;
+            } catch (e) { /* 解析失败时保留原样 */ }
+          }
+          fire('message', { data: data });
+        };
+        var onState = function (payload) {
+          var t = (payload && (payload.t || payload.state)) || '';
+          if (t === 'open') {
+            if (state.closed) return;
+            state.opened = true;
+            self._socketOpen = true;
+            fire('open', {});
+            var q = state.pending; state.pending = [];
+            for (var i = 0; i < q.length; i++) { try { state.send(q[i]); } catch (e) {} }
+          } else if (t === 'error') {
+            if (state.closed) return;
+            if (!state.opened) { fallback((payload && payload.message) || 'error'); return; }
+            fire('error', {});
+          } else if (t === 'close') {
+            if (state.closed) return;
+            state.closed = true;
+            self._socketOpen = false;
+            if (!state.opened) { fallback('closed-before-open'); return; }
+            fire('close', {});
+          }
+        };
+
+        // 事件名带 id，必须先拿到 id 才能订阅
+        var onId = function (id) {
+          if (!id) { fallback('no-id'); return; }
+          state.id = String(id);
+          nativeWsListen('ws-state-' + state.id, onState);
+          nativeWsListen('ws-msg-' + state.id, onMsg);
+          // 与微信一致：connectSocket 的 success 表示「接口调用成功」，不是 open
+          opts.success && opts.success({});
+        };
+        try {
+          if (bridge.kind === 'tauri') {
+            bridge.internals.invoke('ws_connect', { url: opts.url })
+              .then(onId)
+              .catch(function (e) { fallback(String((e && e.message) || e || 'connect-failed')); });
+          } else {
+            bridge.plugin.connect({ url: opts.url })
+              .then(function (res) { onId(res && res.id); })
+              .catch(function (e) { fallback(String((e && e.message) || e || 'connect-failed')); });
+          }
+        } catch (e) {
+          fallback(String((e && e.message) || e));
+        }
+        return true;
+      },
+      /** 浏览器 WebSocket：Web 优先走 Worker 中继，中继握手失败再回退直连 */
+      _startWebSocket: function(opts) {
+        var self = this;
+        var wsUrl = opts.__direct ? opts.url : toProxyWsUrl(opts.url);
+        var viaRelay = wsUrl !== opts.url;
+        if (viaRelay) console.log('[wx.connectSocket] 走中继:', wsUrl.replace(/\?.*$/, ''));
+        // wx.connectSocket 支持第二参数 protocols（子协议数组），必须透传
+        var ws;
+        try {
+          ws = (opts.protocols && opts.protocols.length)
+            ? new WebSocket(wsUrl, opts.protocols)
+            : new WebSocket(wsUrl);
+        } catch (e) {
+          console.warn('[wx.connectSocket] 建连失败:', (e && e.message) || e);
+          opts.fail && opts.fail({ errMsg: 'connectSocket:fail ' + ((e && e.message) || e) });
+          return;
+        }
+        self._socket = ws;
+        opts.success && opts.success({});
+        var opened = false;
+        var retriedDirect = false;
+        ws.onopen = function() {
+          opened = true;
+          self._socketOpen = true;
+          var cbs = self._socketCallbacks.open;
+          for (var i = 0; i < cbs.length; i++) { try { cbs[i]({}); } catch(e) {} }
+          // 连接建立后，把排队中的发送任务依次发出
+          for (var j = 0; j < self._socketTasks.length; j++) {
+            try { ws.send(self._socketTasks[j]); } catch(e) {}
+          }
+          self._socketTasks = [];
+        };
+        ws.onmessage = function(ev) {
+          var cbs = self._socketCallbacks.message;
+          for (var i = 0; i < cbs.length; i++) { try { cbs[i]({ data: ev.data }); } catch(e) {} }
+        };
+        ws.onclose = function() {
+          self._socketOpen = false;
+          // ★ 中继在握手阶段就失败（从未 open）时回退直连一次：
+          //   线上中继偶发不可用时，不至于把本来能直连的游戏 WS 一起拖死。
+          //   __direct 标记保证只回退一层，不会无限重试。
+          if (!opened && viaRelay && !retriedDirect) {
+            retriedDirect = true;
+            self._socket = null;
+            console.warn('[wx.connectSocket] 中继握手失败，回退直连:', opts.url.replace(/\?.*$/, ''));
+            var directOpts = {};
+            for (var k in opts) { if (Object.prototype.hasOwnProperty.call(opts, k)) directOpts[k] = opts[k]; }
+            directOpts.__direct = true;
+            self._startWebSocket(directOpts);
+            return; // 回退期间不触发 close 回调，避免游戏状态机误判
+          }
+          var cbs = self._socketCallbacks.close;
+          for (var i = 0; i < cbs.length; i++) { try { cbs[i]({}); } catch(e) {} }
+        };
+        ws.onerror = function() {
+          var cbs = self._socketCallbacks.error;
+          for (var i = 0; i < cbs.length; i++) { try { cbs[i]({}); } catch(e) {} }
+        };
+      },
+      sendSocketMessage: function(opts) {
+        opts = opts || {};
+        var self = this;
+        // 原生桥连接：交给原生发送（未 open 时由 state.pending 内部排队）
+        if (self._native) {
+          self._native.send(opts.data);
+          opts.success && opts.success();
+          return;
+        }
+        var send = function() {
+          if (self._socket && self._socket.readyState === 1) {
+            self._socket.send(opts.data);
+            opts.success && opts.success();
+          } else {
+            opts.fail && opts.fail({ errMsg: 'sendSocketMessage:fail 未连接' });
+          }
+        };
+        // 未连接时先把数据排队，等 connectSocket 的 onopen 里再发
+        if (!self._socketOpen || !self._socket || self._socket.readyState !== 1) {
+          self._socketTasks.push(opts.data);
+        } else {
+          send();
+        }
+      },
+      closeSocket: function(opts) {
+        var self = this;
+        if (self._native) {
+          try { self._native.close(); } catch (e) {}
+          self._native = null;
+        }
+        try { if (self._socket) self._socket.close(); } catch(e) {}
+        self._socketOpen = false;
+        self._socket = null;
+        self._socketTasks = [];
+        opts && opts.success && opts.success();
+      },
+      onSocketOpen: function(cb) { if (cb) this._socketCallbacks.open.push(cb); },
+      onSocketMessage: function(cb) { if (cb) this._socketCallbacks.message.push(cb); },
+      onSocketClose: function(cb) { if (cb) this._socketCallbacks.close.push(cb); },
+      onSocketError: function(cb) { if (cb) this._socketCallbacks.error.push(cb); },
     };
     window.HSDK = window.HSDK || {
       _callbacks: [],
@@ -733,6 +1274,38 @@
         window.wx.onHide = function () {}; // 永不触发后台态
       }
     } catch (e) {}
+
+    // ★ SDK 自检：游戏窗口是独立 window.open 窗口，Console 与助手页不通用，
+    //   这里把「通道 + 客户端身份」写入 localStorage，在助手页直接读一行即可确认生效。
+    //   读取方式：JSON.parse(localStorage.getItem('__game_sdk_selfcheck__'))
+    try {
+      var _sys = window.wx.getSystemInfo();
+      var _check = {
+        ts: new Date().toISOString(),
+        url: location.href.split('?')[0],
+        wxRequest: typeof window.wx.request,
+        wxConnectSocket: typeof window.wx.connectSocket,
+        wxSendSocketMessage: typeof window.wx.sendSocketMessage,
+        nativeShell: IS_NATIVE_SHELL,
+        nativeWs: NATIVE_WS_BRIDGE ? NATIVE_WS_BRIDGE.kind : null,
+        httpRelayBase: RELAY_BASE,
+        wsRelayBase: WS_RELAY_BASE,
+        wsRelayEnabled: WS_RELAY_ENABLED,
+        identity: {
+          brand: _sys.brand,
+          model: _sys.model,
+          system: _sys.system,
+          SDKVersion: _sys.SDKVersion,
+          version: _sys.version,
+          screen: _sys.screenWidth + 'x' + _sys.screenHeight,
+          pixelRatio: _sys.pixelRatio,
+          hortorSDKVersion: _sys.hortorSDKVersion
+        }
+      };
+      localStorage.setItem('__game_sdk_selfcheck__', JSON.stringify(_check));
+      console.log('[SDK自检]', _check);
+    } catch (e) {}
+
     console.log('[GameLogin] SDK Mock 初始化完成');
   })();
   </script>

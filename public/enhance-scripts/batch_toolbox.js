@@ -68,6 +68,7 @@
         { label: '换皮寻宝', name: 'skinTreasure', kind: 'task' },
         { label: '新区换皮闯关', name: 'newSkinChallenge', kind: 'task' },
         { label: '新区换皮寻宝', name: 'newSkinTreasure', kind: 'task' },
+        { label: '暑期战令换皮', name: 'batchSummerWarOrder', kind: 'task' },
         { label: '领蟠桃园任务', name: 'batchClaimPeachTasks', kind: 'task' },
         { label: '购梦境商品', name: 'batchBuyDreamItems', kind: 'task' },
         { label: '开钻石宝箱', name: 'batchOpenDiamondBox', kind: 'task' },

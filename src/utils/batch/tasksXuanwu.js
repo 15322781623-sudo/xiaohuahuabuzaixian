@@ -3,8 +3,27 @@ import {
   buyXuanwuShopGoods,
   DEFAULT_XUANWU_CLAIM_TYPES,
   XUANWU_CLAIM_TYPE_LABELS,
+  XUANWU_DAILY_MISSIONS,
+  XUANWU_PHASE_MISSIONS,
+  XUANWU_CUMULATIVE_LOTTERY_IDS,
 } from "@/utils/xuanwuActivity";
 import { getModuleDelayCompat, SINGLE_ACCOUNT_DELAY_MULTIPLIER } from "@/utils/batch/delayManager";
+
+/**
+ * 各领取项大致请求次数（用于按「步骤间隔 × 次数」估算单账号耗时，进度日志里给出参考值）
+ * 赐福抽奖固定抽满 10 次；多次赐福抽奖抽到报错即停，次数不定，按 1 计
+ */
+const CLAIM_STEP_COUNTS = {
+  free: 1,
+  sign: 1,
+  lottery: 10,
+  daily: XUANWU_DAILY_MISSIONS.length,
+  phase: XUANWU_PHASE_MISSIONS.length,
+  pass: 1,
+  // 累抽档位：已领档位走本地缓存跳过 + 未达标即停，实际通常 0~2 次，这里按最坏情况估算
+  lotteryCumulative: XUANWU_CUMULATIVE_LOTTERY_IDS.length,
+  lotteryMulti: 1,
+};
 
 /**
  * 玄武活动奖励领取（批量）
@@ -14,7 +33,8 @@ import { getModuleDelayCompat, SINGLE_ACCOUNT_DELAY_MULTIPLIER } from "@/utils/b
  * ★ 并发 / 延迟 / 单账号加速三处口径与其他批量任务保持一致：
  *   - 并发：options.concurrency > 0 时按任务级并发数跑，否则跟随全局 batchSettings.maxActive；
  *          必须显式传给 runStreaming，只靠 batchSettings.maxActive 隐式中继会不生效（表现为串行）
- *   - 延迟：走集中式 delayManager 的「玄武活动领取」模块延迟（延迟设置 → 标准操作分组）
+ *   - 延迟：options.delay > 0 时按任务级间隔覆盖，否则走集中式 delayManager 的「玄武活动领取」
+ *          模块延迟（延迟设置 → 标准操作分组）；执行开始会打印生效值与单账号耗时估算
  *   - 单账号加速：仅 1 个账号且开启「单账号加速」时，延迟按倍率缩短（先置位再取延迟，否则倍率不生效）
  */
 
@@ -54,6 +74,7 @@ export function createTasksXuanwu(deps) {
    *                                   兼容旧签名直接传 isScheduledTask 布尔值
    * @param {object} [options] 执行控制
    * @param {number} [options.concurrency] 并发数；>0 用任务级并发，0/未传跟随全局 batchSettings.maxActive
+   * @param {number} [options.delay] 步骤间隔(ms)；>0 覆盖「延迟分组·标准操作」，0/未传跟随设置
    */
   const batchXuanwuClaim = async (types, options = {}) => {
     if (selectedTokens.value.length === 0) return;
@@ -68,7 +89,7 @@ export function createTasksXuanwu(deps) {
     if (claimTypes.length === 0) {
       addLog({
         time: new Date().toLocaleTimeString(),
-        message: "⚠️ 玄武活动奖励领取：未勾选任何领取项，已跳过",
+        message: "⚠️ 凤仪活动奖励领取：未勾选任何领取项，已跳过",
         type: "warning",
       });
       return;
@@ -76,7 +97,7 @@ export function createTasksXuanwu(deps) {
     const claimLabelText = claimTypes.map((t) => XUANWU_CLAIM_TYPE_LABELS[t] || t).join("+");
     addLog({
       time: new Date().toLocaleTimeString(),
-      message: `🐢 玄武活动奖励领取：执行【${claimLabelText}】`,
+      message: `🐢 凤仪活动奖励领取：执行【${claimLabelText}】`,
       type: "info",
     });
 
@@ -100,12 +121,16 @@ export function createTasksXuanwu(deps) {
       });
     }
 
-    // ★ 延迟控制：跟随「延迟设置 → 标准操作」分组里的玄武活动领取模块
-    const DELAY = _getModuleDelay("xuanwu");
+    // ★ 延迟控制：options.delay > 0 时任务级覆盖，否则跟随「延迟设置 → 标准操作」分组的凤仪活动领取模块
+    const delayOverride = Number(options?.delay) > 0 ? Number(options.delay) : 0;
+    const DELAY = delayOverride > 0 ? delayOverride : _getModuleDelay("xuanwu");
 
+    // 估算单账号耗时：次数 × 步骤间隔（便于判断「为什么这么慢」，可临时填更小的步骤间隔）
+    const approxSteps = claimTypes.reduce((n, t) => n + (CLAIM_STEP_COUNTS[t] || 1), 0);
+    const approxSeconds = Math.round((approxSteps * DELAY) / 1000);
     addLog({
       time: new Date().toLocaleTimeString(),
-      message: `📊 玄武活动奖励领取：共 ${selectedTokens.value.length} 个账号，并发数 ${maxConcurrent}，步骤延迟 ${DELAY}ms`,
+      message: `📊 凤仪活动奖励领取：共 ${selectedTokens.value.length} 个账号，并发数 ${maxConcurrent}，步骤延迟 ${DELAY}ms${delayOverride > 0 ? "（任务级覆盖）" : "（跟随延迟分组·标准操作）"}，约 ${approxSteps} 次请求/账号（约 ${approxSeconds} 秒/账号）`,
       type: "info",
     });
 
@@ -121,7 +146,7 @@ export function createTasksXuanwu(deps) {
       currentRunningTokenId.value = tokenId;
 
       try {
-        addLog({ time: new Date().toLocaleTimeString(), message: `=== 开始领取玄武活动奖励: ${token.name} ===`, type: "info" });
+        addLog({ time: new Date().toLocaleTimeString(), message: `=== 开始领取凤仪活动奖励: ${token.name} ===`, type: "info" });
         await ensureConnection(tokenId);
 
         const stat = await claimXuanwuRewards({
@@ -133,9 +158,21 @@ export function createTasksXuanwu(deps) {
           addLog: (msg, type) => addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} ${msg}`, type }),
         });
 
+        // ★ 无法确定活动ID时整轮跳过（活动信息获取失败 + 无前缀缓存）：
+        //   标记为失败交给批量重试，避免明明没领任何东西却提示「领取完成」
+        if (stat.skipped) {
+          tokenStatus.value[tokenId] = "failed";
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `${token.name} ⛔ 无法确定凤仪活动ID，本轮跳过（稍后重试或等待活动信息恢复）`,
+            type: "warning",
+          });
+          return;
+        }
+
         addLog({
           time: new Date().toLocaleTimeString(),
-          message: `${token.name} 玄武活动领取完成：7天奖励${stat.signDays}份，抽奖${stat.lottery}次，每日${stat.daily.claimed}项，本期${stat.phase.claimed}项，通行证${stat.pass ? "已领" : "未领"}，累抽${stat.lotteryCumulative}档`,
+          message: `${token.name} 凤仪活动领取完成：7天奖励${stat.signDays}份，抽奖${stat.lottery}次，每日${stat.daily.claimed}项，本期${stat.phase.claimed}项，通行证${stat.pass ? "已领" : "未领"}，累抽${stat.lotteryCumulative}档`,
           type: "success",
         });
 
@@ -146,13 +183,13 @@ export function createTasksXuanwu(deps) {
         } catch (e) { /* 刷新失败不影响结果 */ }
 
         tokenStatus.value[tokenId] = "completed";
-        addLog({ time: new Date().toLocaleTimeString(), message: `=== ${token.name} 玄武活动奖励领取完成 ===`, type: "success" });
+        addLog({ time: new Date().toLocaleTimeString(), message: `=== ${token.name} 凤仪活动奖励领取完成 ===`, type: "success" });
       } catch (e) {
         if (e.message === '用户停止') {
           tokenStatus.value[tokenId] = "stopped";
           return;
         }
-        addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 领取玄武活动奖励失败: ${e.message}`, type: "error" });
+        addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 领取凤仪活动奖励失败: ${e.message}`, type: "error" });
         tokenStatus.value[tokenId] = "failed";
       } finally {
         tokenStore.closeWebSocketConnection(tokenId);
@@ -190,15 +227,16 @@ export function createTasksXuanwu(deps) {
     }
 
     if (!isScheduledTask) {
-      message.success("玄武活动奖励领取完毕");
+      message.success("凤仪活动奖励领取完毕");
     }
   };
 
   /**
-   * 批量玄武商店购买（玄武商店第一层 + 宝库，统一走 activity_exchange）
+   * 批量凤仪商店购买（兑换商店 2611133 消耗「赤羽」5297 + 凤仪密藏 2611136 消耗「密藏道具」5296，统一走 activity_exchange）
    * @param {Array<{goodsId:number, quantity:number}>} [items] 要购买的商品（goodsId 见 XUANWU_SHOP_GOODS）
    * @param {object} [options] 执行控制
    * @param {number} [options.concurrency] 并发数；>0 用任务级并发，0/未传跟随全局 batchSettings.maxActive
+   * @param {number} [options.delay] 商品间隔(ms)；>0 覆盖「延迟分组·标准操作」，0/未传跟随设置
    */
   const batchXuanwuShopBuy = async (items, options = {}) => {
     if (selectedTokens.value.length === 0) return;
@@ -209,14 +247,14 @@ export function createTasksXuanwu(deps) {
     if (buyItems.length === 0) {
       addLog({
         time: new Date().toLocaleTimeString(),
-        message: "⚠️ 玄武商店购买：未勾选任何商品，已跳过",
+        message: "⚠️ 凤仪活动商店兑换购买：未勾选任何商品，已跳过",
         type: "warning",
       });
       return;
     }
     addLog({
       time: new Date().toLocaleTimeString(),
-      message: `🛒 玄武商店购买：${buyItems.length} 个商品（每账号相同清单）`,
+      message: `🛒 凤仪活动商店兑换购买：${buyItems.length} 个商品（每账号相同清单）`,
       type: "info",
     });
 
@@ -239,12 +277,13 @@ export function createTasksXuanwu(deps) {
       });
     }
 
-    // ★ 延迟控制：与玄武领取共用「玄武活动领取」模块延迟
-    const DELAY = _getModuleDelay("xuanwu");
+    // ★ 延迟控制：options.delay > 0 时任务级覆盖，否则与凤仪领取共用「标准操作」分组延迟
+    const delayOverride = Number(options?.delay) > 0 ? Number(options.delay) : 0;
+    const DELAY = delayOverride > 0 ? delayOverride : _getModuleDelay("xuanwu");
 
     addLog({
       time: new Date().toLocaleTimeString(),
-      message: `📊 玄武商店购买：共 ${selectedTokens.value.length} 个账号，并发数 ${maxConcurrent}，商品间隔 ${DELAY}ms`,
+      message: `📊 凤仪活动商店兑换购买：共 ${selectedTokens.value.length} 个账号，并发数 ${maxConcurrent}，商品间隔 ${DELAY}ms${delayOverride > 0 ? "（任务级覆盖）" : "（跟随延迟分组·标准操作）"}，约 ${buyItems.length} 次请求/账号（约 ${Math.round((buyItems.length * DELAY) / 1000)} 秒/账号）`,
       type: "info",
     });
 
@@ -260,7 +299,7 @@ export function createTasksXuanwu(deps) {
       currentRunningTokenId.value = tokenId;
 
       try {
-        addLog({ time: new Date().toLocaleTimeString(), message: `=== 开始玄武商店购买: ${token.name} ===`, type: "info" });
+        addLog({ time: new Date().toLocaleTimeString(), message: `=== 开始凤仪活动商店兑换购买: ${token.name} ===`, type: "info" });
         await ensureConnection(tokenId);
 
         const stat = await buyXuanwuShopGoods({
@@ -274,7 +313,7 @@ export function createTasksXuanwu(deps) {
 
         addLog({
           time: new Date().toLocaleTimeString(),
-          message: `${token.name} 玄武商店购买完成：成功${stat.bought}件，跳过${stat.skipped}件，失败${stat.failed}件`,
+          message: `${token.name} 凤仪活动商店兑换完成：成功${stat.bought}件，跳过${stat.skipped}件，失败${stat.failed}件`,
           type: "success",
         });
 
@@ -285,13 +324,13 @@ export function createTasksXuanwu(deps) {
         } catch (e) { /* 刷新失败不影响结果 */ }
 
         tokenStatus.value[tokenId] = "completed";
-        addLog({ time: new Date().toLocaleTimeString(), message: `=== ${token.name} 玄武商店购买完成 ===`, type: "success" });
+        addLog({ time: new Date().toLocaleTimeString(), message: `=== ${token.name} 凤仪活动商店兑换完成 ===`, type: "success" });
       } catch (e) {
         if (e.message === '用户停止') {
           tokenStatus.value[tokenId] = "stopped";
           return;
         }
-        addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 玄武商店购买失败: ${e.message}`, type: "error" });
+        addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 凤仪活动商店兑换失败: ${e.message}`, type: "error" });
         tokenStatus.value[tokenId] = "failed";
       } finally {
         tokenStore.closeWebSocketConnection(tokenId);
@@ -327,7 +366,7 @@ export function createTasksXuanwu(deps) {
       currentRunningTokenId.value = null;
     }
 
-    message.success("玄武商店购买完毕");
+    message.success("凤仪活动商店兑换购买完毕");
   };
 
   return { batchXuanwuClaim, batchXuanwuShopBuy };

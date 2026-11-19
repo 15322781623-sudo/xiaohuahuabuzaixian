@@ -4,6 +4,7 @@
  */
 
 import { getModuleDelayCompat, awaitBatchInterval } from "@/utils/batch/delayManager";
+import { pickArenaTargetId } from "@/utils/batch/connectionManager";
 import {
   buildTowerActIdCandidates,
   saveTodayCachedActId,
@@ -1513,9 +1514,6 @@ export function createTasksTower(deps) {
   // 寻宝活动ID = 闯关actId + 1（即 maxKey - 1）
   const NEW_SERVER_TOWERS_ACT_ID = 2603131;
 
-  // 寻宝消耗道具：乐普（背包 role.items[40009].quantity，数量决定寻宝发射次数）
-  const TREASURE_ITEM_ID = 40009;
-
   /**
   * 换皮闯关（分批并发执行）
   * @param {Object} [options] - 可选 { fixedActId: 兜底活动ID, newServer: 新区模式(从 commonActivityInfo 最高 key 推导 actId，跳过日期校验), label: 日志名称 }
@@ -2276,13 +2274,10 @@ export function createTasksTower(deps) {
   };
 
   /**
-   * 换皮寻宝（循环 activity_maydaylottery { times: 1 }）
-   * ✅ 2026-10-16 抓包：寻宝发射命令为 activity_maydaylottery（body: { times: 1 }），循环每次 1 次发射，
-   *    发射次数 = 背包「乐普」(itemId 40009) 持有数量；已去掉原 activity_startactegame 发射与「领取闯关免费礼包」步骤
-   * ✅ 已取消「领取发射次数」(activity_actegamestageclaim)：普通模式寻宝不再依赖任何 actId
-   *    （新区模式仍用 actId 仅判断活动是否开启）。
-   * ✅ 普通模式（周年庆换皮寻宝等）不再请求 activity_get、也不再输出「免费礼包」相关日志：
-   *    只有新区模式（newServer=true）才需要从 commonActivityInfo 的免费礼包 key 推导寻宝 actId。
+   * 换皮寻宝（旧版逻辑，恢复到 v2.45.4）
+   * ✅ 流程：activity_get 拿寻宝 actId 与免费礼包 goodsId → activity_actegamestageclaim 领取发射次数
+   *    → activity_startactegame 逐次发射（次数不足时尝试领取后继续）→ 领取闯关免费礼包
+   *    （activity_commonbuygoods）。发射命令为 activity_startactegame { actId }。
    * @param {Object} [options] - 可选 {
    *    fixedTreasureActId: 新区兜底寻宝活动ID,
    *    newServer: 新区模式(从 commonActivityInfo 最高 key 推导寻宝 actId),
@@ -2314,42 +2309,61 @@ export function createTasksTower(deps) {
 
         await ensureConnection(tokenId);
 
-        // 从 activity_get 读取（历史结构下的）寻宝活动ID，仅新区模式用于判断活动是否开启
+        // 从 activity_get 动态获取寻宝活动ID和免费礼包ID
+        // ★ 服务端已不再下发 actEGameInfo.actId，改为五周年槽位表推导（与换皮闯关同源）：
+        //   寻宝（抽奖槽位 gacha=4）actId = 日期前缀 + 4（如 2610164），用于 activity_actegamestageclaim /
+        //   activity_startactegame；免费礼包（商品槽位 merchandise=6）key = 前缀 + 6，goodsId = key 拼 1（26101661），
+        //   用于 activity_commonbuygoods。槽位表命中不了（老赛季）时回退旧口径 actEGameInfo.actId / 礼包尾号3。
         let treasureActId = null;
-        let latestGiftKey = null; // ✅ commonActivityInfo 最高 key（新区模式推导寻宝 actId = maxKey - 1）
-        let newServerDeriveFailed = false; // ✅ activity_get 失败标记（新区模式仅此时回退抓包种子）
-        let activityRes = null;
+        let giftGoodsId = null;
         try {
-          // ✅ 只有新区模式需要这个请求（靠 commonActivityInfo 的「免费礼包」key 推导寻宝 actId）；
-          //    普通模式（如周年庆换皮寻宝）的寻宝发射不依赖任何 actId，直接跳过该请求
-          if (newServer) {
-            activityRes = await callWithRetry(tokenId, "activity_get", {}, { retries: 1 });
-          }
-          // ✅ 移除冗余 debug 日志（2026-07-13 清理）
-          
-          // 历史结构下 activity_get 会下发 actEGameInfo.actId（寻宝活动ID）；现在不下发，普通模式也不再依赖
-          const actEGameInfo = activityRes?.activity?.actEGameInfo || activityRes?.actEGameInfo;
-          if (actEGameInfo?.actId) {
-            treasureActId = Number(actEGameInfo.actId);
-          }
-          
-          // 新区模式：从 commonActivityInfo 取礼包 key（尾号 3），用于推导新区寻宝 actId
-          const commonActivityInfo = activityRes?.commonActivityInfo || activityRes?.activity?.commonActivityInfo || {};
-          const giftKeys = Object.keys(commonActivityInfo).filter(k => /\d{6,7}3$/.test(k));
-          if (giftKeys.length > 0) {
-            // 取数值最大的 key（即最新的）；新区模式先排除普通闯关礼包 key（actEGameInfo.actId + 1）取新区礼包 key
-            giftKeys.sort((a, b) => Number(b) - Number(a));
-            let latestKey = giftKeys[0];
-            if (newServer) {
-              const actEGameInfo = activityRes?.activity?.actEGameInfo || activityRes?.actEGameInfo;
-              const normalKey = actEGameInfo?.actId ? String(Number(actEGameInfo.actId) + 1) : null;
-              latestKey = giftKeys.find(k => k !== normalKey) || null;
+          const activityRes = await callWithRetry(tokenId, "activity_get", {}, { retries: 1 });
+
+          // ① 槽位表权威推导：寻宝 actId = 前缀 + 4，免费礼包 goodsId = 前缀 + 6 拼 1
+          const annivIds = buildAnnivActIds(deriveAnnivPrefix(activityRes));
+          if (annivIds) {
+            treasureActId = annivIds.gacha ?? null;
+            if (annivIds.giftKey) giftGoodsId = Number(`${annivIds.giftKey}1`);
+            if (treasureActId) {
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `${token.name} 槽位表推导寻宝 actId=${treasureActId}`,
+                type: "info",
+              });
             }
-            if (latestKey) {
-              latestGiftKey = latestKey;
+          }
+
+          // ② 老赛季兜底：actEGameInfo.actId（历史上直接下发寻宝活动 ID）
+          if (!treasureActId) {
+            const actEGameInfo = activityRes?.activity?.actEGameInfo || activityRes?.actEGameInfo;
+            if (actEGameInfo?.actId) {
+              treasureActId = Number(actEGameInfo.actId);
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `${token.name} 从 actEGameInfo 获取寻宝活动 ID=${treasureActId}`,
+                type: "info",
+              });
             }
-          } else if (newServer) {
-            // 仅新区模式需要判断「免费礼包 key 是否存在」；周年庆等普通模式不再输出该日志
+          }
+
+          // ③ 免费礼包兜底：commonActivityInfo 尾号 3 的 key 拼 1
+          if (!giftGoodsId) {
+            const commonActivityInfo = activityRes?.commonActivityInfo || activityRes?.activity?.commonActivityInfo || {};
+            const giftKeys = Object.keys(commonActivityInfo).filter(k => /\d{6,7}3$/.test(k));
+            if (giftKeys.length > 0) {
+              giftKeys.sort((a, b) => Number(b) - Number(a));
+              giftGoodsId = Number(`${giftKeys[0]}1`);
+            }
+          }
+
+          if (!treasureActId) {
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `${token.name} 未找到寻宝活动 ID`,
+              type: "warning",
+            });
+          }
+          if (!giftGoodsId) {
             addLog({
               time: new Date().toLocaleTimeString(),
               message: `${token.name} 未找到免费礼包`,
@@ -2357,7 +2371,6 @@ export function createTasksTower(deps) {
             });
           }
         } catch (e) {
-          newServerDeriveFailed = true;
           addLog({
             time: new Date().toLocaleTimeString(),
             message: `${token.name} 获取寻宝信息失败：${e.message}`,
@@ -2365,82 +2378,58 @@ export function createTasksTower(deps) {
           });
         }
 
-        // ✅ 普通模式寻宝发射（activity_maydaylottery）不依赖 actId，不再做「闯关 actId + 1」推断探测；
-        //    仅新区模式还需要 actId 判断活动是否开启，见下方推导
-
-        // 新区模式：寻宝 actId = commonActivityInfo 最高 key - 1（即推导闯关 actId + 1）；无礼包 key 时回退抓包固定值
-        if (newServer) {
-          if (latestGiftKey) {
-            treasureActId = Number(latestGiftKey) - 1;
-            addLog({
-              time: new Date().toLocaleTimeString(),
-              message: `${token.name} commonActivityInfo 最高 key ${latestGiftKey} 推导新区寻宝 actId=${treasureActId}`,
-              type: "info",
-            });
-          } else if (newServerDeriveFailed && fixedTreasureActId) {
-            treasureActId = Number(fixedTreasureActId);
-            addLog({
-              time: new Date().toLocaleTimeString(),
-              message: `${token.name} activity_get 失败，回退抓包种子寻宝 actId=${treasureActId}`,
-              type: "warning",
-            });
-          } else {
-            treasureActId = null; // ✅ 新区礼包 key 不存在，视为活动未开启
-          }
+        // 新区模式：无 actId 时回退抓包固定值
+        if (newServer && !treasureActId && fixedTreasureActId) {
+          treasureActId = Number(fixedTreasureActId);
         }
 
-        // ✅ 新区模式未推导出寻宝 actId：视为活动未开启，跳过
-        //    （普通模式寻宝发射已不依赖 actId，不再据此跳过整个流程）
-        if (newServer && !treasureActId) {
-          addLog({
-            time: new Date().toLocaleTimeString(),
-            message: `${token.name} ${label}活动未开启（commonActivityInfo 无新区礼包 key）`,
-            type: "warning",
-          });
-          tokenStatus.value[tokenId] = "completed";
-          return;
-        }
-
-        // ✅ 寻宝次数按背包道具数量决定（itemId 40009 = 乐普），不再固定上限盲发
-        let treasureItemCount = 0;
-        try {
-          const roleRes = await callWithRetry(tokenId, "role_getroleinfo", {}, { retries: 1 });
-          const bagItems = roleRes?.role?.items || roleRes?.data?.role?.items || {};
-          treasureItemCount = Number(bagItems?.[TREASURE_ITEM_ID]?.quantity || 0);
-        } catch (e) {
-          addLog({
-            time: new Date().toLocaleTimeString(),
-            message: `${token.name} 读取背包「乐普」数量失败: ${(e.message || '').substring(0, 80)}`,
-            type: "warning",
-          });
-        }
-
-        if (treasureItemCount <= 0) {
-          addLog({
-            time: new Date().toLocaleTimeString(),
-            message: `${token.name} 背包无「乐普」(itemId=${TREASURE_ITEM_ID})，跳过寻宝`,
-            type: "info",
-          });
-          tokenStatus.value[tokenId] = "completed";
-          return;
-        }
-
-        // 寻宝发射（已取消「领取发射次数」activity_actegamestageclaim）
+        // 寻宝发射
         addLog({
           time: new Date().toLocaleTimeString(),
-          message: `${token.name} 开始寻宝发射（背包「乐普」x${treasureItemCount}）...`,
+          message: `${token.name} 开始寻宝发射...`,
           type: "info",
         });
 
+        // 先尝试领取发射次数
+        try {
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `${token.name} 尝试领取发射次数...`,
+            type: "info",
+          });
+
+          await tokenStore.sendMessageWithPromise(
+            tokenId,
+            "activity_actegamestageclaim",
+            { actId: treasureActId },
+            10000
+          );
+
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `${token.name} 发射次数领取成功`,
+            type: "success",
+          });
+
+          await safeDelay(500);
+        } catch (claimErr) {
+          const claimErrorMsg = claimErr.message || '';
+          if (claimErrorMsg.includes('1100010')) {
+            addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 发射次数已领取过`, type: "info" });
+          } else if (claimErrorMsg.includes('5000031')) {
+            addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 发射次数不足无法领取`, type: "info" });
+          } else {
+            addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 发射次数领取失败: ${claimErrorMsg.substring(0, 80)}`, type: "warning" });
+          }
+        }
+
         let launchCount = 0;
         let hasMoreLaunches = true;
-        // 次数 = 背包道具数量；另设 500 次硬上限，防止异常数量导致长时间循环
-        const MAX_LAUNCHES = Math.min(treasureItemCount, 500);
+        const MAX_LAUNCHES = 50;
 
         while (hasMoreLaunches && !shouldStop.value && launchCount < MAX_LAUNCHES) {
           try {
-            // ✅ 2026-10-16 抓包：寻宝改为 activity_maydaylottery { times: 1 }（每次 1 次循环发射，次数用尽时服务端报错即停）
-            await callWithRetry(tokenId, "activity_maydaylottery", { times: 1 });
+            await callWithRetry(tokenId, "activity_startactegame", { actId: treasureActId });
             launchCount++;
             addLog({
               time: new Date().toLocaleTimeString(),
@@ -2448,25 +2437,92 @@ export function createTasksTower(deps) {
               type: "success",
             });
             await safeDelay(500);
+
+            // 每发射5次，尝试领取发射次数
+            if (launchCount % 5 === 0) {
+              try {
+                addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 尝试领取发射次数...`, type: "info" });
+                await tokenStore.sendMessageWithPromise(tokenId, "activity_actegamestageclaim", { actId: treasureActId }, 10000);
+                addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 发射次数领取成功，继续寻宝...`, type: "success" });
+                await safeDelay(500);
+              } catch (claimErr) {
+                const claimErrorMsg = claimErr.message || '';
+                if (claimErrorMsg.includes('1100010')) {
+                  addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 发射次数已领取过`, type: "info" });
+                } else if (claimErrorMsg.includes('5000031')) {
+                  addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 发射次数不足无法领取`, type: "info" });
+                } else {
+                  addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 发射次数领取失败: ${claimErrorMsg.substring(0, 80)}`, type: "warning" });
+                }
+              }
+            }
           } catch (actErr) {
-            // 次数用尽 / 活动未开启等：服务端报错即停止循环（不再尝试领取发射次数）
             const actErrorMsg = actErr.message || '';
-            hasMoreLaunches = false;
             if (actErrorMsg.includes('200020') || actErrorMsg.includes('200330') || actErrorMsg.includes('400000')) {
-              if (launchCount === 0) {
-                addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 寻宝未执行（活动未开启或次数已用完）`, type: "info" });
-              } else if (actErrorMsg.includes('400000')) {
-                addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 寻宝发射完成，共发射${launchCount}次（已达次数上限）`, type: "success" });
-              } else {
-                addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 寻宝发射完成，共发射${launchCount}次`, type: "success" });
+              addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 发射次数不足，尝试领取...`, type: "info" });
+              try {
+                await tokenStore.sendMessageWithPromise(tokenId, "activity_actegamestageclaim", { actId: treasureActId }, 10000);
+                addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 发射次数领取成功，继续寻宝...`, type: "success" });
+                await safeDelay(500);
+                continue;
+              } catch (claimErr) {
+                const claimErrorMsg = claimErr.message || '';
+                if (claimErrorMsg.includes('1100010')) {
+                  addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 发射次数已领取过`, type: "info" });
+                } else if (claimErrorMsg.includes('5000031')) {
+                  addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 发射次数不足无法领取`, type: "info" });
+                } else {
+                  addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 发射次数领取失败: ${claimErrorMsg.substring(0, 80)}`, type: "warning" });
+                }
+                hasMoreLaunches = false;
+                if (launchCount === 0) {
+                  addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 寻宝发射次数已用完`, type: "info" });
+                } else if (actErrorMsg.includes('400000')) {
+                  addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 寻宝发射完成，共发射${launchCount}次（已达次数上限）`, type: "success" });
+                } else {
+                  addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 寻宝发射完成，共发射${launchCount}次`, type: "success" });
+                }
               }
             } else {
+              hasMoreLaunches = false;
               addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 寻宝发射失败: ${actErrorMsg.substring(0, 80)}`, type: "warning" });
             }
           }
         }
 
         await safeDelay(1000);
+
+        // 领取闯关免费礼包
+        if (!giftGoodsId) {
+          addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 未找到今日免费礼包ID，跳过领取`, type: "info" });
+        } else {
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `${token.name} 开始领取闯关免费礼包 (goodsId: ${giftGoodsId})...`,
+            type: "info",
+          });
+
+          try {
+            await tokenStore.sendMessageWithPromise(
+              tokenId,
+              "activity_commonbuygoods",
+              { goodsId: giftGoodsId, num: 1 },
+              10000
+            );
+            addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 闯关免费礼包领取成功`, type: "success" });
+          } catch (giftErr) {
+            const giftErrorMsg = giftErr.message || '';
+            if (giftErrorMsg.includes('1100010')) {
+              addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 闯关免费礼包已领取`, type: "info" });
+            } else if (giftErrorMsg.includes('已领取') || giftErrorMsg.includes('超出上限')) {
+              addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 闯关免费礼包已领取过或已达上限`, type: "info" });
+            } else if (giftErrorMsg.includes('-10006')) {
+              addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 闯关免费礼包不满足领取条件 (-10006)`, type: "info" });
+            } else {
+              addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 闯关免费礼包领取失败: ${giftErrorMsg.substring(0, 80)}`, type: "warning" });
+            }
+          }
+        }
 
         tokenStatus.value[tokenId] = "completed";
         addLog({
@@ -3401,6 +3457,863 @@ export function createTasksTower(deps) {
     message.success("批量一键合成结束");
   };
 
+  // ==================== 暑期战令换皮 ====================
+  // actId 规则（抓包 261113 期）：前缀 = 活动开始那个周五的日期 YYMMDD，
+  //   后缀 1~5 分别是 1 任务和通行证 / 2 抽奖 / 3 兑换 / 4 商城 / 5 签到；
+  //   再往后加数字是商品或任务序号（26111341 商城第 1 件免费商品、
+  //   261113101~105 今日任务、261113141~160 累计任务）。
+  //   活动通常持续一周（周五 ~ 下周四 24 点），少数持续 3 周且沿用起始周五 actId。
+  // 执行模型：没有固定「轮次」，每做一件会产生进展的事（抽奖 / 领任务 / 领进度档位 /
+  //   领战令等级）就重新计算状态，直到「今日抽奖 10 次 + 所有可领奖励都领完」或再无进展。
+  const SUMMER_WO_LOTTERY_TIERS = [
+    5, 10, 15, 20, 25, 30, 35, 40, 45, 50,
+    60, 70, 80, 90, 100, 120, 140, 160, 180, 200,
+    250, 300, 350, 400, 450, 500, 550, 600, 650, 700,
+    750, 800, 850, 900, 950, 1000, 1050, 1100, 1150, 1200,
+    1250, 1300, 1350, 1400, 1450, 1500, 1600, 1700, 1800, 1900,
+    2000, 2100, 2200, 2300, 2400, 2500, 2600, 2700, 2800, 2900,
+    3000, 3100, 3200, 3300, 3400, 3500, 3600,
+  ];
+  const SUMMER_WO_LEVEL_PREFIX = "128"; // 已领等级 key：1281~12810
+  const SUMMER_WO_LEVEL_EXP = 1000;     // 每级需要 1000 战令经验
+  const SUMMER_WO_MAX_LEVEL = 10;
+  const SUMMER_WO_TODAY_TARGET = 10;    // 今日抽奖任务 103/104/105 = 1/5/10 次
+  const SUMMER_WO_MAX_STEPS = 80;       // 纯防死循环上限，不是轮数
+  const SUMMER_WO_ACTIVITY_DAYS = 7;    // 签到共 7 天：record 的 key 1~7
+  const SUMMER_WO_MAX_PATCH_DAYS = SUMMER_WO_ACTIVITY_DAYS - 1; // 第 7 天活动结束，最多补前 6 天
+  const SUMMER_WO_TASK_NAME = "暑期战令换皮";
+
+  // ---- 活动周期缓存：同批只由首个账号探测，其余账号全部复用 ----
+  // 同一期活动的 actId 对所有账号完全一致，130 个账号各探测 3 次（本周/上周/上上周）
+  // 等于 390 次无效请求。因此首个账号探测成功后写入「本次执行内存 + localStorage」，
+  // 其余账号（含并发执行的）直接复用同一 actId；各账号仅再查一次自己的战令状态
+  //（todayLottery / 累计抽奖 / 已领任务按账号不同，必须各自查询）。
+  const SUMMER_WO_ACT_CACHE_KEY = "summerWarOrder_actCache";
+  const SUMMER_WO_ACT_CACHE_TTL = 7 * 24 * 60 * 60 * 1000; // 7 天，覆盖一周活动
+  const SUMMER_WO_PROBE_MAX_FAIL = 2; // 连续探测失败几次后其余账号不再逐个探测
+
+  let summerWoActMemory = null;       // 本次执行已确定的活动周期（含 mission，无法序列化）
+  let summerWoActProbePromise = null; // 探测去重：并发账号共享同一个 Promise
+  let summerWoProbeFailCount = 0;
+  // 探测时真的遇到超时/断线的账号：「探测不到活动」有两种原因，必须分开——
+  //   ① 该周期确实没有活动（服务端按业务错误回包）→ 确定性结果，本轮就是「跳过」；
+  //   ② 命令超时/连接断开导致没拿到包 → 结果不确定，应判失败并进补跑重连。
+  const summerWoProbeTimedOutIds = new Set();
+  const SUMMER_WO_CONN_ERROR_PATTERNS = [
+    "请求超时", "连接超时", "WebSocket连接失败", "握手失败",
+    "创建WebSocket客户端失败", "重连失败", "等待连接槽位超时",
+    "other login", "账号在其它地方登录",
+  ];
+  const isSummerWoConnError = (err) => {
+    const msg = String((err && err.message) || err || "");
+    return !!msg && SUMMER_WO_CONN_ERROR_PATTERNS.some((p) => msg.includes(p));
+  };
+
+  // 本周五（可回退 N 周），用于兼容 3 周活动沿用起始周五 actId
+  const summerWoCycleFriday = (date, back = 0) => {
+    const d = new Date(date);
+    const diff = (d.getDay() - 5 + 7) % 7;
+    d.setHours(0, 0, 0, 0);
+    d.setDate(d.getDate() - diff - back * 7);
+    return d;
+  };
+  const summerWoPrefixOf = (d) =>
+    `${String(d.getFullYear()).slice(-2)}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}`;
+  const buildSummerWoActIds = (prefix, friday) => ({
+    prefix,
+    friday,
+    warOrder: Number(prefix + "1"),
+    lottery: Number(prefix + "2"),
+    exchange: Number(prefix + "3"),
+    shop: Number(prefix + "4"),
+    sign: Number(prefix + "5"),
+    goods1: Number(prefix + "41"),
+    mission: (n) => Number(prefix + String(n)),
+  });
+  // 当前生效的那一期：周五 12 点后是本周期，之前仍是上一期
+  const getSummerWoEffectiveFriday = (now) => {
+    const thisFriday = summerWoCycleFriday(now, 0);
+    const openAt = new Date(thisFriday);
+    openAt.setHours(12, 0, 0, 0);
+    return now >= openAt ? thisFriday : summerWoCycleFriday(now, 1);
+  };
+  const readSummerWoActCache = (now) => {
+    try {
+      const raw = localStorage.getItem(SUMMER_WO_ACT_CACHE_KEY);
+      if (!raw) return null;
+      const cache = JSON.parse(raw);
+      if (!cache || !cache.prefix || !cache.fridayTs) return null;
+      if (Date.now() - Number(cache.savedAt || 0) > SUMMER_WO_ACT_CACHE_TTL) return null;
+      // 换期校验：缓存前缀必须是「当前生效的那一期」，否则重新探测
+      if (cache.prefix !== summerWoPrefixOf(getSummerWoEffectiveFriday(now))) return null;
+      return buildSummerWoActIds(cache.prefix, new Date(Number(cache.fridayTs)));
+    } catch {
+      return null;
+    }
+  };
+  const writeSummerWoActCache = (act) => {
+    try {
+      localStorage.setItem(SUMMER_WO_ACT_CACHE_KEY, JSON.stringify({
+        prefix: act.prefix,
+        fridayTs: act.friday.getTime(),
+        savedAt: Date.now(),
+      }));
+    } catch {
+      // 配额写满时静默失败：缓存只是加速手段，不影响任务本身
+    }
+  };
+  const summerWoBodyOf = (res) => {
+    if (!res || typeof res !== "object") return {};
+    const b = res.body;
+    if (b && typeof b === "object" && (b.activity || b.role || b.lotteryInfo || b.reward)) return b;
+    return res;
+  };
+  // 用已确定的 actId 查该账号自己的战令信息（todayLottery / 累计抽奖 / 已领任务）
+  const fetchSummerWoWarOrderInfo = async (tokenId, act, sleep, delayMs) => {
+    try {
+      const resp = await tokenStore.sendMessageWithPromise(
+        tokenId, "activity_warorderget", { actId: act.warOrder }, 6000,
+      );
+      await sleep(delayMs);
+      return resp;
+    } catch {
+      await sleep(delayMs);
+      return null;
+    }
+  };
+  // 探测活动周期：本周五 → 上周五 → 上上周五
+  const probeSummerWoAct = async (tokenId, now, sleep, delayMs) => {
+    for (let back = 0; back < 3; back++) {
+      if (shouldStop.value) return null;
+      const friday = summerWoCycleFriday(now, back);
+      const ids = buildSummerWoActIds(summerWoPrefixOf(friday), friday);
+      try {
+        const resp = await tokenStore.sendMessageWithPromise(
+          tokenId, "activity_warorderget", { actId: ids.warOrder }, 6000,
+        );
+        const info = summerWoBodyOf(resp)?.activity?.warOrderActivityInfo?.[String(ids.warOrder)];
+        if (info) return { act: ids, firstWoResp: resp, ownerTokenId: tokenId };
+      } catch (err) {
+        // 该周期无活动时服务端报错，继续回退上一周；
+        // 若是超时/断线，记下账号——最终「探测不到活动」时按连接失败处理，而不是当成「没有活动」跳过
+        if (isSummerWoConnError(err)) summerWoProbeTimedOutIds.add(tokenId);
+      }
+      await sleep(delayMs);
+    }
+    return null;
+  };
+  /**
+   * 取活动周期：本次内存 → localStorage 缓存 → 首个账号探测（并发共享同一 Promise）
+   * @returns {Promise<{act:Object, firstWoResp:Object|null}|null>}
+   */
+  const resolveSummerWoAct = async (tokenId, log, sleep, delayMs, now) => {
+    // 1. 本次执行已确定：直接复用，只查本账号状态
+    if (summerWoActMemory) {
+      const act = summerWoActMemory;
+      log(`复用本批次活动周期 ${act.prefix}（战令 ${act.warOrder}，由首个账号探测）`, "info");
+      const resp = await fetchSummerWoWarOrderInfo(tokenId, act, sleep, delayMs);
+      return { act, firstWoResp: resp };
+    }
+    // 2. 跨执行缓存（换期后 readSummerWoActCache 会返回 null）
+    const cached = readSummerWoActCache(now);
+    if (cached) {
+      summerWoActMemory = cached;
+      log(`复用缓存的活动周期 ${cached.prefix}（战令 ${cached.warOrder}），无需重复探测`, "info");
+      const resp = await fetchSummerWoWarOrderInfo(tokenId, cached, sleep, delayMs);
+      return { act: cached, firstWoResp: resp };
+    }
+    // 3. 连续探测失败后不再逐个账号重试（避免全批账号各探 3 次）
+    if (summerWoProbeFailCount >= SUMMER_WO_PROBE_MAX_FAIL) {
+      log(`已连续 ${summerWoProbeFailCount} 次探测失败，本账号不再重复探测`, "warning");
+      return null;
+    }
+    // 4. 首个账号探测，其余并发账号共享同一个 Promise
+    if (!summerWoActProbePromise) {
+      summerWoActProbePromise = (async () => {
+        try {
+          return await probeSummerWoAct(tokenId, now, sleep, delayMs);
+        } finally {
+          summerWoActProbePromise = null;
+        }
+      })();
+    }
+    let probed = null;
+    try {
+      probed = await summerWoActProbePromise;
+    } catch {
+      probed = null;
+    }
+    if (!probed) {
+      summerWoProbeFailCount++;
+      return null;
+    }
+    summerWoProbeFailCount = 0;
+    summerWoActMemory = probed.act;
+    writeSummerWoActCache(probed.act);
+    log(`探测到活动周期 ${probed.act.prefix}（战令 ${probed.act.warOrder}），已写入缓存供其余账号复用`, "success");
+    // 探测者直接复用探测响应；其余并发账号需各自查一次自己的状态
+    if (probed.ownerTokenId === tokenId) {
+      return { act: probed.act, firstWoResp: probed.firstWoResp };
+    }
+    const resp = await fetchSummerWoWarOrderInfo(tokenId, probed.act, sleep, delayMs);
+    return { act: probed.act, firstWoResp: resp };
+  };
+
+  /**
+   * 批量暑期战令换皮
+   * 签到（含补签）→ 商城免费商品 → 领任务 → 累抽档位 → 战令等级 → 补今日抽奖
+   */
+  const batchSummerWarOrder = async (options = {}) => {
+    if (selectedTokens.value.length === 0) return;
+
+    const now = new Date();
+    // 与「换皮闯关」开始条件一致：周五中午 12 点前活动尚未开始
+    if (now.getDay() === 5 && now.getHours() < 12) {
+      addLog({
+        time: new Date().toLocaleTimeString(),
+        message: `当前为周五上午${now.getHours()}:00，${SUMMER_WO_TASK_NAME}活动尚未开始（周五中午12点开始），跳过执行`,
+        type: "warning",
+      });
+      message.warning(`${SUMMER_WO_TASK_NAME}活动尚未开始，周五中午12点后可执行`);
+      return;
+    }
+
+    // ★ 单账号加速：必须先置位再取延迟，否则 getModuleDelay 读到的还是未加速的值
+    //   （与其他批量任务同一口径，结束时统一还原，避免污染同批次的后续任务/定时任务）
+    const prevSingleMode = batchSettings.singleAccountMode;
+    const isSingleAccount = selectedTokens.value.length === 1;
+    if (batchSettings.singleAccountSpeedUp && isSingleAccount) {
+      batchSettings.singleAccountMode = true;
+    }
+
+    // ★ 延迟控制：任务级 options.delay > 0 时覆盖；否则跟随「延迟设置」中爬塔/换皮分组
+    //   （_getModuleDelay 内部已包含单账号加速倍率与任务级 _delayOverride）
+    const delayOverride = Number(options?.delay) > 0 ? Number(options.delay) : 0;
+    const CMD_DELAY = delayOverride > 0 ? delayOverride : _getModuleDelay("tower");
+
+    // ★ 并发控制：任务级 options.concurrency > 模块级覆盖（周年庆）> 全局 batchSettings.maxActive
+    const concurrencyOverride = Number(options?.concurrency) > 0 ? Number(options.concurrency) : 0;
+    const maxConcurrent = concurrencyOverride > 0
+      ? concurrencyOverride
+      : (_concurrencyOverride > 0 ? _concurrencyOverride : (batchSettings.maxActive || 5));
+
+    isRunning.value = true;
+    shouldStop.value = false;
+    selectedTokens.value.forEach((id) => {
+      tokenStatus.value[id] = "waiting";
+    });
+
+    if (batchSettings.singleAccountMode && batchSettings.singleAccountSpeedUp && isSingleAccount) {
+      const only = tokens.value.find((t) => t.id === selectedTokens.value[0]);
+      const mult = typeof batchSettings.singleAccountMultiplier === "number"
+        ? batchSettings.singleAccountMultiplier
+        : 0.2;
+      addLog({
+        time: new Date().toLocaleTimeString(),
+        message: `⚡ ${only?.name || "单账号"} 单账号加速模式（延迟×${mult}）`,
+        type: "info",
+      });
+    }
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: `📊 ${SUMMER_WO_TASK_NAME}：共 ${selectedTokens.value.length} 个账号，并发数 ${maxConcurrent}，步骤延迟 ${CMD_DELAY}ms${delayOverride > 0 ? "（任务级覆盖）" : "（跟随延迟分组·爬塔/换皮）"}`,
+      type: "info",
+    });
+
+    // 每次执行重新判定：本次执行内只由首个账号探测一次，其余账号（含并发）复用缓存
+    summerWoActMemory = null;
+    summerWoActProbePromise = null;
+    summerWoProbeFailCount = 0;
+    summerWoProbeTimedOutIds.clear();
+
+    const processSummerWarOrder = async (tokenId) => {
+      if (shouldStop.value) return;
+
+      tokenStatus.value[tokenId] = "running";
+      const token = tokens.value.find((t) => t.id === tokenId);
+      const tokenName = token?.name || tokenId;
+
+      const num = (v) => Number(v) || 0;
+      const sleep = async (ms) => safeDelay(ms);
+      const log = (text, type = "info") => {
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `[${tokenName}] ${text}`,
+          type,
+        });
+      };
+      // 响应体可能是 body 本身，也可能被包一层 body
+      const bodyOf = (res) => {
+        if (!res || typeof res !== "object") return {};
+        const b = res.body;
+        if (b && typeof b === "object" && (b.activity || b.role || b.lotteryInfo || b.reward)) return b;
+        return res;
+      };
+
+      try {
+        await ensureConnection(tokenId);
+        log(`=== 开始${SUMMER_WO_TASK_NAME} ===`, "info");
+
+        // ---------- 0. 活动周期（首个账号探测 → 其余账号复用缓存） ----------
+        const resolved = await resolveSummerWoAct(tokenId, log, sleep, CMD_DELAY, now);
+        if (!resolved) {
+          log(`未探测到进行中的${SUMMER_WO_TASK_NAME}活动（本周/上周/上上周均无效），跳过`, "warning");
+          // ✅ 与其他任务口径一致（无体力 / 活动未开启 / 已结束都判「跳过」）：
+          //    此处原先置 failed，叠加顶层「未 completed + 最近一次命令超时」的兜底，
+          //    账号会被记成「因连接问题未完成」并进入补跑队列——可活动本身并不存在，
+          //    补跑只会再探测 3 次、再关一次连接，循环误报。
+          //    仅当探测过程真的超时/断线（结果不确定）才保留 failed，让补跑重连后再探。
+          if (summerWoProbeTimedOutIds.has(tokenId)) {
+            tokenStatus.value[tokenId] = "failed";
+            log(`探测${SUMMER_WO_TASK_NAME}活动时连接异常，本轮判失败（稍后补跑重连再探测）`, "warning");
+          } else {
+            tokenStatus.value[tokenId] = "completed";
+            // 无活动时服务端不回包，探测请求可能已把「最近一次命令超时」写进 tokenStore；
+            // 这里消费掉，否则顶层兜底仍会把「跳过」误判成连接问题
+            if (typeof tokenStore.clearLastTimeoutError === "function") {
+              try { tokenStore.clearLastTimeoutError(tokenId); } catch (e) { /* 消费失败不影响跳过结果 */ }
+            }
+          }
+          return;
+        }
+        const act = resolved.act;
+        const firstWoResp = resolved.firstWoResp;
+        if (!firstWoResp) {
+          log("未能读取本账号战令状态（activity_warorderget 无响应），将以 activity_get 结果继续", "warning");
+        }
+        log(`命中活动周期 ${act.prefix}（战令 ${act.warOrder} / 商城 ${act.shop} / 签到 ${act.sign}）`, "success");
+        if (act.prefix !== summerWoPrefixOf(summerWoCycleFriday(now, 0))) {
+          log(`本周无新一期活动，沿用 ${act.prefix} 期（3 周活动）`, "info");
+        }
+
+        const todayStart = new Date(now);
+        todayStart.setHours(0, 0, 0, 0);
+        // 签到按「活动第几天」记录：commonActivityInfo[签到ID].record 的 key 1~7 = 第 1~7 天。
+        // 每日签到 patchDay 固定 0（服务端按当前天数入账）；补签 patchDay = 漏签那一天的序号。
+        const dayIndex = Math.max(
+          1,
+          Math.min(
+            SUMMER_WO_ACTIVITY_DAYS,
+            Math.round((todayStart.getTime() - act.friday.getTime()) / 86400000) + 1,
+          ),
+        );
+
+        const state = {
+          info: null,                  // activity_warorderget 的 warOrderActivityInfo[actId]
+          warOrderItemId: null,        // 战令经验 ID（本次抓包 5294）
+          lotteryItemId: null,         // 抽奖道具 ID = 战令经验 ID + 1（5295）
+          warOrderQty: 0,              // 战令经验总量
+          lotteryQty: 0,               // 抽奖道具当前存量
+          lotteryNum: 0,               // 累计寻宝抽奖次数
+          todayLottery: 0,             // 今日寻宝抽奖次数
+          claimedTiers: {},            // 已领寻宝进度档位
+          tierBase: null,              // 档位基址（本次 68~134，旧活动 1~67）
+          tierDirty: true,             // 累计次数变化后才需要重新查档位
+          signRecord: {},              // commonActivityInfo[签到ID].record，key 1~7 按天
+          signedDone: false,           // 今天（第 dayIndex 天）是否已签
+          shopDone: false,
+          arenaDone: false,
+          blockedTasks: new Set(),     // 本轮领奖被服务端拒绝的任务，避免反复发包
+          claimedTasks: 0,
+          claimedLevels: 0,
+          claimedTiersCnt: 0,
+          lotteryTimes: 0,
+        };
+
+        // ---------- 命令封装 ----------
+        const call = async (cmd, params, desc, timeout = 8000) => {
+          const res = await tokenStore.sendMessageWithPromise(tokenId, cmd, params, timeout);
+          // 批量调用可能返回 {error} 而不抛异常，统一转成异常便于上层容错
+          if (res && (res.error || (typeof res.code === "number" && res.code !== 0))) {
+            throw new Error(`${desc} 失败: ${res.error?.message || res.error || res.code}`);
+          }
+          await sleep(CMD_DELAY);
+          return res;
+        };
+        const safeCall = async (cmd, params, desc, timeout) => {
+          try {
+            return await call(cmd, params, desc, timeout);
+          } catch (callErr) {
+            log(`${desc}: ${callErr.message}`, "warning");
+            return null;
+          }
+        };
+
+        // 从任意响应里观察任务状态 / 进度 / 关键道具 ID 与数量
+        const observe = (res, kind, deriveIds = false) => {
+          const b = bodyOf(res);
+          const rewards = Array.isArray(b.reward) ? b.reward : [];
+          const items = b.role?.items || {};
+
+          // 关键 ID 只在确定会发放战令经验/抽奖道具的领奖响应里推导；
+          // 抽奖结果响应含 5297 等碎片，不能拿它判定 ID
+          if (deriveIds && (!state.warOrderItemId || !state.lotteryItemId)) {
+            const cand = rewards.find((r) => {
+              const iid = num(r.itemId);
+              const val = num(r.value);
+              if (!(iid >= 5000 && iid < 6000 && val > 0)) return false;
+              return kind === "warorder" ? val >= 100 : val < 100;
+            });
+            if (cand) {
+              const iid = num(cand.itemId);
+              if (kind === "warorder") {
+                state.warOrderItemId = iid;
+                state.lotteryItemId = iid + 1;
+              } else {
+                state.lotteryItemId = iid;
+                state.warOrderItemId = iid - 1;
+              }
+              log(`识别到战令经验ID=${state.warOrderItemId}、抽奖道具ID=${state.lotteryItemId}`, "success");
+            }
+          }
+
+          // 数量以 role.items 的绝对总量为准
+          const woItem = state.warOrderItemId ? items[state.warOrderItemId] : null;
+          const ltItem = state.lotteryItemId ? items[state.lotteryItemId] : null;
+          if (woItem != null) state.warOrderQty = num(woItem.quantity ?? woItem);
+          if (ltItem != null) state.lotteryQty = num(ltItem.quantity ?? ltItem);
+
+          // 领奖响应会带回完整的 complete / taskClaimed / rewardClaimed（权威状态）
+          const wo = b.activity?.warOrderActivityInfo?.[String(act.warOrder)];
+          if (wo) {
+            state.info = wo;
+            const c = wo.complete || {};
+            const todayVal = c[String(act.mission(103))];
+            const cumVal = c[String(act.mission(142))];
+            if (todayVal != null) state.todayLottery = Math.max(state.todayLottery, num(todayVal));
+            if (cumVal != null) state.lotteryNum = Math.max(state.lotteryNum, num(cumVal));
+          }
+          const li = b.lotteryInfo;
+          if (li) {
+            if (li.lotteryNum != null) state.lotteryNum = Math.max(state.lotteryNum, num(li.lotteryNum));
+            if (li.cumulativeClaimedMap && typeof li.cumulativeClaimedMap === "object") {
+              state.claimedTiers = { ...state.claimedTiers, ...li.cumulativeClaimedMap };
+              const keys = Object.keys(li.cumulativeClaimedMap).map(num).filter((x) => x > 0);
+              if (keys.length && state.tierBase == null) {
+                state.tierBase = Math.min(...keys) >= 68 ? 68 : 1;
+              }
+            }
+          }
+          const common = b.activity?.commonActivityInfo;
+          if (common) {
+            const signRec = common[String(act.sign)]?.record;
+            const shopRec = common[String(act.shop)]?.record;
+            if (signRec) {
+              // record 的 key 就是活动第几天（1=第一天 ... 7=第七天），
+              // 合并而不是覆盖，避免抽奖/签到推送只带部分天时丢记录
+              state.signRecord = { ...state.signRecord, ...signRec };
+              state.signedDone = !!state.signRecord[String(dayIndex)];
+            }
+            if (shopRec && shopRec[String(act.goods1)]) state.shopDone = true;
+          }
+        };
+
+        // 运行记录回写任务完成度（不是通过发包回看，是通过运行记录回看）。
+        // complete[103/104/105] 共享「今日抽奖次数」，complete[142~160] 共享「累计抽奖次数」。
+        const applyLocalProgress = () => {
+          if (!state.info) return;
+          state.info.complete = state.info.complete || {};
+          const c = state.info.complete;
+          for (const n of [103, 104, 105]) c[String(act.mission(n))] = state.todayLottery;
+          for (let n = 142; n <= 160; n++) c[String(act.mission(n))] = state.lotteryNum;
+          if (state.arenaDone) {
+            const k = String(act.mission(102));
+            c[k] = Math.max(num(c[k]), 1);
+          }
+        };
+
+        // 任务 ID -> 达成所需次数
+        const missionNeed = (id) => {
+          const tail = String(id).slice(act.prefix.length);
+          if (["101", "102", "103", "141"].includes(tail)) return 1;
+          if (tail === "104") return 5;
+          if (tail === "105") return 10;
+          if (/^1(4[2-9]|5[0-9]|60)$/.test(tail)) return (num(tail) - 141) * 10; // 142→10 ... 160→190
+          return null;
+        };
+        const claimableMissions = () => {
+          applyLocalProgress();
+          const complete = state.info?.complete || {};
+          const claimed = state.info?.taskClaimed || {};
+          const out = [];
+          for (const [key, val] of Object.entries(complete)) {
+            if (!String(key).startsWith(act.prefix)) continue;
+            if (state.blockedTasks.has(num(key))) continue;
+            if (claimed[key] === true || claimed[key] === 1) continue;
+            const need = missionNeed(key);
+            if (need != null && num(val) >= need) out.push(num(key));
+          }
+          return out.sort((a, b) => a - b);
+        };
+
+        // 一次只领一个，按 missionId 升序（103→104→105 是链式任务），
+        // 每次领完 observe 更新权威状态后重新计算，避免快照列表漏领
+        const claimTasks = async () => {
+          let n = 0;
+          for (let guard = 0; guard < 30; guard++) {
+            if (shouldStop.value) break;
+            const list = claimableMissions();
+            if (!list.length) break;
+            const missionId = list[0];
+            const res = await safeCall(
+              "activity_warordertaskclaim",
+              { actId: act.warOrder, missionId },
+              `领取任务 ${missionId}`,
+            );
+            if (!res) {
+              state.blockedTasks.add(missionId);
+              continue;
+            }
+            observe(res, "warorder", true);
+            state.info.taskClaimed = state.info.taskClaimed || {};
+            state.info.taskClaimed[String(missionId)] = true;
+            state.claimedTasks++;
+            n++;
+            log(`领取任务 ${missionId} 成功（战令经验 ${state.warOrderQty}）`, "info");
+          }
+          return n;
+        };
+
+        const claimLevels = async () => {
+          let n = 0;
+          for (let guard = 0; guard < SUMMER_WO_MAX_LEVEL; guard++) {
+            if (shouldStop.value) break;
+            const claimedMap = state.info?.rewardClaimed || {};
+            const claimed = Object.keys(claimedMap).filter((k) => String(k).startsWith(SUMMER_WO_LEVEL_PREFIX)).length;
+            if (claimed >= SUMMER_WO_MAX_LEVEL) break;
+            // 战令经验总量 >= (已领等级 + 1) * 1000 才可领下一级
+            if (state.warOrderQty < (claimed + 1) * SUMMER_WO_LEVEL_EXP) break;
+            const res = await safeCall(
+              "activity_warorderrewardclaim",
+              { actId: act.warOrder },
+              `领取战令经验等级 ${claimed + 1}`,
+            );
+            if (!res) break;
+            observe(res, "lottery", true);
+            // 响应未带等级更新时用运行记录兜底，避免重复领取同一级
+            // （战令经验数量也可能来自 role_getroleinfo，此时 state.info 尚未建立）
+            if (!state.info) state.info = {};
+            state.info.rewardClaimed = state.info.rewardClaimed || {};
+            state.info.rewardClaimed[SUMMER_WO_LEVEL_PREFIX + String(claimed + 1)] = 1;
+            state.claimedLevels++;
+            n++;
+            log(`领取战令经验等级 ${claimed + 1}（可能产出抽奖道具）`, "info");
+          }
+          return n;
+        };
+
+        const claimTiers = async () => {
+          if (!state.tierDirty) return 0;
+          if (state.tierBase == null) {
+            const infoRes = await safeCall("activity_getlotteryinfo", {}, "查询寻宝进度");
+            if (infoRes) observe(infoRes, "lottery");
+          }
+          // 档位 id 本次延续上一期为 68~134，旧活动为 1~67，两套都兼容
+          const bases = state.tierBase == null ? [68, 1] : [state.tierBase];
+          let n = 0;
+          for (let i = 0; i < SUMMER_WO_LOTTERY_TIERS.length; i++) {
+            if (shouldStop.value) break;
+            if (state.lotteryNum < SUMMER_WO_LOTTERY_TIERS[i]) break;
+            let got = false;
+            for (const base of bases) {
+              const id = base + i;
+              if (state.claimedTiers[String(id)]) {
+                state.tierBase = base;
+                got = true;
+                break;
+              }
+              const res = await safeCall("activity_claimlotterycumulative", { id }, `领取寻宝进度奖励 ${id}`);
+              if (!res) continue;
+              state.tierBase = base;
+              state.claimedTiers[String(id)] = true;
+              observe(res, "lottery", true);
+              state.claimedTiersCnt++;
+              n++;
+              got = true;
+              log(`领取寻宝进度奖励 ${id}（抽奖道具 ${state.lotteryQty}）`, "info");
+              break;
+            }
+            if (!got) break; // 当前档位领不到，后续档位也不会开放
+          }
+          state.tierDirty = false;
+          return n;
+        };
+
+        const doArenaOnce = async () => {
+          const hour = new Date().getHours();
+          if (hour < 6 || hour > 22) {
+            log("竞技场不在 6:00-22:00 开放，跳过今日竞技场任务", "warning");
+            return false;
+          }
+          await safeCall("arena_startarea", {}, "开始竞技场");
+          const targets = await safeCall("arena_getareatarget", {}, "获取竞技场目标");
+          const target = pickArenaTargetId(targets, {});
+          const targetId = target?.targetId;
+          if (!targetId) {
+            log("未找到竞技场对手，跳过今日竞技场任务", "warning");
+            return false;
+          }
+          const res = await safeCall("fight_startareaarena", { targetId }, "执行1次竞技场战斗", 10000);
+          return !!res;
+        };
+
+        const doLottery = async (times) => {
+          // 今日抽奖硬上限：任何兜底路径都不允许把 10/10 抽成 11/10
+          if (state.todayLottery + times > SUMMER_WO_TODAY_TARGET) {
+            log(`今日抽奖已达 ${state.todayLottery}/${SUMMER_WO_TODAY_TARGET}，不再额外抽奖`, "warning");
+            return false;
+          }
+          if (state.lotteryItemId && state.lotteryQty < times) {
+            log(`抽奖道具不足（现有 ${state.lotteryQty}，需要 ${times}）`, "warning");
+            return false;
+          }
+          const before = state.lotteryNum;
+          const res = await safeCall("activity_lottery", { times }, `寻宝抽奖 ${times} 次`, 10000);
+          if (!res) return false;
+          observe(res, "lottery");
+          if (state.lotteryNum <= before) state.lotteryNum = before + times;
+          state.todayLottery += times;
+          state.lotteryTimes += times;
+          if (state.lotteryItemId) state.lotteryQty = Math.max(0, state.lotteryQty - times);
+          state.tierDirty = true;
+          state.blockedTasks.clear();
+          applyLocalProgress();
+          log(
+            `寻宝抽奖 ${times} 次：今日 ${state.todayLottery}/${SUMMER_WO_TODAY_TARGET}、`
+            + `累计 ${state.lotteryNum}、道具余 ${state.lotteryQty}`,
+            "info",
+          );
+          return true;
+        };
+
+        // 今日未满 10 次时按「是否拿到抽奖道具 ID」分两种决策：
+        // 1) 已拿到 ID：今日 0 次→补到 1 次、0<N<5→补到 5 次、5<=N<10→补到 10 次，
+        //    统计需要的道具数（1 / 5-N / 10-N），够才按命令间隔逐次 times:1 抽相应次数；
+        // 2) 还没拿到 ID：只有今日完成度 0 时试抽 1 次，随后领 103 任务奖励反查 ID；
+        //    初始完成度 0<N<10 且无 ID 时一律跳过，避免盲抽浪费。
+        const lotteryStep = async () => {
+          const n = state.todayLottery;
+          if (n >= SUMMER_WO_TODAY_TARGET) return false;
+
+          if (!state.lotteryItemId) {
+            if (n !== 0) {
+              log(`今日抽奖 ${n}/${SUMMER_WO_TODAY_TARGET} 且尚未识别抽奖道具 ID，跳过抽奖避免浪费`, "warning");
+              return false;
+            }
+            const ok = await doLottery(1);
+            if (ok) await claimTasks();
+            return ok;
+          }
+
+          const qty = state.lotteryQty;
+          if (qty <= 0) return false;
+          const nextTier = n === 0 ? 1 : (n < 5 ? 5 : SUMMER_WO_TODAY_TARGET);
+          const times = Math.min(nextTier - n, qty, SUMMER_WO_TODAY_TARGET - n);
+          if (times <= 0) return false;
+          let done = 0;
+          for (let i = 0; i < times; i++) {
+            if (shouldStop.value) break;
+            if (!(await doLottery(1))) break;
+            done++;
+          }
+          return done > 0;
+        };
+
+        // ---------- 1. 权威任务信息 ----------
+        if (firstWoResp) {
+          observe(firstWoResp, "warorder");
+          const c = state.info?.complete || {};
+          state.todayLottery = num(c[String(act.mission(103))]);
+          state.arenaDone = num(c[String(act.mission(102))]) > 0;
+          log(`任务状态：今日抽奖 ${state.todayLottery}/${SUMMER_WO_TODAY_TARGET}、累计抽奖 ${state.lotteryNum}`, "info");
+        }
+
+        // ---------- 2. 签到 / 商城免费商品 ----------
+        // 抽奖后游戏会推一个只含 warOrderActivityInfo 的 Activity_GetResp，
+        // 若它被 activity_get 的 Promise 抢先匹配，就再查一次直到拿到含 commonActivityInfo 的完整响应
+        let hasCommonInfo = false;
+        for (let retry = 0; retry < 3; retry++) {
+          const res = await safeCall("activity_get", {}, "获取活动完成状态");
+          if (res) observe(res, "lottery");
+          if (res && bodyOf(res)?.activity?.commonActivityInfo) {
+            hasCommonInfo = true;
+            break;
+          }
+        }
+        // 每日签到：patchDay 固定 0（服务端按当前天数写入 record）
+        if (!state.signedDone) {
+          const signRes = await safeCall(
+            "activity_claimsignreward",
+            { activityId: act.sign, patchDay: 0 },
+            `第 ${dayIndex} 天签到`,
+          );
+          if (signRes) {
+            observe(signRes, "lottery", true);
+            if (bodyOf(signRes)?.activity?.commonActivityInfo) hasCommonInfo = true;
+            state.signRecord[String(dayIndex)] = Math.floor(Date.now() / 1000);
+            state.signedDone = true;
+            log(`第 ${dayIndex} 天签到完成（抽奖道具 ${state.lotteryQty}）`, "success");
+          }
+        } else {
+          log(`第 ${dayIndex} 天已签到，跳过`, "info");
+        }
+
+        // 补签：次数不写死，直接按 record 里缺失的天算出来。
+        // patchDay = 漏签那一天的序号，只补今天之前（1 ~ dayIndex-1）且不超过最大补签天数。
+        const missingDays = [];
+        if (hasCommonInfo) {
+          for (let day = 1; day < dayIndex && day <= SUMMER_WO_MAX_PATCH_DAYS; day++) {
+            if (!state.signRecord[String(day)]) missingDays.push(day);
+          }
+        } else {
+          log("未取到完整签到记录（commonActivityInfo），跳过补签判定", "warning");
+        }
+        if (missingDays.length) {
+          log(`检测到漏签 ${missingDays.length} 天（第 ${missingDays.join("、")} 天），开始补签`, "info");
+        }
+        let patchedDays = 0;
+        for (const day of missingDays) {
+          if (shouldStop.value) break;
+          const patchRes = await safeCall(
+            "activity_claimsignreward",
+            { activityId: act.sign, patchDay: day },
+            `补签第 ${day} 天`,
+          );
+          if (!patchRes) continue; // 某天补签失败不影响其余缺失天
+          observe(patchRes, "lottery", true);
+          state.signRecord[String(day)] = Math.floor(Date.now() / 1000);
+          patchedDays++;
+          log(`补签第 ${day} 天完成（抽奖道具 ${state.lotteryQty}）`, "success");
+        }
+        if (missingDays.length) {
+          log(`补签完成 ${patchedDays}/${missingDays.length} 天`, "info");
+        }
+
+        if (!state.shopDone) {
+          const buyRes = await safeCall(
+            "activity_commonbuygoods",
+            { goodsId: act.goods1 },
+            "领取商城免费商品",
+            6000,
+          );
+          if (buyRes) {
+            observe(buyRes, "lottery", true);
+            state.shopDone = true;
+            log("商城免费商品已领取", "success");
+          }
+        } else {
+          log("商城第 1 件免费商品已领取，跳过", "info");
+        }
+
+        // ---------- 3. 首轮领奖（登录 101 等），拿到关键道具 ID ----------
+        await claimTasks();
+
+        // ---------- 3.5 今日抽奖已达标 ----------
+        if (state.todayLottery >= SUMMER_WO_TODAY_TARGET) {
+          log(
+            `今日抽奖已达 ${state.todayLottery}/${SUMMER_WO_TODAY_TARGET}，`
+            + `本次不再执行任何抽奖；未领奖励继续按正常领奖程序处理`,
+            "info",
+          );
+        }
+
+        // ---------- 4. 关键 ID 兜底 ----------
+        if (!state.warOrderItemId || !state.lotteryItemId) {
+          const extra = await claimTiers();
+          if (extra === 0) {
+            log("暂无未领的寻宝进度奖励，关键 ID 将在后续领奖/补抽奖时继续识别", "info");
+          }
+        }
+
+        // ---------- 5. 角色信息补齐道具存量 ----------
+        if (state.lotteryItemId || state.warOrderItemId) {
+          const roleRes = await safeCall("role_getroleinfo", {}, "获取角色道具存量", 10000);
+          if (roleRes) observe(roleRes, "lottery");
+        }
+
+        // ---------- 6. 事件驱动主循环 ----------
+        // 每做一件有进展的事就重新计算：补竞技场 → 按序领任务 → 领进度档位 →
+        // 领战令等级 → 补今日抽奖。没有固定轮次，直到再无任何进展。
+        for (let step = 0; step < SUMMER_WO_MAX_STEPS; step++) {
+          if (shouldStop.value) break;
+          let progress = 0;
+
+          const c102 = num((state.info?.complete || {})[String(act.mission(102))]);
+          const claimed102 = state.info?.taskClaimed?.[String(act.mission(102))];
+          if (c102 === 0 && !claimed102 && !state.arenaDone) {
+            if (await doArenaOnce()) {
+              state.arenaDone = true;
+              applyLocalProgress();
+              progress++;
+              log("已补 1 次竞技场战斗，用于满足任务 102", "info");
+            }
+          }
+
+          progress += await claimTasks();
+          progress += await claimTiers();
+          progress += await claimLevels();
+
+          if (state.todayLottery < SUMMER_WO_TODAY_TARGET && (await lotteryStep())) {
+            progress++;
+          }
+
+          if (progress === 0) {
+            // 退出前用一次权威查询兜底，防止运行记录与服务端有偏差而漏领
+            const recheck = await safeCall("activity_warorderget", { actId: act.warOrder }, "复核战令任务状态");
+            if (recheck) observe(recheck, "warorder");
+            const again = await claimTasks();
+            if (again === 0) break;
+            progress += again;
+          }
+        }
+
+        log(
+          `=== ${SUMMER_WO_TASK_NAME}结束：今日抽奖 ${state.todayLottery}/${SUMMER_WO_TODAY_TARGET}、`
+          + `累计抽奖 ${state.lotteryNum}、领任务 ${state.claimedTasks}、领等级 ${state.claimedLevels}、`
+          + `领进度奖励 ${state.claimedTiersCnt} ===`,
+          "success",
+        );
+        tokenStatus.value[tokenId] = "completed";
+      } catch (error) {
+        tokenStatus.value[tokenId] = "failed";
+        log(`${SUMMER_WO_TASK_NAME}失败: ${error.message}`, "error");
+      } finally {
+        await safeCloseConnection(tokenId, tokenName);
+      }
+    };
+
+    const runBody = async () => {
+      // 并发由 runStreaming 的 maxConcurrent 控制（任务级 > 模块级 > 全局设置）
+      await runStreaming(selectedTokens.value, processSummerWarOrder, maxConcurrent);
+
+      // 批量重试失败账号（与其他任务口径一致）
+      const retryCount_max = batchSettings.defaultRetryCount || 2;
+      const retryWaitMs = batchSettings.retryDelay || 60000;
+      let failedTokenIds = selectedTokens.value.filter(id => tokenStatus.value[id] === "failed");
+
+      for (let retryRound = 0; retryRound < retryCount_max && failedTokenIds.length > 0; retryRound++) {
+        if (shouldStop.value) break;
+        addLog({ time: new Date().toLocaleTimeString(), message: `等待${retryWaitMs/1000}秒后重试 ${failedTokenIds.length} 个失败账号（第${retryRound+1}/${retryCount_max}轮）`, type: "info" });
+        await safeDelay(retryWaitMs);
+        const currentRetry = [...failedTokenIds];
+        failedTokenIds = [];
+        await runStreaming(currentRetry, processSummerWarOrder, maxConcurrent);
+        currentRetry.forEach(id => { if (tokenStatus.value[id] === "failed") failedTokenIds.push(id); });
+      }
+    };
+
+    try {
+      await runBody();
+    } finally {
+      // 还原单账号加速标志与运行状态，避免污染同批次的后续任务/定时任务
+      batchSettings.singleAccountMode = prevSingleMode;
+      isRunning.value = false;
+      currentRunningTokenId.value = null;
+    }
+
+    message.success(`${SUMMER_WO_TASK_NAME}结束`);
+  };
+
   return {
     climbTower,
     climbWeirdTower,
@@ -3412,6 +4325,8 @@ export function createTasksTower(deps) {
     newSkinTreasure: () => skinTreasure({ fixedTreasureActId: NEW_SERVER_TOWERS_ACT_ID + 1, newServer: true, label: '新区换皮寻宝' }),
     // 周年庆换皮活动（勾选执行）：换皮闯关 → 寻宝 → 免费礼包/累计奖励 → 生日祝福
     anniversaryActivity,
+    // 暑期战令换皮（战令类活动：签到/任务/累抽/通行证等级）
+    batchSummerWarOrder,
     batchUseItems,
     batchMergeItems,
   };

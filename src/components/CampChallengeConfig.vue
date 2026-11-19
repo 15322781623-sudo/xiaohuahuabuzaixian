@@ -43,27 +43,17 @@ const formationOptions = [
   { label: '竞技场阵容', value: 'arena' },
   { label: '不切换（使用当前阵容）', value: 'current' },
 ];
-const behaviorOptions = [
-  { label: '打不动就收手，收尾空投补足', value: 'airdrop' },
-  { label: '打不动就停手（不空投）', value: 'pause' },
-  { label: '挑战次数全部打真人', value: 'useAll' },
-];
-// 行为管理说明：随「策略 + 畏首畏尾 + 当前行为」联动展示
+// ✅ 行为管理已简化为单一策略（收手 + 收尾空投补足），下拉框移除；
+//    behavior 字段保留在配置里仅为兼容旧数据（normalize 统一归一为 airdrop）
+// 收手策略说明：随「策略 + 畏首畏尾」联动展示
 const behaviorHint = computed(() => {
-  const { strategy, behavior, cowardEnabled } = form.value;
+  const { strategy, cowardEnabled } = form.value;
   // 空投不占用挑战次数（10/15次），仅成功后计入成功击败次数，每日上限 3 次
   if (strategy === 'rewardFirst') return '挑战奖励优先：前 7 次（通行证 12 次）按积分硬打真人，累计失败到上限后剩余 3 次改打全营最弱守军，仍打不过收尾用最多 3 次空投补足（空投不占挑战次数）';
   if (strategy === 'airdropOnly') return '仅空投（挑战虚拟对手）：每日最多 3 次，不占用真人挑战次数，本项不生效';
-  const cowardOn = cowardEnabled !== false;
-  if (behavior === 'airdrop') {
-    return cowardOn
-      ? '空投不占挑战次数：畏首畏尾范围内无合适真人时，按「挑战奖励优先」式保底（轮流硬打→挑最弱），仍打不过则收手，收尾用最多 3 次空投补足击败数'
-      : '营内无可挑战真人、或最弱守军连败到上限仍打不过时收手，收尾用最多 3 次空投补足击败数后领奖';
-  }
-  if (behavior === 'pause') {
-    return '出现无失败余地或营内无可挑战真人时停手，不使用空投，直接领奖收场';
-  }
-  return '不设失败保护：挑战次数全部用于真人守军。击败达标（3/3）即跳过执行；只有未达标的账号才继续打，累计失败 7 次（通行证 12 次）后剩余 3 次改打全营最弱守军；次数用尽仍未达标，收尾才用最多 3 次空投补足（空投不占挑战次数）';
+  return cowardEnabled !== false
+    ? '空投不占挑战次数：畏首畏尾范围内无合适真人时，按「挑战奖励优先」式保底（轮流硬打→挑最弱），仍打不过则收手，收尾用最多 3 次空投补足击败数'
+    : '营内无可挑战真人、或最弱守军连败到上限仍打不过时收手，收尾用最多 3 次空投补足击败数后领奖';
 });
 // 「清空区域优先」时可指定优先清空的区域（上/中/下），否则按剩余最少自动
 const regionFirstOptions = [
@@ -128,19 +118,25 @@ const regionFirstOptions = [
     </n-form-item>
 
     <n-form-item label="排除对手">
-      <n-checkbox-group
-        :value="form.excludeLineups"
-        class="camp-exclude-group"
-        @update:value="set('excludeLineups', $event)"
-      >
-        <n-checkbox
-          v-for="r in LINEUP_RULES"
-          :key="r.name"
-          :value="r.name"
-          :label="r.name"
-          size="small"
-        />
-      </n-checkbox-group>
+      <div>
+        <n-checkbox-group
+          :value="form.excludeLineups"
+          class="camp-exclude-group"
+          @update:value="set('excludeLineups', $event)"
+        >
+          <n-checkbox
+            v-for="r in LINEUP_RULES"
+            :key="r.name"
+            :value="r.name"
+            :label="r.name"
+            size="small"
+          />
+        </n-checkbox-group>
+        <div class="camp-hint" style="margin-top: 4px">
+          按对手防守阵容（club_gettargetteam）判断：命中勾选组合、且参与判定的武将已满星30★或满级6000 才跳过（防止对手降级绕过）；
+          可挑战守军全部命中排除阵容时跳过真人挑战，收尾由空投补足击败数
+        </div>
+      </div>
     </n-form-item>
 
     <n-form-item label="畏首畏尾">
@@ -179,18 +175,18 @@ const regionFirstOptions = [
         <span class="camp-ratio-label">倍时退缩</span>
       </div>
       <div class="camp-ratio-row">
-        <span class="camp-ratio-label">对手总红淬炼是自己</span>
+        <span class="camp-ratio-label">对手总红淬炼比自己多</span>
         <n-input-number
-          :value="form.quenchRatio"
-          :min="0.8"
-          :max="5.0"
-          :step="0.1"
+          :value="form.quenchDiff"
+          :min="0"
+          :max="200"
+          :step="5"
           size="small"
           style="width: 110px"
           :disabled="isRewardFirst || form.cowardEnabled === false"
-          @update:value="set('quenchRatio', $event)"
+          @update:value="set('quenchDiff', $event)"
         />
-        <span class="camp-ratio-label">倍时退缩</span>
+        <span class="camp-ratio-label">点时退缩（0=不按红淬退缩）</span>
       </div>
     </n-form-item>
 
@@ -205,7 +201,7 @@ const regionFirstOptions = [
       </n-form-item>
       <n-form-item>
         <template #label>
-          行为管理
+          收手策略
           <n-tooltip trigger="hover">
             <template #trigger>
               <n-icon
@@ -221,13 +217,7 @@ const regionFirstOptions = [
             </div>
           </n-tooltip>
         </template>
-        <n-select
-          :value="form.behavior"
-          :options="behaviorOptions"
-          size="small"
-          :disabled="isRewardFirst"
-          @update:value="set('behavior', $event)"
-        />
+        <span class="camp-hint">打不动就收手，收尾用最多 3 次空投补足击败数（空投不占挑战次数）</span>
       </n-form-item>
     </div>
 

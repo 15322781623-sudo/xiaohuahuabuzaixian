@@ -106,14 +106,20 @@
         <p style="margin-bottom: 8px; color: #e67e22; font-size: 14px; font-weight: bold;">📌 激活码赞助方案</p>
         <p style="margin-bottom: 4px; color: #333; font-size: 13px;">💰 赞助 <b style="color:#e74c3c;">10元</b> = 1个激活码</p>
         <p style="margin-bottom: 4px; color: #333; font-size: 13px;">💰 赞助 <b style="color:#e74c3c;">20元</b> = 3个激活码</p>
-        <p style="margin-bottom: 8px; color: #333; font-size: 13px;">💰 赞助 <b style="color:#e74c3c;">30元</b> = 5个激活码</p>
-        <p style="margin-bottom: 4px; color: #999; font-size: 12px;">（每人最高5个激活码，避免倒卖）</p>
-        <p style="margin-bottom: 8px; color: #e67e22; font-size: 13px; font-weight: bold;">💡 赞助30以上可联系我授权云顿配置功能</p>
-        <p style="margin-bottom: 4px; color: #333; font-size: 13px;">🔄 激活码永久有效，可重置：在另一台设备输入激活码点击「重置卡密」即可</p>
-        <p style="color: #333; font-size: 13px;">🎁 残卷赠送ID：<b style="color:#e74c3c;">83203221</b></p>
+        <p style="margin-bottom: 4px; color: #333; font-size: 13px;">💰 赞助 <b style="color:#e74c3c;">30元</b> = 5个激活码</p>
+        <p style="margin-bottom: 8px; color: #999; font-size: 12px;">（每人最高5个激活码，避免倒卖）</p>
+        <p style="margin-bottom: 8px; color: #e67e22; font-size: 13px; font-weight: bold;">📌 续费收费标准</p>
+        <p style="margin-bottom: 4px; color: #333; font-size: 13px;">💰 续费 <b style="color:#e74c3c;">包月 2 元</b></p>
+        <p style="margin-bottom: 8px; color: #333; font-size: 13px;">💰 续费 <b style="color:#e74c3c;">包年 20 元</b></p>
+        <p style="margin-bottom: 8px; color: #e67e22; font-size: 13px; font-weight: bold;">📥 获取方式</p>
+        <p style="margin-bottom: 4px; color: #333; font-size: 13px;">① 可赞助后发送截图兑换兑换码</p>
+        <p style="margin-bottom: 8px; color: #333; font-size: 13px;">② 也可扫码支付，发送订单号 + 微信支付截图进行兑换</p>
+        <p style="margin-bottom: 8px; color: #e67e22; font-size: 13px; font-weight: bold;">✅ 本次调整说明</p>
+        <p style="margin-bottom: 4px; color: #333; font-size: 13px;">· 本次调整<strong>不影响所有旧版本</strong>，旧版本可正常继续使用，原有激活码保持不变</p>
+        <p style="margin-bottom: 4px; color: #333; font-size: 13px;">· 激活码上新增了 <b style="color:#e74c3c;">有效期至</b> 字段，可继续使用新版</p>
+        <p style="color: #333; font-size: 13px;">· 到期后才会无法使用新版本，可续费延长有效期</p>
       </div>
       <p style="margin-bottom: 12px; color: #e67e22; font-size: 13px; font-weight: 500;">赞助后请在QQ联系我领取激活码<br/>联系方式：<span style="font-weight: bold; color: #c0392b; letter-spacing: 1px;">1607863356</span></p>
-      <p style="margin-bottom: 12px; color: #999; font-size: 12px;">网页版目前太多人使用，暂时不再免费提供，赞助30以上可联系获取</p>
       <img :src="sponsorQrcode" alt="赞助二维码" style="max-width: 280px; width: 100%; border-radius: 8px; box-shadow: 0 2px 12px rgba(0,0,0,0.1);" />
     </div>
   </n-modal>

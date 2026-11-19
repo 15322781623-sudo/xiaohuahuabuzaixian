@@ -11,7 +11,7 @@
 export const TASK_MODULE_KEYS = {
   hangUp: ["claimHangUpRewards", "batchAddHangUpTime", "batchStudy", "batchStudyClaimReward", "batchclubsign", "batchLegionSignup", "batchClubSignup", "batchAirdropChallenge", "batchAirdropClaim", "batchPayloadSignup", "batchSignup", "batchWarGuessCheer", "batchHangUpUpgrade"],
   bottle: ["resetBottles", "batchlingguanzi"],
-  tower: ["climbTower", "climbWeirdTower", "batchClaimFreeEnergy", "skinChallenge", "skinTreasure", "newSkinChallenge", "newSkinTreasure", "anniversaryActivity", "batchUseItems", "batchMergeItems"],
+  tower: ["climbTower", "climbWeirdTower", "batchClaimFreeEnergy", "skinChallenge", "skinTreasure", "newSkinChallenge", "newSkinTreasure", "anniversaryActivity", "batchSummerWarOrder", "batchUseItems", "batchMergeItems"],
   film: ["filmClaim", "filmShopConfig"],
   saltField: ["batchSaltFieldDig", "batchSaltFieldLineup", "saltFieldDigForToken", "inSaltFieldWindow"],
   club: ["batchclubsign", "legion_storebuygoods", "legionStoreBuySkinCoins", "legionBuyBanDianDan", "batchLegionSignup", "batchPayloadSignup", "batchWarDeployEnter", "batchWarEnterOnly", "batchCampChallenge"],

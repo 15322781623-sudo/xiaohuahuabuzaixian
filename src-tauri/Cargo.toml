@@ -1,6 +1,6 @@
 [package]
 name = "肝王之王"
-version = "2.60.4"
+version = "2.61.2"
 description = "A Tauri App"
 authors = ["you"]
 license = ""

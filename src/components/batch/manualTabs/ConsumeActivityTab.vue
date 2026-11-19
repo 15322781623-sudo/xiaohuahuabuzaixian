@@ -1,5 +1,6 @@
 <template>
-              <n-space>
+              <!-- ★ wrap：手机窄屏时按钮自动换行，避免一排按钮横向溢出 -->
+              <n-space wrap>
                 <n-button
                   size="small"
                   @click="showConsumeModal = true"
@@ -60,10 +61,10 @@
                       size="small"
                       :disabled="isRunning || selectedTokens.length === 0"
                     >
-                      玄武活动奖励领取 ▾
+                      凤仪活动奖励领取 ▾
                     </n-button>
                   </template>
-                  <div style="padding: 4px; min-width: 160px;">
+                  <div style="padding: 4px; min-width: 240px; max-width: calc(100vw - 24px); box-sizing: border-box;">
                     <div style="margin-bottom: 8px; font-weight: 500;">选择领取项：</div>
                     <n-checkbox-group v-model:value="xuanwuClaimTypes">
                       <n-space vertical :size="4">
@@ -76,6 +77,19 @@
                         </n-checkbox>
                       </n-space>
                     </n-checkbox-group>
+                    <n-divider style="margin: 8px 0;" />
+                    <!-- ★ 窄屏（手机）自适应：两个输入框基础宽度 120px，
+                         容器放不下时「并发数」自动换到下一行，避免加减按钮挤压重叠 -->
+                    <div style="display: flex; flex-wrap: wrap; gap: 8px;">
+                      <div style="display: flex; flex-direction: column; gap: 4px; flex: 1 1 120px; min-width: 120px;">
+                        <label style="font-size: 12px; color: var(--text-secondary);" title="步骤间隔(ms)；0=跟随「延迟设置 → 标准操作」分组">步骤间隔(ms)</label>
+                        <n-input-number v-model:value="xuanwuDelayInput" :min="0" :max="10000" :step="100" size="small" placeholder="0=跟随分组" style="width: 100%;" />
+                      </div>
+                      <div style="display: flex; flex-direction: column; gap: 4px; flex: 1 1 120px; min-width: 120px;">
+                        <label style="font-size: 12px; color: var(--text-secondary);" title="并发账号数；0=跟随全局「最大并发数」">并发数</label>
+                        <n-input-number v-model:value="xuanwuConcurrencyInput" :min="0" :max="50" :step="1" size="small" placeholder="0=跟随全局" style="width: 100%;" />
+                      </div>
+                    </div>
                     <div style="margin-top: 6px; font-size: 12px; color: var(--text-tertiary);">
                       累抽奖励在通行证后领取；多次赐福抽奖默认不勾选
                     </div>
@@ -96,7 +110,7 @@
                   @click="openXuanwuShopModal"
                   :disabled="isRunning || selectedTokens.length === 0"
                 >
-                  玄武商店多选购买
+                  凤仪活动商店兑换购买
                 </n-button>
               </n-space>
 </template>
@@ -240,5 +254,7 @@ const {
   use_spotted_egg,
   weekly_market_free_gift,
   xuanwuClaimTypes,
+  xuanwuDelayInput,
+  xuanwuConcurrencyInput,
 } = inject(MANUAL_TASK_CTX);
 </script>

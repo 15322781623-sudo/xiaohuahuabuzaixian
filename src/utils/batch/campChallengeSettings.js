@@ -19,10 +19,10 @@ export const DEFAULT_CAMP_CHALLENGE_SETTINGS = {
   difficultyFilter: "none", // none无限制 | normal仅普通 | hard仅困难 | hell仅炼狱（清空区域优先策略按难度筛选守军）
   excludeLineups: [], // 排除阵容（LINEUP_RULES 的 name）
   cowardEnabled: true, // 畏首畏尾总开关：关闭后不因对手过强而退缩
-  powerRatio: 1.0, // 对手战力是自己 N 倍时退缩（0.8~2.0）
-  quenchRatio: 1.0, // 对手总红淬炼是自己 N 倍时退缩（0.8~2.0）
+  powerRatio: 2.5, // 对手战力是自己 N 倍时退缩（0.8~5.0，默认 2.5）
+  quenchDiff: 30, // 对手总红淬炼比自己多 N 点时退缩（0~200，0=不按红淬退缩；默认 30）
   formation: "peach", // peach盐场蟠桃预设（账号"盐场蟠桃"配置的预设槽，0=跟随当前不切换）| arena竞技场阵容 | current不切换
-  behavior: "airdrop", // airdrop真人无把握时收手、收尾空投补足 | pause收手且不空投 | useAll次数全部用于真人（收尾同样空投补足）
+  behavior: "airdrop", // 已统一为单一行为：真人无把握时收手，收尾空投补足击败数（字段保留仅为兼容旧配置）
   maxConsecutiveFail: 2, // 同一对手连续失败上限 1~10（默认2：失败2次就换打其他成员）
   regionFirst: "auto", // 清空区域优先时优先清空的区域: auto自动(剩余最少) | top上区 | middle中区 | bottom下区
 };
@@ -41,12 +41,20 @@ const normalizeCampSettings = (s) => {
     out.maxConsecutiveFail = 2;
   }
   out.cowardEnabled = out.cowardEnabled !== false;
-  out.powerRatio = clampNum(out.powerRatio, 0.8, 5.0, 1.0);
-  out.quenchRatio = clampNum(out.quenchRatio, 0.8, 5.0, 1.0);
+  out.powerRatio = clampNum(out.powerRatio, 0.8, 5.0, 2.5);
+  // ✅ 红淬炼判定从「倍数」改为「绝对差值」：倍数语义在低红淬账号下失真
+  // （自身红淬 4 时，2.5 倍阈值=10，红淬 10+ 的对手几乎全被跳过）。
+  // quenchRatio 字段废弃，旧配置里的残留值直接清理
+  out.quenchDiff = clampNum(out.quenchDiff, 0, 200, 30);
+  delete out.quenchRatio;
   out.maxConsecutiveFail = Math.round(clampNum(out.maxConsecutiveFail, 1, 10, 2));
   if (!(out.regionFirst in CAMP_REGION_FIRST_INDEX)) out.regionFirst = "auto";
   if (!["none", "normal", "hard", "hell"].includes(out.difficultyFilter)) out.difficultyFilter = "none";
   if (!Array.isArray(out.excludeLineups)) out.excludeLineups = [];
+  // ✅ 行为管理已简化为单一策略：旧配置的 pause / useAll 一律归一到 airdrop
+  // （空投不占挑战次数且无道具消耗，pause 的「收手不空投」只会少拿击败数；
+  //   useAll 的「连败后继续硬打」属于白送攻击次数），避免老配置读出无效值
+  out.behavior = "airdrop";
   return out;
 };
 // 营地挑战预设支持"每账号一份"：camp-challenge-settings:{tokenId} 为账号独立预设。

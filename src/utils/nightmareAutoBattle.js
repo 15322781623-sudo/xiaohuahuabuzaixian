@@ -95,6 +95,9 @@ export class NightmareAutoBattleService {
     this._MAX_BATTLE_TIME = 2 * 60 * 60 * 1000; // 2 小时超时（不含等待）
     this._waitStartTime = null;
     this._level8FirstEntry = false; // 卡点第 8 关标记
+    this._level8ClearedByServer = false; // 服务器返回的通关信号（第8关打完 curMonsterCfgId 归 0）
+    this._afterMidnightWait = false; // 刚从卡点等待醒来（此时房间可能已被服务器结算）
+    this._fightFailCount = 0;        // 当前关卡连续出战失败次数（防「已通关却无限重复出战」）
     this._cleanupDone = false;       // 清理标记，防止重复遣散
     this._preMidnightReconnectDone = false; // 23:59 重连标记，防止分钟内重复执行
     this._reopenRetryCount = 0;      // 第 8 关房间重建重试次数（已重建次数）
@@ -361,6 +364,19 @@ export class NightmareAutoBattleService {
         break;
       }
 
+      // ✅ 必须先判定通关，再判定是否卡点等待：
+      //    第 8 关打完后服务器会把 curMonsterCfgId 置 0（房间结算态），若先走卡点判断，
+      //    周日场景下会被误判成「第8关待卡点」而白等几小时，且这期间状态一直显示「等待中」。
+      if (this._checkCompletion()) {
+        this._isCompleted = true;
+        this._onLog(`🎉 十殿阎罗挑战通关！`, 'success');
+        await this._dismissRoom(this._activeBattles);
+        this._status = 'completed';
+        this._onComplete({ level: 8, presetName: this._presetData?.name });
+        this._onStatusChange({ status: 'completed', presetName: this._presetData?.name });
+        return;
+      }
+
       // 战斗前检查是否需要卡点等待（重新进入/续战时，若已在第8关且周日，先等待）
       if (this._shouldWaitForMidnight()) {
         await this._waitForMidnight();
@@ -376,17 +392,6 @@ export class NightmareAutoBattleService {
         }
         await this._fetchRoomInfo();
         continue;
-      }
-
-      // ✅ 修复：循环顶部先检查是否已通关（重连继续时房间可能已在第8关之后），避免在已通关房间错误出战
-      if (this._checkCompletion()) {
-        this._isCompleted = true;
-        this._onLog(`🎉 十殿阎罗挑战通关！`, 'success');
-        await this._dismissRoom(this._activeBattles);
-        this._status = 'completed';
-        this._onComplete({ level: 8, presetName: this._presetData?.name });
-        this._onStatusChange({ status: 'completed', presetName: this._presetData?.name });
-        return;
       }
 
       // 自动选择出战成员
@@ -657,6 +662,30 @@ export class NightmareAutoBattleService {
           this._onError({ message: '出战失败后房间已失效', reason: 'room_invalid' });
           return;
         }
+
+        // ✅ 连续出战失败保护：房间已结束 / 关卡已不存在等情况，服务端返回的并不是 6100070 / 7100020，
+        //    原先会「5 秒一轮无限重复出战」，日志刷满「出战失败」而实际挑战早已结束。
+        //    这里按关卡累计失败次数，超限后以刷新到的房间状态为准收尾（通关就正常完成，否则明确失败）。
+        this._fightFailCount = (this._fightFailCount || 0) + 1;
+        const FIGHT_FAIL_LIMIT = 6;
+        if (this._fightFailCount >= FIGHT_FAIL_LIMIT) {
+          if (this._checkCompletion()) {
+            this._isCompleted = true;
+            this._onLog('🎉 连续出战失败后刷新房间，服务器已判定通关，收尾', 'success');
+            await this._dismissRoom(this._activeBattles);
+            this._status = 'completed';
+            this._onComplete({ level: this._currentLevel, presetName: this._presetData?.name });
+            this._onStatusChange({ status: 'completed', presetName: this._presetData?.name });
+            return;
+          }
+          this._onLog(`❌ 第${this._currentLevel}关连续 ${FIGHT_FAIL_LIMIT} 次出战失败，停止挑战并解散房间（避免无限重复出战）`, 'error');
+          await this._dismissRoom(this._activeBattles);
+          this._status = 'failed';
+          this._onStatusChange({ status: 'failed', presetName: this._presetData?.name, reason: 'fight_failed_limit' });
+          this._onError({ message: `第${this._currentLevel}关连续出战失败`, reason: 'fight_failed_limit' });
+          return;
+        }
+
         // 检查连接状态，必要时重连
         const connOk = await this._waitForStableConnection();
         if (!connOk) {
@@ -669,8 +698,9 @@ export class NightmareAutoBattleService {
         continue;
       }
 
-      // 出战成功
-      
+      // 出战成功：清空连续失败计数（服务器已接受本次出战）
+      this._fightFailCount = 0;
+
       // 1 秒战斗倒计时
       this._onLog(`⏱ 战斗进行中 1 秒...`, 'info');
       await sleep(1000);
@@ -754,6 +784,16 @@ export class NightmareAutoBattleService {
       if (this._stopped) return;
 
       this._status = 'running';
+    }
+
+    // ✅ 兜底收尾：_parseRoomInfo 解析到通关信号时会直接把 _isCompleted 置 true，
+    //    此时循环可能在「出战失败 / 冷却」等分支中途退出，_status 还停在 running/fighting，
+    //    界面就会一直显示「战斗中」。这里补齐完成回调（解散房间仍由 start()/resume() 的 finally 负责）。
+    if (!this._stopped && this._isCompleted && this._status !== 'completed') {
+      this._onLog('🎉 十殿阎罗挑战已结束（房间已结算），收尾', 'success');
+      this._status = 'completed';
+      this._onComplete({ level: this._currentLevel, presetName: this._presetData?.name });
+      this._onStatusChange({ status: 'completed', presetName: this._presetData?.name });
     }
   }
 
@@ -949,6 +989,19 @@ export class NightmareAutoBattleService {
 
     const prevLevel = this._currentLevel;
     const nextLevel = roomInfo.curMonsterCfgId || 0;
+    // ✅ 通关信号：第 8 关打完（BOSS 被击杀）后，服务器会把 curMonsterCfgId 置 0，房间进入结算态。
+    //    此前这里一律「保留当前关卡状态」直接返回 → _currentLevel 永远是 8、怪物仍按满血解析，
+    //    _checkCompletion 永远不成立，主循环于是反复挑人出战、反复收到「已出战 / 房间已结束」报错，
+    //    表现就是「明明已经通关，却一直卡在第 8 关重复出战」。
+    //    判定口径与前台页面一致：第 8 关本轮确实出战过（_attackRecords[8] 非空）才算通关；
+    //    周日刚推进到第 8 关、还没出过战（配置卡点）时不吃这个信号，继续等待。
+    if (nextLevel === 0 && prevLevel === 8 && ((this._attackRecords[8]?.length || 0) > 0 || this._afterMidnightWait)) {
+      this._level8ClearedByServer = true;
+      this._isCompleted = true;
+      this._afterMidnightWait = false;
+      this._onLog('🎉 服务器已返回通关信号（第8关已结算，curMonsterCfgId=0），判定挑战完成', 'success');
+      return;
+    }
     // ✅ 修复：战斗中途收到缺少关卡数据的异常响应（如空响应回退），保留当前关卡状态，
     // 避免 _currentLevel 被重置为 0 导致错误出战或误判完成
     if (nextLevel === 0 && prevLevel > 0) {
@@ -1325,9 +1378,13 @@ export class NightmareAutoBattleService {
 
   // ====== 检查通关 ======
   _checkCompletion() {
+    // ① 服务器已明确返回通关信号（第8关打完 curMonsterCfgId 归 0）
+    if (this._level8ClearedByServer) return true;
+    // ② 服务器把关卡推进到 9 及以后（不存在第 9 关，说明十殿已清）
+    if (this._currentLevel > 8) return true;
+    // ③ 第 8 关怪物血量全部归零
     const allMonstersDead = this._monsters.length > 0 && this._monsters.every(m => m.curHp <= 0);
-    const isLevel8Cleared = this._currentLevel === 8 && allMonstersDead;
-    return this._currentLevel > 8 || isLevel8Cleared;
+    return this._currentLevel === 8 && allMonstersDead;
   }
 
   // ====== 检查全员阵亡 ======
@@ -1487,7 +1544,25 @@ export class NightmareAutoBattleService {
     }
   }
 
-  // ====== 卡点判断：是否需要等待到周一00:00 ======
+  // ====== 是否已到卡点时间（周一 00:01） ======
+  _isMidnightReached(now = new Date()) {
+    return now.getDay() === 1 && (now.getHours() > 0 || now.getMinutes() >= 1);
+  }
+
+  // ====== 轻量探活：能取到房间信息即说明连接可用（不更新状态、不触发重连） ======
+  async _probeCaptainAlive(timeoutMs = 6000) {
+    try {
+      await this._tokenStore.sendMessageWithPromise(
+        this._captainTokenId, 'nightmare_getroominfo',
+        { roomId: this._roomId }, timeoutMs
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // ====== 卡点判断：是否需要等待到周一00:01 ======
   _shouldWaitForMidnight() {
     if (!this._presetData?.waitLevel8) return false;
     // 第7关刚打完（currentLevel即将变为8），且当前是周日
@@ -1507,6 +1582,7 @@ export class NightmareAutoBattleService {
   async _waitForMidnight() {
     this._status = 'waiting_midnight';
     this._waitStartTime = Date.now();
+    this._lastRemainPushed = null; // 倒计时推送去重（每次重新等待时重置）
     this._onStatusChange({ status: 'waiting_midnight', currentLevel: this._currentLevel });
     this._onLog(`第7关完成，等待周一00:01后继续挑战第8关...`, 'info');
 
@@ -1524,7 +1600,7 @@ export class NightmareAutoBattleService {
       const minutes = now.getMinutes();
 
       // 只保留：周一 00:01 自动开始第8关
-      if (day === 1 && (hours > 0 || minutes >= 1)) break;
+      if (this._isMidnightReached(now)) break;
 
       // 非周日（周二~周六）且非周一00:01：不等待，直接继续
       if (day !== 0 && day !== 1) break;
@@ -1534,28 +1610,44 @@ export class NightmareAutoBattleService {
         ? new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 1, 0)
         : new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 1, 0);
       const msToTarget = target - now;
-      // 日志节流：剩余分钟每变化 ≥10 分钟才打一条，避免长时间等待刷爆日志与界面
       const remainMinutes = Math.max(0, Math.ceil(msToTarget / 60000));
+
+      // ✅ 倒计时显示与日志节流解耦：分钟数一变就推送状态，日志仍按 ≥10 分钟节流。
+      //    此前两者共用同一个计数器，界面上的剩余时间最多滞后 10 分钟，
+      //    看起来就是「卡点时间显示不准 / 个别队伍慢了几分钟」。
+      if (remainMinutes !== this._lastRemainPushed) {
+        this._lastRemainPushed = remainMinutes;
+        this._onStatusChange({ status: 'waiting_midnight', currentLevel: this._currentLevel, remainMinutes });
+      }
       if (lastLoggedRemain < 0 || Math.abs(lastLoggedRemain - remainMinutes) >= 10) {
         lastLoggedRemain = remainMinutes;
         this._onLog(`⏳ 距周一00:01还剩 ${remainMinutes} 分钟`, 'info');
-        // 同步刷新状态带上剩余时间，让界面能显示倒计时（而不是只有「等待 00:00」看起来像卡住）
-        this._onStatusChange({ status: 'waiting_midnight', currentLevel: this._currentLevel, remainMinutes });
       }
 
-      // 23:59 主动断开重连（仅执行一次）
-      if (hours === 23 && minutes >= 59 && !this._preMidnightReconnectDone) {
-        this._onLog('⏰ 23:59 主动断开重连队长...', 'info');
-        const reconnected = await this._forceReconnectCaptain();
-        if (reconnected) {
-          const roomOk = await this._fetchRoomInfo();
-          if (roomOk) {
-            this._onLog('✅ 23:59 重连完成，房间信息已刷新，等待00:01执行', 'success');
-          } else {
-            this._onLog('⚠️ 23:59 重连完成，但房间信息获取失败（战斗循环会继续重试）', 'warning');
+      // 临近卡点（60 秒内）不再发起任何重连：重连要等连接锁（最长 30s × 5 轮），
+      // 一旦跨过 00:01 才返回，就会把第 8 关的开始推迟几分钟——多个预设共用同一账号时最明显。
+      const nearTarget = msToTarget > 0 && msToTarget <= 60000;
+
+      // 23:59 预检（仅一次）：连接可用时不再「无条件断开重连」，
+      // 避免同一账号的多个预设在这一分钟里互相踢连接、反复排队重建，
+      // 导致个别队伍拖到 00:0X 才开始（表现为「卡点慢几分钟」）。
+      if (hours === 23 && minutes >= 59 && !this._preMidnightReconnectDone && msToTarget > 90000) {
+        this._preMidnightReconnectDone = true;
+        const alive = await this._probeCaptainAlive();
+        if (alive) {
+          this._onLog('✅ 23:59 连接检查正常，无需重连，等待00:01执行', 'success');
+        } else {
+          this._onLog('⏰ 23:59 连接异常，重连队长...', 'warning');
+          const reconnected = await this._forceReconnectCaptain();
+          if (reconnected) {
+            const roomOk = await this._fetchRoomInfo();
+            if (roomOk) {
+              this._onLog('✅ 23:59 重连完成，房间信息已刷新，等待00:01执行', 'success');
+            } else {
+              this._onLog('⚠️ 23:59 重连完成，但房间信息获取失败（战斗循环会继续重试）', 'warning');
+            }
           }
         }
-        this._preMidnightReconnectDone = true;
       }
 
       // 心跳保活：每 5 分钟一次（静默模式，失败不中断等待）
@@ -1570,7 +1662,7 @@ export class NightmareAutoBattleService {
         } catch {
           // 心跳失败不中断等待，但连续失败说明可能已断连，尝试重连一次
           heartbeatFailStreak += 1;
-          if (heartbeatFailStreak >= 3) {
+          if (heartbeatFailStreak >= 3 && !nearTarget) {
             heartbeatFailStreak = 0;
             this._onLog('卡点等待心跳连续失败，尝试重连队长...', 'warning');
             const ok = await this._forceReconnectCaptain();
@@ -1586,6 +1678,10 @@ export class NightmareAutoBattleService {
         }
       }
 
+      // ✅ 上面的探活/重连/心跳都可能耗时数十秒，回到循环顶部前先判一次，
+      //    避免已经过了 00:01 还要多等一整轮（最多再多 5 秒）
+      if (this._isMidnightReached()) break;
+
       // 每 5 秒检查一次（保持秒级粒度，点「停止」能及时响应）
       for (let i = 0; i < 5 && !this._stopped; i++) {
         await sleep(1000);
@@ -1596,6 +1692,9 @@ export class NightmareAutoBattleService {
       this._onLog(`已到周一00:01，开始第8关挑战！`, 'success');
       this._status = 'running';
       this._waitStartTime = null;
+      // ✅ 标记「刚从卡点等待醒来」：若此时房间已被服务器结算（curMonsterCfgId=0），
+      //    说明本周的挑战已经结束，不能再按「保留第8关状态」去重复出战
+      this._afterMidnightWait = true;
       // ✅ 修复：重置超时计时器，避免等待时间计入2小时超时导致第8关立即超时
       this._startTime = Date.now();
     }

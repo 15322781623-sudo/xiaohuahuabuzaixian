@@ -145,7 +145,8 @@ export function createTasksLegacy(deps) {
   };
 
   // 预期内的业务结果：重跑也改变不了结果，不应占用补跑冷却与轮数
-  const LEGACY_EXPECTED_FAILURE_RE = /12400160|200020|12400000|800040|12400050|700010|12400170|12400180|挂机奖励领取过于频繁/;
+  // 200160 = 模块未开启（与 12400160 同义，服务器两种返回码都出现过）
+  const LEGACY_EXPECTED_FAILURE_RE = /12400160|200020|200160|12400000|800040|12400050|700010|12400170|12400180|挂机奖励领取过于频繁/;
 
   /**
    * 把「请求级失败」登记进主页面的连接失败补跑队列。
@@ -202,8 +203,8 @@ export function createTasksLegacy(deps) {
           LegacyClaimHangUpResp = await claimLegacyHangup();
         } catch (claimError) {
           const claimErrMsg = claimError.message || "";
-          // 错误码 12400160 / 200020：功法模块未开启（残卷挂机未开启）
-          const moduleNotOpen = claimErrMsg.includes("12400160") || claimErrMsg.includes("200020");
+          // 错误码 12400160 / 200020 / 200160：功法模块未开启（残卷挂机未开启）
+          const moduleNotOpen = claimErrMsg.includes("12400160") || claimErrMsg.includes("200020") || claimErrMsg.includes("200160");
           if (!moduleNotOpen) throw claimError;
 
           addLog({
@@ -236,14 +237,15 @@ export function createTasksLegacy(deps) {
         tokenStatus.value[tokenId] = "completed";
       } catch (error) {
         const errorMsg = error.message || "";
-        // 预期内的失败（功法模块未开启 12400160 / 残卷为0 12400000·800040 / 领取频繁 200020）
+        // 预期内的失败（功法模块未开启 12400160·200160 / 残卷为0 12400000·800040 / 领取频繁 200020）
         // 已通过下方分支给出明确中文日志，此处不再打印完整堆栈，避免被误认为程序错误
-        if (!/12400160|200020|12400000|800040/.test(errorMsg))
+        if (!/12400160|200020|200160|12400000|800040/.test(errorMsg))
           console.error(error);
 
-        // 错误码12400160或200020表示未达到开启残卷关卡
+        // 错误码12400160/200020/200160表示未达到开启残卷关卡
         if (errorMsg.includes("12400160") || errorMsg.includes("服务器错误: 12400160")
-          || errorMsg.includes("200020") || errorMsg.includes("服务器错误: 200020")) {
+          || errorMsg.includes("200020") || errorMsg.includes("服务器错误: 200020")
+          || errorMsg.includes("200160") || errorMsg.includes("服务器错误: 200160")) {
           const failReason = '模块未开启无法领取功法';
           addLog({
             time: new Date().toLocaleTimeString(),
@@ -345,12 +347,12 @@ export function createTasksLegacy(deps) {
         tokenStatus.value[tokenId] = "completed";
       } catch (error) {
         const errorMsg = error.message || "";
-        // 预期内的失败（功法模块未开启 12400160 / 残卷为0 12400000·800040 / 领取频繁 200020）
+        // 预期内的失败（功法模块未开启 12400160·200160 / 残卷为0 12400000·800040 / 领取频繁 200020）
         // 已通过下方分支给出明确中文日志，此处不再打印完整堆栈，避免被误认为程序错误
-        if (!/12400160|200020|12400000|800040/.test(errorMsg))
+        if (!/12400160|200020|200160|12400000|800040/.test(errorMsg))
           console.error(error);
 
-        if (errorMsg.includes("12400160") || errorMsg.includes("200020")) {
+        if (errorMsg.includes("12400160") || errorMsg.includes("200020") || errorMsg.includes("200160")) {
           addLog({
             time: new Date().toLocaleTimeString(),
             message: `=== ${token.name} 未达到关卡无法开启残卷挂机 ===`,

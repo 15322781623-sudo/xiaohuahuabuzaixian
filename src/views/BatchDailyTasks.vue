@@ -2875,7 +2875,7 @@
 
                 <!-- 玄武商店购买配置 -->
                 <div class="task-info-item" v-if="task.selectedTasks && task.selectedTasks.includes('batchXuanwuShopBuy') && task.xuanwuShopItems">
-                  <span class="info-label">玄武商店</span>
+                  <span class="info-label">凤仪商店</span>
                   <span class="info-value">
                     <n-tag size="small" type="blue" :bordered="false">
                       {{ Object.values(task.xuanwuShopItems).filter(i => i && i.selected).length }} 件商品
@@ -4301,11 +4301,11 @@
           <!-- 玄武活动奖励领取配置 -->
           <div v-if="taskForm.selectedTasks.includes('batchXuanwuClaim')" class="task-config-card">
             <div class="config-card-header">
-              <span class="config-card-title">🐢 玄武活动奖励领取 - 选择领取项</span>
+              <span class="config-card-title">🐢 凤仪活动奖励领取 - 选择领取项</span>
             </div>
             <div class="config-card-content">
               <n-alert type="info" size="small" style="margin-bottom: 12px;">
-                只执行勾选的项；7天奖励每次只领当日那一份（patchDay 0），通行证固定放在最后领取
+                只执行勾选的项，按勾选顺序执行；7天奖励每次只领当日那一份（patchDay 0）
               </n-alert>
               <n-checkbox-group v-model:value="taskForm.xuanwuClaimTypes">
                 <n-space vertical :size="4">
@@ -4318,23 +4318,39 @@
                   </n-checkbox>
                 </n-space>
               </n-checkbox-group>
+              <n-divider style="margin: 12px 0 10px 0;" />
+              <div style="display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end;">
+                <div style="display: flex; flex-direction: column; gap: 4px; min-width: 160px;">
+                  <label style="font-size: 12px; color: var(--text-secondary);" title="该任务的步骤间隔(ms)；0=跟随「延迟设置 → 标准操作」分组">步骤间隔(ms)</label>
+                  <n-input-number v-model:value="taskForm.xuanwuDelay" :min="0" :max="10000" :step="100" size="small" placeholder="0=跟随延迟分组" />
+                </div>
+                <div style="display: flex; flex-direction: column; gap: 4px; min-width: 160px;">
+                  <label style="font-size: 12px; color: var(--text-secondary);" title="该任务的并发账号数；0=跟随全局「最大并发数」">并发数</label>
+                  <n-input-number v-model:value="taskForm.xuanwuConcurrency" :min="0" :max="50" :step="1" size="small" placeholder="0=跟随全局" />
+                </div>
+              </div>
+              <div style="font-size: 11px; color: var(--text-tertiary); margin-top: 6px;">
+                0 = 跟随批量设置：延迟走「标准操作」分组，并发跟随全局「最大并发数」；凤仪领取与商店兑换共用此配置
+              </div>
             </div>
           </div>
 
           <!-- 玄武商店多选购买配置 -->
           <div v-if="taskForm.selectedTasks.includes('batchXuanwuShopBuy')" class="task-config-card">
             <div class="config-card-header">
-              <span class="config-card-title">🛒 玄武商店多选购买 - 选择商品</span>
+              <span class="config-card-title">🛒 凤仪活动商店兑换购买 - 选择商品</span>
             </div>
             <div class="config-card-content">
               <n-alert type="info" size="small" style="margin-bottom: 12px;">
-                商店第一层 + 宝库彩玉；已达限购或货币不足的账号自动跳过，不算失败
+                两套活动可一起买：10 层兑换商店（消耗背包「赤羽」5297）+ 凤仪密藏（消耗「密藏道具」5296，活动 2611136）。按勾选顺序购买，道具不足自动降量或跳过，各层解锁与限购由服务器判断
               </n-alert>
               <n-grid :cols="2" :x-gap="8" :y-gap="6">
                 <n-grid-item v-for="g in xuanwuShopGoodsCatalog" :key="g.goodsId">
                   <div style="display: flex; align-items: center; gap: 6px;">
                     <n-checkbox v-model:checked="taskXuanwuShopItem(g.goodsId).selected">
-                      <span style="font-size: 12px;">{{ g.name }}</span>
+                      <span style="font-size: 12px;">
+                        <span v-if="g.layerName === '凤仪密藏'" style="color: #d03050;">【密藏】</span>{{ g.name }}
+                      </span>
                     </n-checkbox>
                     <n-input-number
                       v-if="g.maxCount > 1"
@@ -4348,6 +4364,20 @@
                   </div>
                 </n-grid-item>
               </n-grid>
+              <!-- 未同时勾选「凤仪活动奖励领取」时，在这里单独提供延迟/并发（两任务共用同一组配置） -->
+              <template v-if="!taskForm.selectedTasks.includes('batchXuanwuClaim')">
+                <n-divider style="margin: 12px 0 10px 0;" />
+                <div style="display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end;">
+                  <div style="display: flex; flex-direction: column; gap: 4px; min-width: 160px;">
+                    <label style="font-size: 12px; color: var(--text-secondary);" title="该任务的商品间隔(ms)；0=跟随「延迟设置 → 标准操作」分组">商品间隔(ms)</label>
+                    <n-input-number v-model:value="taskForm.xuanwuDelay" :min="0" :max="10000" :step="100" size="small" placeholder="0=跟随延迟分组" />
+                  </div>
+                  <div style="display: flex; flex-direction: column; gap: 4px; min-width: 160px;">
+                    <label style="font-size: 12px; color: var(--text-secondary);" title="该任务的并发账号数；0=跟随全局「最大并发数」">并发数</label>
+                    <n-input-number v-model:value="taskForm.xuanwuConcurrency" :min="0" :max="50" :step="1" size="small" placeholder="0=跟随全局" />
+                  </div>
+                </div>
+              </template>
             </div>
           </div>
         </div>
@@ -4589,7 +4619,7 @@
             <div class="settings-grid-responsive">
               <div class="setting-item-responsive" v-for="grp in delayGroupList" :key="grp.key">
                 <label class="setting-label-responsive" :title="grp.desc">{{ grp.label }}</label>
-                <n-input-number v-model:value="batchSettings.delayGroups[grp.key]" :min="100" :max="10000" :step="100" size="small" class="input-responsive" />
+                <n-input-number v-model:value="batchSettings.delayGroups[grp.key]" :min="100" :max="10000" :step="100" size="small" class="input-responsive" @update:value="autoSaveBatchSettings" />
               </div>
             </div>
             <div v-show="!collapsedSections.moduleDelay" style="font-size: 11px; color: var(--text-color-3); line-height: 1.5; margin-top: 6px;" v-for="grp in delayGroupList" :key="'desc-' + grp.key">
@@ -4674,7 +4704,7 @@
             <div v-show="!collapsedSections.connection" class="settings-grid-responsive">
               <div class="setting-item-responsive">
                 <label class="setting-label-responsive">最大并发数</label>
-                <n-input-number v-model:value="batchSettings.maxActive" :min="1" :max="20" :step="1" size="small" class="input-responsive" />
+                <n-input-number v-model:value="batchSettings.maxActive" :min="1" :max="50" :step="1" size="small" class="input-responsive" @update:value="autoSaveBatchSettings" />
               </div>
               <div class="setting-item-responsive">
                 <label class="setting-label-responsive">连接超时(ms)</label>
@@ -5418,46 +5448,83 @@
       </div>
     </n-modal>
 
-    <!-- 玄武商店多选购买弹窗 -->
+    <!-- 凤仪活动商店兑换购买弹窗 -->
     <n-modal
       v-model:show="showXuanwuShopModal"
       preset="card"
-      title="玄武商店多选购买"
-      style="width: 90%; max-width: 520px"
+      title="凤仪活动商店兑换购买"
+      style="width: 90%; max-width: 560px"
     >
       <div class="settings-content">
-        <div style="margin-bottom: 16px;">
-          <div style="font-size: 14px; color: #666; margin-bottom: 12px;">
-            选择要购买的商品（可多选，商店第一层 + 宝库彩玉）：
-          </div>
-          <n-space vertical>
-            <div v-for="item in xuanwuShopSelections" :key="item.goodsId" style="display: flex; align-items: center; gap: 12px;">
-              <n-checkbox v-model:checked="item.selected">
-                <span>{{ item.name }} - 限购{{ item.maxCount }}次</span>
-              </n-checkbox>
-              <n-input-number
-                v-if="item.maxCount > 1"
-                v-model:value="item.count"
-                :min="1"
-                :max="item.maxCount"
-                :disabled="!item.selected"
-                size="small"
-                style="width: 100px"
-                placeholder="数量"
-                @update:value="handleXuanwuShopCountChange(item)"
-              />
-              <n-tag v-else size="small" type="info" :bordered="false" style="font-size: 11px;">限购1</n-tag>
+        <n-alert type="info" :bordered="false" style="margin-bottom: 12px;">
+          两套活动可一起买：兑换商店（消耗背包「赤羽」5297）+ 凤仪密藏（消耗「密藏道具」5296，独立活动 2611136）。按勾选顺序购买，道具不足自动降量或跳过；各层解锁与限购由服务器判断
+        </n-alert>
+
+        <div v-if="Object.keys(xuanwuBagCounts).length" style="margin-bottom: 10px; font-size: 12px; color: #606266;">
+          当前账号背包：
+          <template v-for="(cnt, id, idx) in xuanwuBagCounts" :key="id">
+            <span>{{ XUANWU_COST_ITEM_LABELS[id] || `道具${id}` }} <b style="color:#18a058;">{{ cnt }}</b><span v-if="idx < Object.keys(xuanwuBagCounts).length - 1">　</span></span>
+          </template>
+        </div>
+
+        <div style="max-height: 52vh; overflow-y: auto; padding-right: 4px;">
+          <div
+            v-for="layer in xuanwuShopLayers"
+            :key="layer.layer"
+            style="margin-bottom: 12px; border: 1px solid #e5e6eb; border-radius: 8px; overflow: hidden;"
+          >
+            <div style="display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; background: #f6f6f8; border-bottom: 1px solid #e5e6eb;">
+              <span style="font-size: 13px; font-weight: 600;">{{ layer.layerName }}</span>
+              <span style="font-size: 12px; color: #909399;">
+                <template v-if="layer.costItemId">消耗 {{ XUANWU_COST_ITEM_LABELS[layer.costItemId] || `道具${layer.costItemId}` }} · </template>共 {{ layer.items.length }} 件
+              </span>
             </div>
-          </n-space>
-        </div>
-
-        <div style="margin-top: 16px; padding: 12px; background: #f5f5f5; border-radius: 4px;">
-          <div style="font-size: 12px; color: #999;">
-            已选 {{ xuanwuShopSelections.filter(s => s.selected).length }} 个商品
+            <div>
+              <div
+                v-for="item in layer.items"
+                :key="item.goodsId"
+                style="display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; border-bottom: 1px solid #f0f0f0;"
+              >
+                <n-checkbox v-model:checked="item.selected">
+                  <span style="font-size: 13px;">{{ item.name }}</span>
+                </n-checkbox>
+                <div style="display: flex; align-items: center; gap: 8px; flex-shrink: 0;">
+                  <n-input-number
+                    v-if="item.maxCount > 1"
+                    v-model:value="item.count"
+                    :min="1"
+                    :max="item.maxCount"
+                    :disabled="!item.selected"
+                    size="small"
+                    style="width: 88px"
+                    placeholder="数量"
+                    @update:value="handleXuanwuShopCountChange(item)"
+                  />
+                  <n-tag v-else size="small" type="info" :bordered="false" style="font-size: 11px;">限购1</n-tag>
+                  <span style="font-size: 12px; color: #909399; white-space: nowrap;">限购{{ item.maxCount }}</span>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
 
-        <div class="modal-actions" style="margin-top: 20px; text-align: right; display: flex; gap: 12px; justify-content: flex-end;">
+        <div style="margin-top: 12px; padding: 10px 14px; background: #f6f6f8; border-radius: 6px; font-size: 13px; color: #606266;">
+          已选 <b style="color: #18a058;">{{ xuanwuShopSelections.filter(s => s.selected).length }}</b> 件商品
+        </div>
+
+        <!-- 执行设置：0=跟随批量设置（延迟分组·标准操作 / 全局最大并发数） -->
+        <div style="margin-top: 12px; display: flex; gap: 12px; flex-wrap: wrap;">
+          <div style="display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 140px;">
+            <label style="font-size: 12px; color: var(--text-secondary);" title="商品间隔(ms)；0=跟随「延迟设置 → 标准操作」分组">商品间隔(ms)</label>
+            <n-input-number v-model:value="xuanwuDelayInput" :min="0" :max="10000" :step="100" size="small" placeholder="0=跟随分组" />
+          </div>
+          <div style="display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 140px;">
+            <label style="font-size: 12px; color: var(--text-secondary);" title="并发账号数；0=跟随全局「最大并发数」">并发数</label>
+            <n-input-number v-model:value="xuanwuConcurrencyInput" :min="0" :max="50" :step="1" size="small" placeholder="0=跟随全局" />
+          </div>
+        </div>
+
+        <div class="modal-actions" style="margin-top: 16px; text-align: right; display: flex; gap: 12px; justify-content: flex-end;">
           <n-button @click="showXuanwuShopModal = false">取消</n-button>
           <n-button
             type="primary"
@@ -5942,14 +6009,20 @@
           <p style="margin-bottom: 8px; color: #e67e22; font-size: 14px; font-weight: bold;">📌 激活码赞助方案</p>
           <p style="margin-bottom: 4px; color: #333; font-size: 13px;">💰 赞助 <b style="color:#e74c3c;">10元</b> = 1个激活码</p>
           <p style="margin-bottom: 4px; color: #333; font-size: 13px;">💰 赞助 <b style="color:#e74c3c;">20元</b> = 3个激活码</p>
-          <p style="margin-bottom: 8px; color: #333; font-size: 13px;">💰 赞助 <b style="color:#e74c3c;">30元</b> = 5个激活码</p>
-          <p style="margin-bottom: 4px; color: #999; font-size: 12px;">（每人最高5个激活码，避免倒卖）</p>
-          <p style="margin-bottom: 8px; color: #e67e22; font-size: 13px; font-weight: bold;">💡 赞助30以上可联系我授权云顿配置功能</p>
-          <p style="margin-bottom: 4px; color: #333; font-size: 13px;">🔄 激活码永久有效，可重置：在另一台设备输入激活码点击「重置卡密」即可</p>
-          <p style="color: #333; font-size: 13px;">🎁 残卷赠送ID：<b style="color:#e74c3c;">83203221</b></p>
+          <p style="margin-bottom: 4px; color: #333; font-size: 13px;">💰 赞助 <b style="color:#e74c3c;">30元</b> = 5个激活码</p>
+          <p style="margin-bottom: 8px; color: #999; font-size: 12px;">（每人最高5个激活码，避免倒卖）</p>
+          <p style="margin-bottom: 8px; color: #e67e22; font-size: 13px; font-weight: bold;">📌 续费收费标准</p>
+          <p style="margin-bottom: 4px; color: #333; font-size: 13px;">💰 续费 <b style="color:#e74c3c;">包月 2 元</b></p>
+          <p style="margin-bottom: 8px; color: #333; font-size: 13px;">💰 续费 <b style="color:#e74c3c;">包年 20 元</b></p>
+          <p style="margin-bottom: 8px; color: #e67e22; font-size: 13px; font-weight: bold;">📥 获取方式</p>
+          <p style="margin-bottom: 4px; color: #333; font-size: 13px;">① 可赞助后发送截图兑换兑换码</p>
+          <p style="margin-bottom: 8px; color: #333; font-size: 13px;">② 也可扫码支付，发送订单号 + 微信支付截图进行兑换</p>
+          <p style="margin-bottom: 8px; color: #e67e22; font-size: 13px; font-weight: bold;">✅ 本次调整说明</p>
+          <p style="margin-bottom: 4px; color: #333; font-size: 13px;">· 本次调整<strong>不影响所有旧版本</strong>，旧版本可正常继续使用，原有激活码保持不变</p>
+          <p style="margin-bottom: 4px; color: #333; font-size: 13px;">· 激活码上新增了 <b style="color:#e74c3c;">有效期至</b> 字段，可继续使用新版</p>
+          <p style="color: #333; font-size: 13px;">· 到期后才会无法使用新版本，可续费延长有效期</p>
         </div>
         <p style="margin-bottom: 12px; color: #e67e22; font-size: 13px; font-weight: 500;">赞助后请在QQ联系我领取激活码<br/>联系方式：<span style="font-weight: bold; color: #c0392b; letter-spacing: 1px;">1607863356</span></p>
-        <p style="margin-bottom: 12px; color: #999; font-size: 12px;">网页版目前太多人使用，暂时不再免费提供，赞助30以上可联系获取</p>
         <img :src="sponsorQrcode" alt="赞助二维码" style="max-width: 280px; width: 100%; border-radius: 8px; box-shadow: 0 2px 12px rgba(0,0,0,0.1);" />
       </div>
     </n-modal>
@@ -6224,7 +6297,7 @@
             </div>
             <div class="pqp-item">
               <span class="pqp-item__label">并发账号</span>
-              <n-input-number v-model:value="pearlConcurrency" size="small" :min="1" :max="20" class="pqp-ctl" />
+              <n-input-number v-model:value="pearlConcurrency" size="small" :min="1" :max="50" class="pqp-ctl" />
             </div>
             <div class="pqp-item">
               <span
@@ -6934,6 +7007,8 @@ import {
   DEFAULT_XUANWU_CLAIM_TYPES,
   XUANWU_CLAIM_TYPE_OPTIONS,
   XUANWU_SHOP_GOODS,
+  XUANWU_COST_ITEM_LABELS,
+  getXuanwuShopBagCounts,
 } from "@/utils/xuanwuActivity";
 import CampChallengeConfig from "@/components/CampChallengeConfig.vue";
 import LazyMount from "@/components/LazyMount.vue";
@@ -6960,7 +7035,7 @@ import {
 
 
 import { downloadFile } from "@/utils/imageExport";
-import { saveBinBackup, getBinBackupWithFallback, clearAllBinBackups, getLocalStorageUsage } from "@/utils/binBackup";
+import { saveBinBackup, getBinBackupWithFallback } from "@/utils/binBackup";
 import { wakeLockManager } from "@/utils/wakeLock";
 import { WebSocketPool } from "@/utils/WebSocketPool";
 
@@ -7293,12 +7368,26 @@ const isWeirdTowerActivityOpen = computed(() => {
 // 怪异塔「使用道具 / 合成 / 领取免费道具」三类操作：
 // 允许在黑市周正式开放前的间歇期（周五 00:00-11:59）也使用，
 // 让玩家在新一周轮换前把上一轮囤的道具清掉、完成合成与免费领取。
+// ✅ 放宽仅适用于「上一轮黑市周刚结束」的周五上午：即当前周期位置处于黑市周 slot
+//    的尾半天（[周五00:00, 周五12:00)，该 slot 覆盖上周五12:00→本周五12:00 的黑市周），
+//    此时才有上一轮囤的道具可清；若上一轮是招募周/宝箱周（黑市周早已结束或尚未到），
+//    周五上午不放行，避免黑市周还没开放就触发道具领取。
 // 仅作用于这三个按钮，爬塔 / 领通行证 / 黑市周购买等仍走 isWeirdTowerActivityOpen 原限制。
 const isWeirdTowerItemOpsOpen = computed(() => {
   const now = currentTime.value;
   const day = now.getDay();
-  // 周五上午间歇期（00:00-11:59，即「周五中午12点前」）也允许使用/合成/领免费道具
-  if (day === 5 && now.getHours() < 12) return true;
+  if (day === 5 && now.getHours() < 12) {
+    // 周期计算与 isWeirdTowerActivityOpen 同源：start=2025-12-12T12:00（周五12:00），3 周循环
+    const start = new Date("2025-12-12T12:00:00").getTime();
+    const weekMs = 7 * 24 * 60 * 60 * 1000;
+    const halfDayMs = 12 * 60 * 60 * 1000;
+    const elapsed = now.getTime() - start;
+    if (elapsed < 0) return false;
+    const cyclePosition = elapsed % (3 * weekMs);
+    // 黑市周 slot = [0, 7天)，其尾半天 = [6.5天, 7天) → 本轮黑市周刚于周四24:00收尾、
+    // 中午12点后进入下一 slot：此间歇期属于「怪异塔开放后到下周五12点前」的放宽窗口
+    return cyclePosition >= weekMs - halfDayMs && cyclePosition < weekMs;
+  }
   return isWeirdTowerActivityOpen.value;
 });
 
@@ -7766,16 +7855,63 @@ const openActivityExchangeModal = () => {
 
 // ====== 玄武商店多选购买（商店第一层 + 宝库彩玉，统一走 activity_exchange）======
 const showXuanwuShopModal = ref(false);
+// ★ 凤仪手动执行的步骤间隔与并发数（0=跟随批量设置：延迟分组「标准操作」/ 全局「最大并发数」）
+//   与周年庆/胶卷同一口径：手填值随任务传入，覆盖本次执行，不改动全局设置
+const XUANWU_DELAY_LS_KEY = 'batchXuanwuDelay';
+const XUANWU_CONCURRENCY_LS_KEY = 'batchXuanwuConcurrency';
+const xuanwuDelayInput = ref(Number(localStorage.getItem(XUANWU_DELAY_LS_KEY)) || 0);
+watch(xuanwuDelayInput, (v) => {
+  try { localStorage.setItem(XUANWU_DELAY_LS_KEY, String(Number(v) || 0)); } catch (e) { /* 存储失败不影响使用 */ }
+});
+const xuanwuConcurrencyInput = ref(Number(localStorage.getItem(XUANWU_CONCURRENCY_LS_KEY)) || 0);
+watch(xuanwuConcurrencyInput, (v) => {
+  try { localStorage.setItem(XUANWU_CONCURRENCY_LS_KEY, String(Number(v) || 0)); } catch (e) { /* 存储失败不影响使用 */ }
+});
+/** 手动执行时传给任务的 { delay, concurrency }（0=跟随设置，由 tasksXuanwu 自行回退到延迟分组/全局并发） */
+const xuanwuRunOptions = () => ({
+  delay: Number(xuanwuDelayInput.value) > 0 ? Number(xuanwuDelayInput.value) : 0,
+  concurrency: Number(xuanwuConcurrencyInput.value) > 0 ? Number(xuanwuConcurrencyInput.value) : 0,
+});
 const xuanwuShopSelections = ref(XUANWU_SHOP_GOODS.map((g) => ({
   goodsId: g.goodsId,
   name: g.name,
+  layer: g.layer,
+  layerName: g.layerName,
   maxCount: g.maxCount,
   selected: g.defaultSelected ?? true,
   count: g.defaultCount,
 })));
 
+// 按层分组，便于弹窗分层展示（每层标注消耗的道具：赤羽 5297 / 密藏道具 5296）
+const xuanwuShopLayers = computed(() => {
+  const map = new Map();
+  for (const s of xuanwuShopSelections.value) {
+    const key = s.layer ?? 0;
+    if (!map.has(key)) map.set(key, { layer: key, layerName: s.layerName || `第${key}层`, items: [], costItemId: null });
+    const layer = map.get(key);
+    layer.items.push(s);
+    const cfg = XUANWU_SHOP_GOODS.find((x) => x.goodsId === s.goodsId);
+    if (cfg?.costItemId) layer.costItemId = cfg.costItemId;
+  }
+  return [...map.values()].sort((a, b) => a.layer - b.layer);
+});
+
+// 背包消耗道具数量（打开弹窗时按首个选中账号读取，用于勾选时估算能买几件；购买时还会再读一次）
+const xuanwuBagCounts = ref({});
+const loadXuanwuBagCounts = async () => {
+  xuanwuBagCounts.value = {};
+  const tokenId = selectedTokens.value[0];
+  if (!tokenId) return;
+  try {
+    xuanwuBagCounts.value = await getXuanwuShopBagCounts({ tokenStore, tokenId, timeout: 8000 }) || {};
+  } catch (e) {
+    // 读取失败不阻断购买（购买流程自己会读取并据此裁剪数量）
+  }
+};
+
 const openXuanwuShopModal = () => {
   showXuanwuShopModal.value = true;
+  loadXuanwuBagCounts();
 };
 
 const handleXuanwuShopCountChange = (item) => {
@@ -7797,7 +7933,7 @@ const handleXuanwuShopBuy = async () => {
     const g = XUANWU_SHOP_GOODS.find((x) => x.goodsId === b.goodsId);
     return `${g?.name || b.goodsId}×${b.quantity}`;
   }).join('、');
-  executeManualTaskWithRecord('batchXuanwuShopBuy', `玄武商店购买(${buyLabel})`, () => batchXuanwuShopBuy(buyItems));
+  executeManualTaskWithRecord('batchXuanwuShopBuy', `凤仪活动商店兑换购买(${buyLabel})`, () => batchXuanwuShopBuy(buyItems, xuanwuRunOptions()));
 };
 
 const handleActivityExchangeCountChange = (suffix) => {
@@ -10962,6 +11098,8 @@ const resetModuleDelays = () => {
   Object.keys(defaults).forEach(key => {
     batchSettings.delayGroups[key] = defaults[key];
   });
+  // 与其它设置项一致：改完立刻落盘，避免刷新后回退成旧值（看起来像「设置没生效」）
+  autoSaveBatchSettings();
   message.success("模块延迟分组已恢复默认值");
 };
 
@@ -11551,6 +11689,8 @@ const taskForm = reactive({
   xuanwuClaimTypes: [...DEFAULT_XUANWU_CLAIM_TYPES], // 玄武活动领取项: free/sign/lottery/daily/phase/pass（默认勾选），lotteryMulti=多次赐福抽奖（默认不勾选）
   signupTypes: [...DEFAULT_SIGNUP_TYPES], // 报名类型: legion=盐场, payload=蟠桃, club=营地（合并为统一「报名」）
   xuanwuShopItems: {}, // 玄武商店购买配置（key=goodsId，条目由任务配置卡片按需创建，见 taskXuanwuShopItem）
+  xuanwuDelay: 0, // 凤仪活动领取/商店：步骤间隔覆盖(ms)，0=跟随「延迟设置 → 标准操作」分组
+  xuanwuConcurrency: 0, // 凤仪活动领取/商店：并发数，0=跟随全局「最大并发数」
   simplifiedDailyItems: SIMPLIFIED_TASK_ITEMS.map(item => item.key), // 日常精简补齐勾选的任务项（默认全选）
   simplifiedDailySchemaVersion: SIMPLIFIED_TASK_SCHEMA_VERSION, // 精简补齐配置版本（用于老任务补齐新增项）
   anniversaryItems: ANNIVERSARY_ACTIVITY_ITEMS.map(item => item.key), // 周年庆换皮活动勾选的子活动（默认全选）
@@ -11633,7 +11773,7 @@ const fetchTaskSaltRoadOpponents = async () => {
 const taskGroupDefinitions = [
   { name: 'daily', label: '日常', tasks: ['startBatch', 'batchSimplifiedDaily', 'claimHangUpRewards', 'batchAddHangUpTime', 'batchHangUpUpgrade', 'resetBottles', 'batchlingguanzi', 'batchStudy', 'batcharenafight', 'store_purchase', 'batch_mail_claim_and_cleanup'] },
   { name: 'welfare', label: '福利', tasks: ['charge_claimaddup_rewards', 'collection_claimfreereward', 'gacha_drawreward', 'claim_recruit_welfare', 'pkroom_appoint'] },
-  { name: 'dungeon', label: '副本', tasks: ['climbTower', 'batchmengjing', 'skinChallenge', 'skinTreasure', 'newSkinChallenge', 'newSkinTreasure', 'anniversaryActivity', 'filmClaim', 'batchClaimPeachTasks', 'batchBuyDreamItems', 'batchGenieChallenge', 'batchDeepSeaChallenge'] },
+  { name: 'dungeon', label: '副本', tasks: ['climbTower', 'batchmengjing', 'skinChallenge', 'skinTreasure', 'newSkinChallenge', 'newSkinTreasure', 'anniversaryActivity', 'batchSummerWarOrder', 'filmClaim', 'batchClaimPeachTasks', 'batchBuyDreamItems', 'batchGenieChallenge', 'batchDeepSeaChallenge'] },
   { name: 'weirdTower', label: '怪异塔', tasks: ['climbWeirdTower', 'batchUseItems', 'batchMergeItems', 'batchClaimFreeEnergy', 'claim_weird_tower_all', 'claim_weird_tower_pass'] },
   { name: 'illustration', label: '图鉴', tasks: ['openHeroFourSaintsModal', 'batchHeroUpgrade', 'batchBookUpgrade', 'batchBookBatchUpgrade', 'batchFishUpgrade', 'batchClaimStarRewards', 'batchCollectionActivate'] },
   { name: 'club', label: '俱乐部', tasks: ['batchclubsign', 'batchSignup', 'batchAirdropChallenge', 'batchAirdropClaim', 'batchSaltFieldDig', 'batchSaltFieldLineup', 'switchSaltFieldPeachFormation', 'batchCampChallenge'] },
@@ -12072,6 +12212,8 @@ const cancelTaskEdit = () => {
     taskForm.signupTypes = [...DEFAULT_SIGNUP_TYPES];
     taskForm.xuanwuClaimTypes = [...DEFAULT_XUANWU_CLAIM_TYPES];
     taskForm.xuanwuShopItems = {};
+    taskForm.xuanwuDelay = 0;
+    taskForm.xuanwuConcurrency = 0;
     taskForm.maxActive = 0;
     taskForm.anniversaryDelay = 0;
     taskForm.anniversaryConcurrency = 0;
@@ -12216,6 +12358,8 @@ const openTaskModal = () => {
   taskForm.bookUpgradeTypes = ['hero', 'fish', 'skin'];
   taskForm.campClaimTypes = [...DEFAULT_CAMP_CLAIM_TYPES];
   taskForm.xuanwuClaimTypes = [...DEFAULT_XUANWU_CLAIM_TYPES];
+  taskForm.xuanwuDelay = 0;
+  taskForm.xuanwuConcurrency = 0;
   taskForm.maxActive = 0;
   taskForm.anniversaryDelay = 0;
   taskForm.anniversaryConcurrency = 0;
@@ -12449,6 +12593,9 @@ const editTask = (task) => {
     signupTypes: (Array.isArray(task.signupTypes) && task.signupTypes.length > 0) ? [...task.signupTypes] : [...DEFAULT_SIGNUP_TYPES],
     // 玄武商店购买配置（老任务无该字段时为空对象，配置卡片按需补全条目）
     xuanwuShopItems: task.xuanwuShopItems ? JSON.parse(JSON.stringify(task.xuanwuShopItems)) : {},
+    // 凤仪活动：延迟/并发（老任务无该字段时为 0，即跟随「标准操作」延迟分组与全局最大并发数）
+    xuanwuDelay: Number(task.xuanwuDelay) > 0 ? Number(task.xuanwuDelay) : 0,
+    xuanwuConcurrency: Number(task.xuanwuConcurrency) > 0 ? Number(task.xuanwuConcurrency) : 0,
     // 精简补齐勾选项：按配置版本同步——老任务自动补齐新增项（如每日签到 / 俱乐部BOSS），
     // 已是最新版本时严格沿用用户勾选（主动取消的项不会被补回）
     ...(() => {
@@ -12825,6 +12972,9 @@ const saveTask = () => {
     xuanwuClaimTypes: [...(taskForm.xuanwuClaimTypes || DEFAULT_XUANWU_CLAIM_TYPES)],
     signupTypes: [...(taskForm.signupTypes || DEFAULT_SIGNUP_TYPES)], // 报名类型：合并盐场/蟠桃/营地
     xuanwuShopItems: JSON.parse(JSON.stringify(taskForm.xuanwuShopItems || {})),
+    // 凤仪活动：延迟/并发（0=跟随「标准操作」延迟分组 / 全局最大并发数）
+    xuanwuDelay: Number(taskForm.xuanwuDelay) > 0 ? Number(taskForm.xuanwuDelay) : 0,
+    xuanwuConcurrency: Number(taskForm.xuanwuConcurrency) > 0 ? Number(taskForm.xuanwuConcurrency) : 0,
     simplifiedDailyItems: [...(taskForm.simplifiedDailyItems || SIMPLIFIED_TASK_ITEMS.map(item => item.key))],
     // 记录当前精简补齐配置版本：保存后再次加载/执行不会把用户主动取消的项补回来
     simplifiedDailySchemaVersion: SIMPLIFIED_TASK_SCHEMA_VERSION,
@@ -14150,6 +14300,8 @@ const isScheduledTaskRunning = ref(false);
 
 // 定时任务执行完成情况记录（与消耗活动卡片共用同一份数组，见 src/utils/taskRecords.js）
 import { taskExecutionRecords } from '@/utils/taskRecords';
+// localStorage 容量诊断 / 自动清理（配额写满时不再误判为「存储不可用」而取消任务）
+import { autoFreeStorage, formatBytes, getStorageUsageTop, isQuotaError } from '@/utils/storageUsage';
 const showTaskRecordsModal = ref(false);
 
 // 展示用记录：去重（startTime+name）后按开始时间倒序（最新在前），避免合并历史记录后顺序错乱和重复项
@@ -14747,7 +14899,20 @@ const saveTaskExecutionRecordsToStorage = (immediate = false) => {
           totalRecords: allRecords.length
         };
         
-        localStorage.setItem('taskExecutionRecords', JSON.stringify(dataToSave));
+        // ★ 配额写满时先裁剪到 100 条再试一次（记录是「可裁剪」数据，
+        //   不应因为历史太长导致本次记录整条丢失）
+        try {
+          localStorage.setItem('taskExecutionRecords', JSON.stringify(dataToSave));
+        } catch (quotaErr) {
+          if (!isQuotaError(quotaErr)) throw quotaErr;
+          const kept = allRecords.slice(-100);
+          localStorage.setItem('taskExecutionRecords', JSON.stringify({
+            ...dataToSave,
+            records: kept,
+            totalRecords: kept.length,
+          }));
+          console.warn('[定时任务] localStorage 空间不足，任务记录已裁剪至最近 100 条');
+        }
         console.log(`[定时任务] 已保存 ${newRecords.length} 条新记录，累计 ${allRecords.length} 条${trimmedCount > 0 ? `（已裁剪最旧 ${trimmedCount} 条）` : ''}`);
       } else {
         console.log(`[定时任务] 无新记录需要保存（所有记录已存在于 localStorage）`);
@@ -15093,6 +15258,37 @@ onMounted(() => {
       type: 'info',
     });
   } catch (e) { /* 版本号缺失时忽略 */ }
+
+  // ✅ 运行环境自检：定时器精度 + 窗口可见性
+  //   浏览器 / Tauri(WebView2) 在页面不可见时（标签页切走、窗口最小化、被其它窗口完全遮挡、
+  //   收到托盘）会节流 setTimeout：隐藏页最低 1s 一次；隐藏超过 5 分钟且连续定时器链 ≥5 时
+  //   强化为「1 分钟一次」。各任务的「步骤延迟」全靠 setTimeout 实现，所以同样的延迟设置，
+  //   后台运行的 EXE 会显得明显变慢（网页端在前台标签页则正常）。
+  try {
+    const timerCheckStart = performance.now();
+    setTimeout(() => {
+      const elapsed = Math.round(performance.now() - timerCheckStart);
+      const throttled = elapsed > 700; // 400ms 的定时器实际超过 700ms → 已进入节流
+      addLog({
+        time: new Date().toLocaleTimeString(),
+        message: throttled
+          ? `⚠️ 检测到定时器被节流：400ms 实际耗时 ${elapsed}ms（窗口最小化/被遮挡/收到托盘时会这样，任务节奏会明显变慢，请保持窗口在前台）`
+          : `⏱️ 定时器精度正常：400ms 实际耗时 ${elapsed}ms`,
+        type: throttled ? 'warning' : 'info',
+      });
+    }, 400);
+
+    document.addEventListener('visibilitychange', () => {
+      const hidden = document.visibilityState === 'hidden';
+      addLog({
+        time: new Date().toLocaleTimeString(),
+        message: hidden
+          ? '⚠️ 窗口已切到后台：定时器将被节流，步骤延迟会变长（保持窗口在前台可恢复）'
+          : '✅ 窗口已回到前台：定时器节流解除',
+        type: hidden ? 'warning' : 'info',
+      });
+    });
+  } catch (e) { /* 自检失败不影响使用 */ }
 
   // 从 localStorage 加载当天的任务完成情况
   const loadedRecords = loadTaskExecutionRecordsFromStorage();
@@ -16148,25 +16344,12 @@ const verifyTaskDependencies = async (task) => {
   });
 
   // Verify localStorage is available
-  // ✅ 修复：不能用 setItem 失败等同于「localStorage 不可用」——配额写满（QuotaExceededError）时
-  //    localStorage 依然可读、可删，任务完全可以正常执行（只是新写入可能失败）。
-  //    旧逻辑把「写满」误判为「不可用」，导致所有定时任务被依赖验证拦下、直接取消。
-  //    现在：配额满时先清理可安全删除的 BIN 备份缓存腾空间再重试；仍满也不阻断任务，仅告警。
-  const isQuotaError = (e) => {
-    if (!e) return false;
-    const name = String(e.name || "");
-    const code = Number(e.code);
-    const msg = String(e.message || "");
-    return name === "QuotaExceededError" || name === "NS_ERROR_DOM_QUOTA_REACHED"
-      || code === 22 || code === 1014 || /quota|exceeded/i.test(msg);
-  };
-  const tryProbe = () => {
-    localStorage.setItem("__ls_probe__", "1");
-    localStorage.removeItem("__ls_probe__");
-    return true;
-  };
+  // ★ 配额写满 ≠ localStorage 不可用：此前把 QuotaExceededError 当致命错误直接取消任务，
+  //   但任务本体并不依赖 localStorage 写入。现在先清理可重建缓存后重试，
+  //   仍失败也只告警，任务照常执行。
   try {
-    tryProbe();
+    localStorage.setItem("test", "test");
+    localStorage.removeItem("test");
     addLog({
       time: new Date().toLocaleTimeString(),
       message: "✅ localStorage可用",
@@ -16174,44 +16357,37 @@ const verifyTaskDependencies = async (task) => {
     });
   } catch (error) {
     if (isQuotaError(error)) {
-      // 配额满：localStorage 仍可用（可读可删），先尝试清理 BIN 备份缓存腾出空间
-      const usageKB = Math.round((getLocalStorageUsage?.() || 0) / 1024);
-      addLog({
-        time: new Date().toLocaleTimeString(),
-        message: `⚠️ localStorage 空间已满（占用约 ${usageKB}KB）：清理 BIN 备份缓存后重试...`,
-        type: "warning",
-      });
+      const { removed, freedBytes } = autoFreeStorage();
+      let recovered = false;
       try {
-        const freed = clearAllBinBackups?.() || {};
+        localStorage.setItem("test", "test");
+        localStorage.removeItem("test");
+        recovered = true;
+      } catch (e) {
+        recovered = false;
+      }
+      if (recovered) {
         addLog({
           time: new Date().toLocaleTimeString(),
-          message: `🧹 已清理 BIN 备份缓存 ${freed.count || 0} 个，释放约 ${freed.freedKB || 0}KB`,
-          type: "info",
+          message: `⚠️ localStorage 空间不足，已自动清理 ${removed.length} 项（约 ${formatBytes(freedBytes)}）后恢复${removed.length ? `：${removed.join("、")}` : ""}`,
+          type: "warning",
         });
-      } catch { /* 清理失败忽略 */ }
-      try {
-        tryProbe();
+      } else {
+        const top = getStorageUsageTop(5)
+          .map((x) => `${x.key}=${formatBytes(x.bytes)}`)
+          .join("、");
         addLog({
           time: new Date().toLocaleTimeString(),
-          message: "✅ 清理后 localStorage 已恢复可用",
-          type: "info",
-        });
-      } catch {
-        // 清理后仍写不进去：不影响任务执行（读取与删除仍可用），仅告警后继续
-        addLog({
-          time: new Date().toLocaleTimeString(),
-          message: "⚠️ localStorage 仍接近满，任务继续执行（建议在「添加游戏Token」清理 BIN 备份缓存释放空间）",
+          message: `⚠️ localStorage 已写满且清理后仍无法写入，任务继续执行（不影响任务本体）。占用前五：${top || "未知"}`,
           type: "warning",
         });
       }
     } else {
-      // 真正不可用（如浏览器禁用了本地存储）：仍然阻断
       addLog({
         time: new Date().toLocaleTimeString(),
-        message: `❌ localStorage不可用: ${error?.message || error}`,
-        type: "error",
+        message: `⚠️ localStorage 不可写（${error.message}），任务继续执行（不影响任务本体）`,
+        type: "warning",
       });
-      return false;
     }
   }
 
@@ -16546,6 +16722,29 @@ const executeScheduledTask = async (task, options = {}) => {
         time: new Date().toLocaleTimeString(),
         message: `✅ 已成功清除不存在的Token，当前任务配置剩余 ${availableTokens.length} 个Token`,
         type: "success",
+      });
+    }
+
+    // ✅ 连接失败补跑：只跑补跑计划中登记的失败账号（onlyTokens 由 resumeSingleRetryPlan 传入）。
+    //    原先 options.onlyTokens 传了但从未被读取，导致补跑时任务全量账号都被重跑一遍。
+    const _onlyTokenIds = Array.isArray(options.onlyTokens) ? options.onlyTokens : null;
+    if (_onlyTokenIds && _onlyTokenIds.length > 0) {
+      const _fullCount = availableTokens.length;
+      const _onlySet = new Set(_onlyTokenIds);
+      availableTokens = availableTokens.filter((tokenId) => _onlySet.has(tokenId));
+      const _skipped = _fullCount - availableTokens.length;
+      if (availableTokens.length === 0) {
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `=== 补跑计划中的账号均不属于任务 ${task.name}，跳过执行 ===`,
+          type: "warning",
+        });
+        return;  // ✅ finally块会清理状态
+      }
+      addLog({
+        time: new Date().toLocaleTimeString(),
+        message: `🎯 补跑模式：本次只执行计划中的 ${availableTokens.length} 个失败账号（任务全量 ${_fullCount} 个，跳过 ${_skipped} 个）`,
+        type: "info",
       });
     }
 
@@ -17634,13 +17833,18 @@ const executeScheduledTask = async (task, options = {}) => {
                 : '（未勾选任何项，将跳过）';
               addLog({
                 time: new Date().toLocaleTimeString(),
-                message: `🐢 玄武活动奖励领取：执行【${xwLabelText}】`,
+                message: `🐢 凤仪活动奖励领取：执行【${xwLabelText}】`,
                 type: "info",
               });
               // ✅ 任务级并发数显式传给 runStreaming（0=跟随全局），避免仅靠 batchSettings.maxActive
               //    隐式中继导致用户配置的并行数不生效（表现为串行）
-              const xwConcurrency = Number(task.maxActive) > 0 ? Number(task.maxActive) : 0;
-              await taskFunction(xwTypes, { concurrency: xwConcurrency });
+              // 并发：凤仪专属并发优先，其次任务级「并发控制」，都为 0 时跟随全局
+              const xwConcurrency = Number(task.xuanwuConcurrency) > 0
+                ? Number(task.xuanwuConcurrency)
+                : (Number(task.maxActive) > 0 ? Number(task.maxActive) : 0);
+              // 延迟：任务级 xuanwuDelay 优先（0=跟随「延迟设置 → 标准操作」分组）
+              const xwDelay = Number(task.xuanwuDelay) > 0 ? Number(task.xuanwuDelay) : 0;
+              await taskFunction(xwTypes, { concurrency: xwConcurrency, delay: xwDelay });
             } else if (taskName === 'batchXuanwuShopBuy') {
               // 玄武商店多选购买，传入勾选的商品ID和购买数量（key=goodsId，见 XUANWU_SHOP_GOODS）
               const xwShopConfig = task.xuanwuShopItems || {};
@@ -17658,15 +17862,18 @@ const executeScheduledTask = async (task, options = {}) => {
                 }).join('、');
                 addLog({
                   time: new Date().toLocaleTimeString(),
-                  message: `🛒 玄武商店多选购买：执行【${xwShopLabels}】`,
+                  message: `🛒 凤仪活动商店兑换购买：执行【${xwShopLabels}】`,
                   type: "info",
                 });
-                const xwShopConcurrency = Number(task.maxActive) > 0 ? Number(task.maxActive) : 0;
-                await taskFunction(xwBuyItems, { concurrency: xwShopConcurrency });
+                const xwShopConcurrency = Number(task.xuanwuConcurrency) > 0
+                  ? Number(task.xuanwuConcurrency)
+                  : (Number(task.maxActive) > 0 ? Number(task.maxActive) : 0);
+                const xwShopDelay = Number(task.xuanwuDelay) > 0 ? Number(task.xuanwuDelay) : 0;
+                await taskFunction(xwBuyItems, { concurrency: xwShopConcurrency, delay: xwShopDelay });
               } else {
                 addLog({
                   time: new Date().toLocaleTimeString(),
-                  message: `⚠️ 玄武商店多选购买未配置商品，跳过`,
+                  message: `⚠️ 凤仪活动商店兑换购买未配置商品，跳过`,
                   type: "warning",
                 });
               }
@@ -19636,8 +19843,19 @@ const executeSignup = () => {
 };
 
 // 玄武活动领取项选择（与「营地奖励领取」同一交互：勾选后点执行）
-// 默认勾选除「多次赐福抽奖」外的项；顺序固定为 免费抽奖 → 7天奖励 → 赐福抽奖(每次只抽1次) → 每日任务 → 本期任务 → 通行证 → 累抽奖励 → 多次赐福抽奖(默认不勾选)
-const xuanwuClaimTypes = ref([...DEFAULT_XUANWU_CLAIM_TYPES]);
+// ✅ 勾选缓存记忆：持久化到 localStorage，刷新/重开保留上次勾选（含勾选顺序，执行按该顺序进行）
+//   默认勾选除「多次赐福抽奖」外的项；naive-ui checkbox-group 的 value 数组顺序 = 勾选先后顺序
+const XUANWU_CLAIM_TYPES_LS_KEY = "batch_xuanwu_claim_types";
+const xuanwuClaimTypes = ref((() => {
+  try {
+    const saved = JSON.parse(localStorage.getItem(XUANWU_CLAIM_TYPES_LS_KEY) || "null");
+    if (Array.isArray(saved) && saved.length > 0) return saved;
+  } catch {}
+  return [...DEFAULT_XUANWU_CLAIM_TYPES];
+})());
+watch(xuanwuClaimTypes, (v) => {
+  try { localStorage.setItem(XUANWU_CLAIM_TYPES_LS_KEY, JSON.stringify(v)); } catch {}
+}, { deep: true });
 const xuanwuClaimOptions = XUANWU_CLAIM_TYPE_OPTIONS;
 
 // ====== 玄武商店多选购买：任务配置卡片用的商品目录 + 懒创建条目 ======
@@ -19663,7 +19881,8 @@ const executeXuanwuClaim = () => {
   }
   const labelMap = Object.fromEntries(xuanwuClaimOptions.map(o => [o.value, o.label]));
   const selectedLabels = xuanwuClaimTypes.value.map(t => labelMap[t] || t).join('+');
-  executeManualTaskWithRecord('batchXuanwuClaim', `玄武活动奖励领取(${selectedLabels})`, () => batchXuanwuClaim(xuanwuClaimTypes.value));
+  // ✅ 手动执行同样带上「步骤间隔 / 并发数」（0=跟随延迟分组「标准操作」/ 全局最大并发数）
+  executeManualTaskWithRecord('batchXuanwuClaim', `凤仪活动奖励领取(${selectedLabels})`, () => batchXuanwuClaim(xuanwuClaimTypes.value, xuanwuRunOptions()));
 };
 
 // 盐场桃阵容切换
@@ -21274,6 +21493,15 @@ const isRetryableConnectionError = (err) => {
 const registerConnectionRetry = (tokenId, reason = "") => {
   if (shouldStop.value) return; // 停止信号导致的失败不补跑
   if (batchSettings.retryConnectionFailures === false) return; // 已关闭自动补跑 → 不再登记
+  // ✅ 服务器业务错误默认不进补跑队列：这类错误是账号/功能本身的业务态
+  //    （模块未开启、物品数量不足、未达到条件、次数用完等），冷却后重跑结果
+  //    不会变，只会白白占用补跑冷却与轮数（黑名单式排除总有漏码，如 200160）。
+  //    只放行少数「重试有意义」的服务器码：400340（限流，补跑建连会换链路）、
+  //    400312（服务器临时限制）；后续若确认新码可重试，在此处补充。
+  //    连接类错误（WebSocket连接失败 / 请求超时 / 被顶号等）不含「服务器错误」
+  //    字样或命中上述白名单，不受影响，照常登记。
+  const _reasonStr = String(reason || "");
+  if (/服务器错误/.test(_reasonStr) && !/400340|400312/.test(_reasonStr)) return;
   const token = tokens.value.find((t) => t.id === tokenId);
   // ✅ 服务端只在「建连被拒」时才回 other login；任务执行中途被顶号时，
   //    往往表现为命令超时 / 连接断开（reason 里没有任何顶号字样）。
@@ -21782,18 +22010,38 @@ const runStreaming = async (tokenIds, processFn, maxConcurrent) => {
   // ✅ 账号去重：任务账号列表可能因历史数据/分组追加产生重复条目，
   //    重复条目会让总批数虚高（表现为「每批只有 1 个账号」），且同账号被并发执行多次
   const uniqueTokenIds = [...new Set(tokenIds)];
+  let peakConcurrency = 0; // 本轮同时持有连接槽位的账号数峰值（用于确认并发是否真的跑满）
+  let peakSampler = null;
+  let waitBaseline = 0; // 本轮开始前的槽位等待次数（用于统计本轮排队情况）
   streamingDepth += 1;
   const isTopLevel = streamingDepth === 1;
   try {
     // ✅ 登记表按「顶层一轮」计算：只有最外层负责清理与补跑，避免嵌套调用互相清空
     if (isTopLevel) {
       connectionRetryRegistry.clear();
+      // ✅ 同步连接池大小：连接池在页面 setup 时按「当时的 maxActive」建立（早于读取已保存设置），
+      //    若不同步，手动按钮/任务的实际并发会被旧值卡住（把最大并发数调大后看起来不生效）
+      try { wsPool.setPoolSize(effectiveMaxConcurrent); } catch (e) { /* 池大小同步失败不影响执行 */ }
+      // ✅ 建连节流自适应：连接池默认 300ms/个 的建连间隔，50 并发要 15 秒才能铺满，
+      //    而且每批都会重新铺一次，表现为「池跟不上」。这里把「铺满总时长」压到约 3 秒：
+      //    5 并发 → 300ms（不高于原值），20 并发 → 150ms，50 并发 → 60ms，最低 30ms。
+      try {
+        wsPool.connectionInterval = Math.max(30, Math.min(300, Math.round(3000 / Math.max(1, effectiveMaxConcurrent))));
+        waitBaseline = Number(wsPool.stats?.totalWaiting) || 0;
+      } catch (e) { /* 池参数调整失败不影响执行 */ }
       // ✅ 诊断日志：顶层执行输出实际生效的并发数与账号数，便于排查「并发不生效」
       addLog({
         time: new Date().toLocaleTimeString(),
         message: `🚀 流式执行：共 ${uniqueTokenIds.length} 个账号，实际并发 ${effectiveMaxConcurrent}${maxConcurrent ? "（任务级显式传入）" : "（全局设置）"}`,
         type: "info",
       });
+      // ✅ 峰值采样：每秒记录一次连接池实际持有的槽位数。
+      //    结束日志里与设置值对比即可确认「并发是不是真的只跑了这么多个」——
+      //    池大小/槽位被卡住时峰值会明显低于设置值，而耗时正好按峰值成比例变长。
+      peakConcurrency = 0;
+      peakSampler = setInterval(() => {
+        if (wsPool.activeCount > peakConcurrency) peakConcurrency = wsPool.activeCount;
+      }, 1000);
     }
     await runPass(uniqueTokenIds, processFn, effectiveMaxConcurrent);
     // ✅ 兜底补登记：任务模块（罐子/竞技场/爬塔/盐场…）普遍在回调内部 catch 掉异常，
@@ -21824,6 +22072,29 @@ const runStreaming = async (tokenIds, processFn, maxConcurrent) => {
     if (isTopLevel) await retryConnectionFailedAccounts(processFn, effectiveMaxConcurrent);
   } finally {
     streamingDepth -= 1;
+    if (isTopLevel && peakSampler) {
+      clearInterval(peakSampler);
+      peakSampler = null;
+      // 目标峰值取「设置并发」与「账号数」的较小值（账号比并发少时本来也跑不满）
+      const targetPeak = Math.min(effectiveMaxConcurrent, uniqueTokenIds.length);
+      if (peakConcurrency > 0) {
+        const shortfall = peakConcurrency < targetPeak;
+        // 连接池排队统计（本轮）：等待次数多 → 槽位不够；等待次数为 0 但峰值偏低 → 账号自身建连/任务耗时
+        let waitInfo = "";
+        try {
+          const waited = Math.max(0, (Number(wsPool.stats?.totalWaiting) || 0) - waitBaseline);
+          if (waited > 0) {
+            const avgWait = Math.round(Number(wsPool.stats?.avgWaitTime) || 0);
+            waitInfo = `，槽位排队 ${waited} 次（平均 ${avgWait}ms）`;
+          }
+        } catch (e) { /* ignore */ }
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `📈 本轮峰值并发 ${peakConcurrency}/${targetPeak}${shortfall ? "（低于设置：连接池或槽位仍在限制并发，耗时会被按比例拉长）" : ""}${waitInfo}`,
+          type: shortfall ? "warning" : "info",
+        });
+      }
+    }
   }
 };
 
@@ -22392,7 +22663,7 @@ const tasksBottle = lazyTasks.modules.bottle;
 const { resetBottles, batchlingguanzi } = tasksBottle;
 
 const tasksTower = lazyTasks.modules.tower;
-const { climbTower, climbWeirdTower, batchClaimFreeEnergy, skinChallenge, skinTreasure, newSkinChallenge, newSkinTreasure, anniversaryActivity, batchUseItems, batchMergeItems } = tasksTower;
+const { climbTower, climbWeirdTower, batchClaimFreeEnergy, skinChallenge, skinTreasure, newSkinChallenge, newSkinTreasure, anniversaryActivity, batchSummerWarOrder, batchUseItems, batchMergeItems } = tasksTower;
 
 const tasksFilm = lazyTasks.modules.film;
 const { filmClaim } = tasksFilm;
@@ -26276,6 +26547,7 @@ provide(MANUAL_TASK_CTX, {
   batchSaltFieldLineup,
   batchStudy,
   batchStudyClaimReward,
+  batchSummerWarOrder,
   batchTopUpArena,
   batchTopUpFish,
   batchUseItems,
@@ -26388,6 +26660,8 @@ provide(MANUAL_TASK_CTX, {
   use_spotted_egg,
   weekly_market_free_gift,
   xuanwuClaimTypes,
+  xuanwuDelayInput,
+  xuanwuConcurrencyInput,
 });
 
 // ====== 游戏窗口「肝王工具箱」桥接 ======

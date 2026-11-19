@@ -375,7 +375,7 @@
     </n-modal>
 
     <!-- 玄武商店多选购买弹窗 -->
-    <n-modal v-model:show="showXuanwuShopModal" preset="card" title="玄武商店购买" style="width: 90%; max-width: 480px">
+    <n-modal v-model:show="showXuanwuShopModal" preset="card" title="凤仪活动商店兑换购买" style="width: 90%; max-width: 480px">
       <div style="margin-bottom: 12px; font-size: 13px; color: #666;">
         选择要购买的商品（商店第一层 + 宝库彩玉），限购次数内可自由设置数量：
       </div>
@@ -532,7 +532,7 @@ const executeXuanwuShopBuy = async () => {
   runningType.value = 'xuanwuShopBuy';
 
   try {
-    addLog(`🛒 开始玄武商店购买（${buyItems.length} 个商品）...`, 'info');
+    addLog(`🛒 开始凤仪活动商店兑换购买（${buyItems.length} 个商品）...`, 'info');
     const stepDelay = resolveXuanwuStepDelay();
     const stat = await buyXuanwuShopGoods({
       tokenStore,
@@ -541,12 +541,12 @@ const executeXuanwuShopBuy = async () => {
       goods: buyItems,
       addLog: (msg, type) => addLog(msg, type || 'info'),
     });
-    message.success(`玄武商店购买完成: 成功${stat.bought}件，跳过${stat.skipped}件，失败${stat.failed}件`);
+    message.success(`凤仪活动商店兑换完成: 成功${stat.bought}件，跳过${stat.skipped}件，失败${stat.failed}件`);
     // 刷新数据
     await tokenStore.sendMessageWithPromise(tokenId, 'role_getroleinfo', {}, 8000);
     await tokenStore.sendMessageWithPromise(tokenId, 'activity_get', {}, 5000);
   } catch (err) {
-    addLog(`❌ 玄武商店购买失败: ${err.message}`, 'error');
+    addLog(`❌ 凤仪活动商店兑换失败: ${err.message}`, 'error');
     message.error(`失败: ${err.message}`);
   } finally {
     isRunning.value = false;
@@ -2853,11 +2853,16 @@ const executeXuanwuClaim = async () => {
   isRunning.value = true;
   runningType.value = 'xuanwuClaim';
   try {
-    await tokenStore.sendMessageWithPromise(tokenId, 'activity_get', {}, 5000);
-    await delay(300);
-    addLog(`🐢 开始领取玄武活动奖励【${selectedLabels}】...`, 'info');
+    // 活动信息预刷新：失败不阻断，claimXuanwuRewards 内部会自行推导前缀（含重试与缓存兜底）
+    try {
+      await tokenStore.sendMessageWithPromise(tokenId, 'activity_get', {}, 5000);
+      await delay(300);
+    } catch (e) {
+      addLog(`⚠️ 活动信息预刷新失败（不影响领取，将由领取流程重新推导）: ${e.message}`, 'warning');
+    }
+    addLog(`🐢 开始领取凤仪活动奖励【${selectedLabels}】...`, 'info');
     const stepDelay = resolveXuanwuStepDelay();
-    addLog(`⚙️ 玄武领取步骤间隔：${stepDelay}ms（跟随延迟设置，单账号自动加速）`, 'info');
+    addLog(`⚙️ 凤仪领取步骤间隔：${stepDelay}ms（跟随延迟设置，单账号自动加速）`, 'info');
     const stat = await claimXuanwuRewards({
       tokenStore,
       tokenId,
@@ -2865,12 +2870,17 @@ const executeXuanwuClaim = async () => {
       types: [...xuanwuClaimTypes.value],
       addLog: (msg, type) => addLog(msg, type || 'info'),
     });
-    message.success(`玄武活动领取完成: 7天奖励${stat.signDays}份，抽奖${stat.lottery}次，每日${stat.daily.claimed}项，本期${stat.phase.claimed}项，通行证${stat.pass ? '已领' : '未领'}，累抽${stat.lotteryCumulative}档`);
+    if (stat.skipped) {
+      // 活动信息获取失败且无前缀缓存：整轮跳过，不用错误活动ID去请求
+      message.warning('无法确定凤仪活动ID（活动信息获取失败且无缓存），本次已跳过，请稍后重试');
+    } else {
+      message.success(`凤仪活动领取完成: 7天奖励${stat.signDays}份，抽奖${stat.lottery}次，每日${stat.daily.claimed}项，本期${stat.phase.claimed}项，通行证${stat.pass ? '已领' : '未领'}，累抽${stat.lotteryCumulative}档`);
+    }
     // 刷新数据
     await tokenStore.sendMessageWithPromise(tokenId, 'role_getroleinfo', {}, 8000);
     await tokenStore.sendMessageWithPromise(tokenId, 'activity_get', {}, 5000);
   } catch (err) {
-    addLog(`❌ 玄武活动领取失败: ${err.message}`, 'error');
+    addLog(`❌ 凤仪活动领取失败: ${err.message}`, 'error');
     message.error(`失败: ${err.message}`);
   } finally {
     isRunning.value = false;

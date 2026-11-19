@@ -5,6 +5,7 @@
 
 import { getModuleDelayCompat } from "@/utils/batch/delayManager";
 import { g_utils } from "@/utils/bonProtocol.js";
+import { getNativeWsKind, isNativeWsAvailable, openNativeWs } from "@/utils/nativeWsBridge.js";
 // 盐场静态地图（官方 Tiled 地图的 324 个合法格子，id 形如 "20_16"）
 import { roadPointList } from "@/utils/legionWar.js";
 
@@ -102,6 +103,8 @@ class SaltFieldWSClient {
     this.heartbeatInterval = 5000; // 每 5 秒
     
     this.socket = null;
+    // 原生桥句柄（APK 的 WsBridge / EXE 的 ws_connect）：非空时收发都走它
+    this.transport = null;
     this.ack = 0;
     this.seq = 0;
     this.connected = false;
@@ -135,75 +138,79 @@ class SaltFieldWSClient {
         (window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform()))
     );
 
-    // 候选地址：网页版优先 Worker 中继（注入微信 UA 绕过「客户端数据异常」），
-    // 中继连接失败自动回退直连；原生（EXE/APK）直连即可（WebView 已强制微信 UA）。
+    // 候选地址（按优先级）：
+    //   1) 原生桥（APK: WsBridge / EXE: ws_connect）—— OkHttp / tokio-tungstenite 发起握手，
+    //      自带微信 UA + Origin + Referer。WebView 的 WebSocket 改不了 Origin（只能是
+    //      https://localhost / tauri://localhost），盐场服务器据此判「客户端数据异常」，
+    //      并给该角色的所有连接推「请使用官方最新客户端」。
+    //   2) 网页版：Worker 中继（由服务端注入微信头）
+    //   3) 浏览器直连（兜底，含原生桥失败后的回退）
+    const nativeKind = isNativeWsAvailable() ? getNativeWsKind() : null;
     const candidates = [];
+    if (nativeKind) {
+      candidates.push({ url: directUrl, tag: `原生桥(${nativeKind})`, native: true });
+    }
     if (!SALT_NO_SPOOF && SALT_WS_RELAY && !isNativeApp) {
       const relayBase = SALT_WS_RELAY.replace(/^https:/, 'wss:').replace(/\/$/, '');
       candidates.push({ url: directUrl.replace('wss://xxz-xyzw-new.hortorgames.com', relayBase + '/ws-salt'), tag: 'Worker 中继' });
     }
-    candidates.push({ url: directUrl, tag: '直连' });
+    candidates.push({ url: directUrl, tag: '直连', native: false });
 
     return new Promise((resolve, reject) => {
-      const tryOne = (candidate) => new Promise((res, rej) => {
-        const { url, tag } = candidate;
-        // 重连/回退时先剥掉旧 socket 的事件与句柄，避免旧 onclose 在重连成功后
-        // 又把 connected 翻回 false（导致下一轮循环误判断线反复重连）
-        if (this.socket) {
-          try {
-            this.socket.onopen = null;
-            this.socket.onerror = null;
-            this.socket.onclose = null;
-            this.socket.onmessage = null;
-            this.socket.close();
-          } catch (e) { /* 忽略关闭异常 */ }
-        }
-        this.manualClose = false;
-        this.connected = false;
-        this.seq = 0;
-        this.ack = 0;
-        console.log('[盐场] 尝试连接(' + tag + '):', url.split('?')[0], '| UA 由 WebView 全局设置透传');
-        this.socket = new WebSocket(url);
-        // ★ 关键：必须按 ArrayBuffer 接收二进制消息，否则默认 binaryType='blob'
-        //   服务器回包会变成 Blob，导致解析不到 packet（Cannot read '_raw'）
-        this.socket.binaryType = 'arraybuffer';
-        let connected = false;
-
-        this.socket.onopen = () => {
-          connected = true;
-          this.connected = true;
-          this._setupHeartbeat();
-          this._processQueueLoop();
-          console.log('[SaltField] 连接成功(' + tag + ')');
-          if (this.onConnect) this.onConnect();
-          res(this);
-        };
-
-        this.socket.onerror = (err) => {
-          console.error('[SaltField] 连接错误(' + tag + '):', err, '| url=', url.split('?')[0], 'readyState=', this.socket && this.socket.readyState);
-          if (!connected) rej(new Error('盐场 WS 连接失败(' + tag + ')'));
-          if (this.onError) this.onError(err);
-        };
-
-        this.socket.onclose = (evt) => {
-          console.log('[SaltField] 连接关闭:', evt.code, evt.reason);
+      const tryOne = (candidate) => {
+        if (candidate.native) return this._openNative(candidate.url, candidate.tag);
+        return new Promise((res, rej) => {
+          const { url, tag } = candidate;
+          // 重连/回退时先剥掉旧 socket 的事件与句柄，避免旧 onclose 在重连成功后
+          // 又把 connected 翻回 false（导致下一轮循环误判断线反复重连）
+          this._teardownExisting();
+          this.manualClose = false;
           this.connected = false;
-          this._clearTimers();
-          if (this.onDisconnect) this.onDisconnect(evt);
-        };
+          this.seq = 0;
+          this.ack = 0;
+          console.log('[盐场] 尝试连接(' + tag + '):', url.split('?')[0], '| UA 由 WebView 全局设置透传');
+          this.socket = new WebSocket(url);
+          // ★ 关键：必须按 ArrayBuffer 接收二进制消息，否则默认 binaryType='blob'
+          //   服务器回包会变成 Blob，导致解析不到 packet（Cannot read '_raw'）
+          this.socket.binaryType = 'arraybuffer';
+          let connected = false;
 
-        this.socket.onmessage = (event) => {
-          this._handleMessage(event);
-        };
+          this.socket.onopen = () => {
+            connected = true;
+            this.connected = true;
+            this._setupHeartbeat();
+            this._processQueueLoop();
+            console.log('[SaltField] 连接成功(' + tag + ')');
+            if (this.onConnect) this.onConnect();
+            res(this);
+          };
 
-        // 10 秒超时保护
-        setTimeout(() => {
-          if (!connected) {
-            try { this.disconnect(); } catch (e) { /* 忽略 */ }
-            rej(new Error('盐场 WS 连接超时(' + tag + ')'));
-          }
-        }, 10000);
-      });
+          this.socket.onerror = (err) => {
+            console.error('[SaltField] 连接错误(' + tag + '):', err, '| url=', url.split('?')[0], 'readyState=', this.socket && this.socket.readyState);
+            if (!connected) rej(new Error('盐场 WS 连接失败(' + tag + ')'));
+            if (this.onError) this.onError(err);
+          };
+
+          this.socket.onclose = (evt) => {
+            console.log('[SaltField] 连接关闭:', evt.code, evt.reason);
+            this.connected = false;
+            this._clearTimers();
+            if (this.onDisconnect) this.onDisconnect(evt);
+          };
+
+          this.socket.onmessage = (event) => {
+            this._handleMessage(event);
+          };
+
+          // 10 秒超时保护
+          setTimeout(() => {
+            if (!connected) {
+              try { this.disconnect(); } catch (e) { /* 忽略 */ }
+              rej(new Error('盐场 WS 连接超时(' + tag + ')'));
+            }
+          }, 10000);
+        });
+      };
 
       (async () => {
         let lastErr = null;
@@ -229,6 +236,104 @@ class SaltFieldWSClient {
         reject(new Error(msg));
       })();
     });
+  }
+
+  /** 清掉旧连接（浏览器 WebSocket 与原生桥都处理），供重连/切换候选使用 */
+  _teardownExisting() {
+    if (this.socket) {
+      try {
+        this.socket.onopen = null;
+        this.socket.onerror = null;
+        this.socket.onclose = null;
+        this.socket.onmessage = null;
+        this.socket.close();
+      } catch (e) { /* 忽略关闭异常 */ }
+      this.socket = null;
+    }
+    if (this.transport) {
+      try { this.transport.close(); } catch (e) { /* 忽略关闭异常 */ }
+      this.transport = null;
+    }
+  }
+
+  /** 是否还有可用的发送通道 */
+  _isOpen() {
+    if (this.transport) return !this.transport.closed;
+    return !!this.socket && this.socket.readyState === WebSocket.OPEN;
+  }
+
+  /** 统一发送：原生桥（binary → 字节数组 JSON）或浏览器 WebSocket */
+  _sendRaw(bin) {
+    if (this.transport) {
+      this.transport.send(bin).catch((e) => {
+        console.error('[SaltField] 原生桥发送失败:', e && e.message);
+      });
+      return;
+    }
+    if (this.socket) this.socket.send(bin);
+  }
+
+  /**
+   * 走原生桥建立连接（APK 的 WsBridge / EXE 的 ws_connect）：
+   * 握手由 OkHttp / tokio-tungstenite 发起，自带微信 UA + Origin + Referer。
+   * 这是「客户端数据异常，请使用官方最新客户端」的根治点——WebView 的 WS 无法改 Origin。
+   */
+  async _openNative(url, tag) {
+    this._teardownExisting();
+    this.manualClose = false;
+    this.connected = false;
+    this.seq = 0;
+    this.ack = 0;
+    console.log('[盐场] 尝试连接(' + tag + '):', url.split('?')[0], '| 原生桥握手（带微信 Origin/Referer/UA）');
+
+    // 盐场是独立域名（xxz-xyzw-new），Origin/Referer 必须与之同源；
+    // 否则服务端按「非官方客户端」判定并给该角色推「客户端数据异常」。
+    let origin = '';
+    let referer = '';
+    try {
+      const parsed = new URL(url);
+      origin = `https://${parsed.host}`;
+      referer = `https://${parsed.host}/`;
+    } catch (e) {
+      // URL 解析失败时不指定，由原生侧回落默认身份头
+    }
+
+    const transport = await openNativeWs({
+      url,
+      origin,
+      referer,
+      onMessage: (data) => this._handleMessage({ data }),
+      onClose: (info) => {
+        console.log('[SaltField] 原生桥连接关闭:', info && info.code, info && info.reason);
+        this.connected = false;
+        this.transport = null;
+        this._clearTimers();
+        if (this.onDisconnect) this.onDisconnect({ code: info && info.code, reason: info && info.reason });
+      },
+      onError: (err) => {
+        console.error('[SaltField] 原生桥错误(' + tag + '):', err && err.message);
+        if (this.onError) this.onError(err);
+      },
+      onLog: (m) => console.log('[SaltField]', m),
+    });
+
+    this.transport = transport;
+    // connect 返回只代表"已发起连接"，必须等 ws-state:open 才算真的能用；
+    // 握手失败时立刻摘掉句柄，避免它的 close 事件干扰后续候选/重连判断
+    try {
+      await transport.waitOpen(10000);
+    } catch (e) {
+      this.transport = null;
+      try { transport.close(); } catch (closeErr) { /* 忽略 */ }
+      throw e;
+    }
+
+    this.connected = true;
+    this._setupHeartbeat();
+    this._processQueueLoop();
+    console.log('[SaltField] 连接成功(' + tag + ')');
+    if (this.onConnect) this.onConnect();
+    return this;
   }
 
   _handleMessage(event) {
@@ -389,7 +494,7 @@ class SaltFieldWSClient {
   async sendWithPromise(cmd, params = {}, timeoutMs = 8000) {
     // ✅ 功能 3: 超时保护
     return new Promise((resolve, reject) => {
-      if (!this.connected && !this.socket) {
+      if (!this.connected || !this._isOpen()) {
         return reject(new Error('盐场 WS 连接已关闭'));
       }
       
@@ -424,7 +529,7 @@ class SaltFieldWSClient {
   _processQueueLoop() {
     if (this.sendQueueTimer) clearInterval(this.sendQueueTimer);
     this.sendQueueTimer = setInterval(() => {
-      if (!this.sendQueue.length || !this.connected || !this.socket) return;
+      if (!this.sendQueue.length || !this.connected || !this._isOpen()) return;
       
       const task = this.sendQueue.shift();
       if (!task) return;
@@ -456,7 +561,7 @@ class SaltFieldWSClient {
           bin = JSON.stringify(raw);
         }
 
-        this.socket.send(bin);
+        this._sendRaw(bin);
       } catch (error) {
         console.error(`[SaltField] 发送失败：${task.cmd}`, error.message);
       }
@@ -465,7 +570,7 @@ class SaltFieldWSClient {
 
   // ✅ 功能 2: 心跳机制（盐场协议：cmd=war_ping, seq=0, body={ battlefieldId }）
   _sendHeartbeat() {
-    if (!this.connected || this.socket?.readyState !== WebSocket.OPEN) return;
+    if (!this.connected || !this._isOpen()) return;
     const raw = {
       cmd: 'war_ping',
       ack: this.ack,
@@ -478,7 +583,7 @@ class SaltFieldWSClient {
       const bin = this.utils?.encode && this.enc
         ? this.utils.encode(raw, this.enc)
         : JSON.stringify(raw);
-      this.socket.send(bin);
+      this._sendRaw(bin);
     } catch (e) {
       console.error('[SaltField] 心跳发送失败:', e.message);
     }
@@ -500,10 +605,7 @@ class SaltFieldWSClient {
 
   disconnect() {
     this.manualClose = true;
-    if (this.socket) {
-      try { this.socket.close(); } catch {}
-      this.socket = null;
-    }
+    this._teardownExisting();
     this.connected = false;
     this._clearTimers();
   }

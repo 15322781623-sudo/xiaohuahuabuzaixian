@@ -1979,8 +1979,9 @@ export function createTasksStore(deps) {
               }
             }
           } catch (poolError) {
+            const poolErrMsg = String(poolError?.message || poolError || "");
             // 检查是否是7100684错误码（没有获取到抽奖次数）
-            if (poolError.message.includes("7100684")) {
+            if (poolErrMsg.includes("7100684")) {
               const starLevel = poolIndex + 1;
               addLog({
                 time: new Date().toLocaleTimeString(),
@@ -1988,6 +1989,14 @@ export function createTasksStore(deps) {
                 type: "info",
               });
               // 7100684不设置poolFailed，继续下一个奖池
+            } else if (poolErrMsg.includes("400010")) {
+              // 400010 服务器文案「物品数量不足」，实际含义是抽奖次数耗尽，按正常空态提示
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `${token.name} ${pool.name}抽奖次数不足无法抽奖`,
+                type: "info",
+              });
+              // 次数不足不设置poolFailed，与 result.error 分支一致，继续下一个奖池
             } else {
               addLog({
                 time: new Date().toLocaleTimeString(),

@@ -48,6 +48,13 @@
                 </n-button>
                 <n-button
                   size="small"
+                  @click="executeManualTaskWithRecord('batchSummerWarOrder', '暑期战令换皮', batchSummerWarOrder)"
+                  :disabled="isRunning || selectedTokens.length === 0"
+                >
+                  暑期战令换皮
+                </n-button>
+                <n-button
+                  size="small"
                   @click="openAnniversaryModal"
                   :disabled="isRunning || selectedTokens.length === 0"
                 >
@@ -208,6 +215,7 @@ const {
   batchSaltFieldLineup,
   batchStudy,
   batchStudyClaimReward,
+  batchSummerWarOrder,
   batchTopUpArena,
   batchTopUpFish,
   batchUseItems,

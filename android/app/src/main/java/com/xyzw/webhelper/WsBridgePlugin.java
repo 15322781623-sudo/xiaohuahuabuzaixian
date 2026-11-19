@@ -56,11 +56,19 @@ public class WsBridgePlugin extends Plugin {
             call.reject("WebSocket 地址为空");
             return;
         }
+        // 可选：按目标域名指定 Origin/Referer。盐场（xxz-xyzw-new.hortorgames.com）
+        // 与主服不是同一个域名，用主服的 Origin 会被判「客户端数据异常」；
+        // 不传则沿用主服身份头，game.html 里 wx.connectSocket 的行为保持不变。
+        String origin = call.getString("origin");
+        String referer = call.getString("referer");
+        if (origin == null || origin.trim().isEmpty()) origin = ORIGIN;
+        if (referer == null || referer.trim().isEmpty()) referer = REFERER;
+
         final String id = String.valueOf(idGen.getAndIncrement());
         Request request = new Request.Builder()
                 .url(url.trim())
-                .header("Origin", ORIGIN)
-                .header("Referer", REFERER)
+                .header("Origin", origin)
+                .header("Referer", referer)
                 .header("User-Agent", WxHeaders.WX_UA)
                 .build();
         // ★ 诊断：打印发出的握手请求头，确认 Origin/Referer/UA 已带上（token 在 query 中，仅打 path）

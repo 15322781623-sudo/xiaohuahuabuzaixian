@@ -496,6 +496,10 @@ export function registerDefaultCommands(reg) {
     .register("dungeon_reset")
     // 活动/任务
     .register("activity_get")
+    // 战令/通行证活动信息（暑期战令换皮：读 complete / taskClaimed / rewardClaimed 权威状态）
+    .register("activity_warorderget")
+    // 抽奖活动信息（累计抽奖次数、已领累抽档位 cumulativeClaimedMap）
+    .register("activity_getlotteryinfo")
     .register("activity_recyclewarorderrewardclaim")
     .register("charge_claimaddup", { id: 1 })
     .register("legion_getpayloadtask")

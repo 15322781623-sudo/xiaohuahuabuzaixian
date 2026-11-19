@@ -383,7 +383,14 @@ func connectTLS(p *Proxy, host string, port int, timeout time.Duration) (*tls.Co
 	if err != nil {
 		return nil, nil, err
 	}
-	tc := tls.Client(raw, &tls.Config{ServerName: host, InsecureSkipVerify: true})
+	tc := tls.Client(raw, &tls.Config{
+		ServerName: host,
+		// ✅ 默认校验游戏服务器 TLS 证书：InsecureSkipVerify=true 会让恶意代理节点
+		//    （公共免费代理/被入侵节点/恶意机场）MITM——假冒游戏服务器完成握手，
+		//    直接拿走 WS 握手 URL 里的登录 token（与 BIN 等价）和全部会话明文。
+		//    仅当目标环境确有自签证书需求时，可用环境变量 PROXY_TUNNEL_INSECURE=1 显式降级
+		InsecureSkipVerify: os.Getenv("PROXY_TUNNEL_INSECURE") == "1",
+	})
 	tc.SetDeadline(time.Now().Add(timeout))
 	if err := tc.Handshake(); err != nil {
 		raw.Close()

@@ -671,17 +671,20 @@ const encodeMiniLoginPayload = (payload: unknown, rule: CryptRule): string => {
 const makeMiniLoginInput = (code: string, gameId: string) => {
   const query: Record<string, unknown> = {};
   const referrerInfo: Record<string, unknown> = {};
+  // 客户端身份：品牌/系统保持微软 PC 微信小程序，版本号对齐奶蛙（naiwa-release）当前可用组合。
+  // 旧组合（SDKVersion 3.10.3 / version 3.7.6）偏旧，盐场等玩法二次校验时会回
+  // 「客户端数据异常，请使用官方最新客户端」。
   const sysInfo = {
-    SDKVersion: "3.10.3",
+    SDKVersion: "3.16.1",
     brand: "microsoft",
     model: "microsoft",
     system: "Windows 10 x64",
-    version: "3.7.6",
+    version: "4.1.9.62",
     screenHeight: 736,
     screenWidth: 415,
     pixelRatio: 1,
     benchmarkLevel: -1,
-    hortorSDKVersion: "1.10.47",
+    hortorSDKVersion: "1.10.15",
     scene: 1168,
     referrerInfo,
     query,
@@ -701,7 +704,7 @@ const makeMiniLoginInput = (code: string, gameId: string) => {
     gameTp: "minigame",
     origGameId: "",
     origUniqueId: "",
-    version: "1.10.47",
+    version: "1.10.15",
     gameId,
     channel: "hortor",
     origChannel: "",

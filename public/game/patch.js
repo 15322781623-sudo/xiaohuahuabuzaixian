@@ -29,21 +29,38 @@
         var winW = window.innerWidth || 1920;
         var winH = window.innerHeight || 1080;
         var dpr = window.devicePixelRatio || 1;
+        // ★ 身份字段一律优先取宿主页 game.html 的 wx.getSystemInfo（它已与登录 BIN 的
+        //   sysInfo 对齐），本文件的常量只在宿主缺失时兜底。旧值 3.5.0 / 8.0.5 与登录
+        //   身份不一致，服务端二次校验（蟠桃 / 盐场）会判「客户端数据异常」。
+        var hostSys = function() {
+            try {
+                var w = window.wx;
+                if (w && typeof w.getSystemInfo === 'function' && w.getSystemInfo !== mock.getSystemInfo) {
+                    var s = w.getSystemInfo();
+                    if (s && typeof s === 'object') return s;
+                }
+            } catch (_e) {}
+            return null;
+        };
         var mock = {
             getSystemInfoSync: function() {
-                return { screenWidth: winW, screenHeight: winH, windowWidth: winW, windowHeight: winH,
+                return hostSys() || { screenWidth: winW, screenHeight: winH, windowWidth: winW, windowHeight: winH,
                     pixelRatio: dpr, platform: 'windows', system: 'Windows 10', version: '8.0.5',
                     SDKVersion: '3.5.0', benchmarkLevel: 50, memorySize: 4096 };
             },
             getDeviceInfo: function() {
-                return { benchmarkLevel: 50, memorySize: 4096, platform: 'windows', model: 'windows', system: 'Windows 10' };
+                var s = hostSys() || {};
+                return { benchmarkLevel: s.benchmarkLevel, memorySize: s.memorySize || 4096,
+                    platform: s.platform || 'windows', model: s.model || 'windows', system: s.system || 'Windows 10',
+                    deviceBrand: s.brand, deviceModel: s.model, deviceSystem: s.system };
             },
             getSystemInfo: function(opts) {
                 var info = wx.getSystemInfoSync();
                 if (opts) { if (opts.success) opts.success(info); if (opts.complete) opts.complete(info); }
             },
             getDeviceBenchmarkInfo: function(opts) {
-                var info = { benchmarkLevel: 50 };
+                var s = hostSys() || {};
+                var info = { benchmarkLevel: s.benchmarkLevel };
                 if (opts) { if (opts.success) opts.success(info); if (opts.complete) opts.complete(info); }
             },
             getStorageInfo: function(opts) {
@@ -66,10 +83,14 @@
                 if (opts) { if (opts.success) opts.success({ authSetting: {} }); if (opts.complete) opts.complete({ authSetting: {} }); }
             },
             getWindowInfo: function() {
-                return { pixelRatio: dpr, screenWidth: winW, screenHeight: winH, windowWidth: winW, windowHeight: winH };
+                var s = hostSys() || {};
+                return { pixelRatio: dpr, screenWidth: s.screenWidth || winW, screenHeight: s.screenHeight || winH,
+                    windowWidth: winW, windowHeight: winH };
             },
             getAppBaseInfo: function() {
-                return { SDKVersion: '3.5.0', language: 'zh_CN', version: '8.0.5', platform: 'windows' };
+                var s = hostSys() || {};
+                return { SDKVersion: s.SDKVersion || '3.5.0', language: 'zh_CN',
+                    version: s.version || '8.0.5', platform: s.platform || 'windows' };
             },
             getSystemSetting: function() { return { bluetoothEnabled: true, locationEnabled: true, wifiEnabled: true }; },
             getLaunchOptionsSync: function() { return { scene: 1001, query: {}, shareTicket: '' }; },
