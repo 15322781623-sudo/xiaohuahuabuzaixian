@@ -36,7 +36,7 @@ declare interface TokenData {
   wsUrl: string | null; // 可选的自定义WebSocket URL
   server: string;
   remark?: string; // 备注信息
-  importMethod?: "manual" | "bin" | "url" | "wxQrcode" | "yybQrcode"; // 导入方式：manual（手动）、bin文件、url链接、微信扫码或应用宝扫码
+  importMethod?: "manual" | "bin" | "url" | "wxQrcode" | "yybQrcode" | "qqQrcode" | "douyinQrcode"; // 导入方式：manual（手动）、bin文件、url链接、微信扫码、应用宝扫码、QQ扫码或抖音扫码
   sourceUrl?: string; // 当importMethod为url时，存储url链接
   yybOpenid?: string; // 当importMethod为yybQrcode时，应用宝账号openid（用于免扫码续期）
   yybServer?: string; // 当importMethod为yybQrcode时，应用宝协议服务地址
@@ -873,12 +873,24 @@ export const useTokenStore = defineStore("tokens", () => {
       if (gameToken.importMethod === "url" && gameToken.sourceUrl) {
         // URL形式token刷新
         wsLogger.debug(`从 URL刷新Token: ${gameToken.sourceUrl}`);
-        const response = await fetch(gameToken.sourceUrl, {
-          headers: {
-            "Cache-Control": "no-cache",
-            "Pragma": "no-cache",
-          },
-        });
+        // ✅ fetch 必须带超时：源站半开/无响应时 fetch 会一直 pending，
+        //    会把 attemptTokenRefresh → ensureConnection → 整个批量任务一起挂住（只能等外层总超时）
+        const _urlCtrl = new AbortController();
+        const _urlTimer = setTimeout(() => _urlCtrl.abort(), 15000);
+        let response: Response;
+        try {
+          response = await fetch(gameToken.sourceUrl, {
+            headers: {
+              "Cache-Control": "no-cache",
+              "Pragma": "no-cache",
+            },
+            signal: _urlCtrl.signal,
+          });
+        } catch (fetchErr) {
+          throw new Error(`URL请求超时或失败: ${(fetchErr as Error)?.message || fetchErr}`);
+        } finally {
+          clearTimeout(_urlTimer);
+        }
 
         if (response.ok) {
           const data = await response.json();
@@ -902,6 +914,8 @@ export const useTokenStore = defineStore("tokens", () => {
         gameToken.importMethod === "bin"
         || gameToken.importMethod === "wxQrcode"
         || gameToken.importMethod === "yybQrcode"
+        || gameToken.importMethod === "qqQrcode"
+        || gameToken.importMethod === "douyinQrcode"
       ) {
         // Bin形式token刷新
         wsLogger.debug(`从 BIN数据刷新Token`);
@@ -1816,7 +1830,7 @@ export const useTokenStore = defineStore("tokens", () => {
           //    刷新 Token 仍保留原有次数上限（避免被顶号后高频刷新），
           //    重连本身不走这里，而是交给下方 scheduleKeepAliveReconnect 的退避重连（最多 60 次）
           const keepAliveActive = isTokenKeepAlive(tokenId) && !intentionallyDisconnected.has(tokenId);
-          const canRefresh = (gameToken?.importMethod === "bin" || gameToken?.importMethod === "wxQrcode" || gameToken?.importMethod === "yybQrcode" || gameToken?.importMethod === "url")
+          const canRefresh = (gameToken?.importMethod === "bin" || gameToken?.importMethod === "wxQrcode" || gameToken?.importMethod === "yybQrcode" || gameToken?.importMethod === "qqQrcode" || gameToken?.importMethod === "douyinQrcode" || gameToken?.importMethod === "url")
             && !refreshingTokenIds.value.has(tokenId)
             && !intentionallyDisconnected.has(tokenId) // ✅ 主动断开（任务收尾/手动断开/400340 强制重建）不刷新 Token
             && refreshCount < MAX_DISCONNECT_REFRESH;
@@ -2539,6 +2553,8 @@ export const useTokenStore = defineStore("tokens", () => {
         || token.importMethod === "bin"
         || token.importMethod === "wxQrcode"
         || token.importMethod === "yybQrcode"
+        || token.importMethod === "qqQrcode"
+        || token.importMethod === "douyinQrcode"
         || token.upgradedToPermanent
       ) {
         return false;
@@ -2568,6 +2584,8 @@ export const useTokenStore = defineStore("tokens", () => {
       && token.importMethod !== "bin"
       && token.importMethod !== "wxQrcode"
       && token.importMethod !== "yybQrcode"
+      && token.importMethod !== "qqQrcode"
+      && token.importMethod !== "douyinQrcode"
     ) {
       updateToken(tokenId, {
         upgradedToPermanent: true,

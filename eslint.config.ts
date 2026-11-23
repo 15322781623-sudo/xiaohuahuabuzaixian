@@ -125,6 +125,8 @@ const config = antfu({
   },
   ignores: [
     "android/**",
+    // vendored 的 a_bogus 实现（npm abogus 的打包产物，单文件压缩代码）
+    "src/utils/vendor/**",
     "package.json",
     "tsconfig.json",
     "tsconfig.*.json",

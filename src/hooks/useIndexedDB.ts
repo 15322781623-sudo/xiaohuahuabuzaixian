@@ -44,6 +44,26 @@ interface DBConfig {
   storeName?: "tokens";
 }
 
+// ✅ 单次 IndexedDB 操作的硬超时。
+//    IndexedDB 事务在某些场景下会永久 pending（被其它标签页 blocked、浏览器休眠后连接 terminated、
+//    存储设备唤醒失败等），而 idb 的 openDB/get/put 都不会自己 reject。
+//    上层（连接失败后的 attemptTokenRefresh → ensureConnection → 批量任务）如果 await 到这里，
+//    整条任务链就会永久挂起——表现就是「任务卡住、日志全停，直到 240 分钟总超时才结束」。
+const DB_OP_TIMEOUT_MS = 15000;
+
+function withDbTimeout<T>(p: Promise<T>, label: string, ms = DB_OP_TIMEOUT_MS): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const timeout = new Promise<T>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`IndexedDB ${label}超时（${Math.round(ms / 1000)}秒无响应）`)),
+      ms,
+    );
+  });
+  return Promise.race([p, timeout]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
 /**
  * Vue3 Hook for IndexedDB ArrayBuffer storage
  */
@@ -62,7 +82,14 @@ export function useIndexedDB(config: DBConfig = {}): UseIndexedDBReturn {
   const ensureReady = async (): Promise<boolean> => {
     if (db.value && isReady.value) return true;
     if (initPromise) {
-      await initPromise;
+      try {
+        await withDbTimeout(initPromise, '初始化');
+      } catch (e) {
+        // 超时/失败后清空 initPromise，允许后续操作重新初始化，而不是永久卡在同一个悬挂 Promise 上
+        console.warn('[IndexedDB]', e instanceof Error ? e.message : e);
+        initPromise = null;
+        return false;
+      }
       return isReady.value;
     }
     // 如果既没有db也没有initPromise，重新初始化
@@ -77,7 +104,7 @@ export function useIndexedDB(config: DBConfig = {}): UseIndexedDBReturn {
     try {
       error.value = null;
 
-      const database = await openDB<ArrayBufferDB>(dbName, version, {
+      const database = await withDbTimeout(openDB<ArrayBufferDB>(dbName, version, {
         upgrade(db) {
           // 创建对象存储空间（如果不存在）
           if (!db.objectStoreNames.contains(storeName)) {
@@ -97,7 +124,7 @@ export function useIndexedDB(config: DBConfig = {}): UseIndexedDBReturn {
         terminated() {
           error.value = "数据库连接意外终止";
         },
-      });
+      }), '打开数据库');
 
       db.value = database;
       isReady.value = true;
@@ -132,7 +159,7 @@ export function useIndexedDB(config: DBConfig = {}): UseIndexedDBReturn {
         updatedAt: new Date(),
       };
 
-      await db.value.put(storeName, item);
+      await withDbTimeout(db.value.put(storeName, item), '写入');
       console.log(
         `✅ ArrayBuffer 存储成功，键: ${key}, 大小: ${data.byteLength} 字节`,
       );
@@ -156,7 +183,7 @@ export function useIndexedDB(config: DBConfig = {}): UseIndexedDBReturn {
     }
 
     try {
-      const result = await db.value.get(storeName, key);
+      const result = await withDbTimeout(db.value.get(storeName, key), '读取');
 
       if (!result) {
         console.warn(`⚠️ 未找到键为 "${key}" 的数据`);
@@ -185,7 +212,7 @@ export function useIndexedDB(config: DBConfig = {}): UseIndexedDBReturn {
     }
 
     try {
-      return await db.value.getAllKeys(storeName);
+      return await withDbTimeout(db.value.getAllKeys(storeName), '读取键列表');
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : "未知错误";
       error.value = `获取键列表失败: ${errorMessage}`;
@@ -204,7 +231,7 @@ export function useIndexedDB(config: DBConfig = {}): UseIndexedDBReturn {
     }
 
     try {
-      await db.value.delete(storeName, key);
+      await withDbTimeout(db.value.delete(storeName, key), '删除');
       console.log(`✅ ArrayBuffer 删除成功，键: ${key}`);
       return true;
     } catch (err) {
@@ -225,7 +252,7 @@ export function useIndexedDB(config: DBConfig = {}): UseIndexedDBReturn {
     }
 
     try {
-      await db.value.clear(storeName);
+      await withDbTimeout(db.value.clear(storeName), '清空');
       console.log("✅ 所有 ArrayBuffer 数据已清空");
       return true;
     } catch (err) {
@@ -248,7 +275,7 @@ export function useIndexedDB(config: DBConfig = {}): UseIndexedDBReturn {
     }
 
     try {
-      const allItems = await db.value.getAll(storeName);
+      const allItems = await withDbTimeout(db.value.getAll(storeName), '统计存储信息');
       const totalSize = allItems.reduce(
         (size, item) => size + item.data.byteLength,
         0,

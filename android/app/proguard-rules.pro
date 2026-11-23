@@ -7,6 +7,10 @@
 -keep class com.xyzw.webhelper.ApkInstallerPlugin { *; }
 -keep class com.xyzw.webhelper.YybServicePlugin { *; }
 -keep class com.xyzw.webhelper.DeviceIdPlugin { *; }
+-keep class com.xyzw.webhelper.DouyinProxyPlugin { *; }
+-keep class com.xyzw.webhelper.DouyinLoginPlugin { *; }
+-keep class com.xyzw.webhelper.DouyinLoginActivity { *; }
+-keep class com.xyzw.webhelper.DouyinHttpPlugin { *; }
 
 # ====== WebView 与 JS 桥接保护 ======
 -keepclassmembers class * {

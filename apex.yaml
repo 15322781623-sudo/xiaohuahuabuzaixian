@@ -1,0 +1,20 @@
+- generic [ref=e1]:
+  - generic [ref=e13]:
+    - generic [ref=e14]: "404"
+    - generic [ref=e20]:
+      - heading "页面未找到" [level=1] [ref=e21]
+      - paragraph [ref=e22]: 抱歉，您访问的页面不存在或已被移除。
+    - generic [ref=e23]:
+      - button "返回首页" [ref=e24] [cursor=pointer]
+      - button "返回上一页" [ref=e26] [cursor=pointer]
+  - dialog [ref=e29]:
+    - heading [ref=e30]:
+      - heading "激活软件" [ref=e31]
+    - generic [ref=e32]:
+      - paragraph [ref=e33]: 请输入您的激活卡密以继续使用
+      - generic [ref=e36]:
+        - textbox "XXXX-XXXX-XXXX-XXXX" [active] [ref=e37]
+        - generic: XXXX-XXXX-XXXX-XXXX
+      - button "更换设备？点击重置卡密" [ref=e39] [cursor=pointer]
+    - button "❤️ 赞助支持" [ref=e42] [cursor=pointer]
+    - button "激活" [ref=e44] [cursor=pointer]

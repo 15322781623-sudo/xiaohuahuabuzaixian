@@ -14,6 +14,9 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(ApkInstallerPlugin.class);
         registerPlugin(YybServicePlugin.class);
         registerPlugin(ProxyTunnelPlugin.class);
+        registerPlugin(DouyinProxyPlugin.class);
+        registerPlugin(DouyinLoginPlugin.class);
+        registerPlugin(DouyinHttpPlugin.class);
         registerPlugin(DeviceIdPlugin.class);
         registerPlugin(WsBridgePlugin.class);
 

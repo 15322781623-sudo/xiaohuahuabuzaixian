@@ -1,4 +1,4 @@
-use tauri::{Emitter, Manager, WebviewWindowBuilder};
+use tauri::{Emitter, Manager, WebviewWindowBuilder, WindowEvent};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::menu::{Menu, MenuItem};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -11,6 +11,10 @@ use tokio_tungstenite::tungstenite::Message;
 // 该方法是 trait 方法，必须显式引入（否则 E0599: no method named `into_client_request`）
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use futures_util::{SinkExt, StreamExt};
+
+// EXE 端抖音扫码：用隐藏的 WebView2 页面发请求（真 Chromium 网络栈），见模块注释
+mod douyin_edge;
+mod douyin_net;
 
 // 应用宝协议服务子进程（随主程序生命周期管理）
 static YYB_CHILD: Mutex<Option<Child>> = Mutex::new(None);
@@ -47,7 +51,7 @@ const GAME_WINDOW_UA: &str = concat!(
 ///
 /// EXE 下游戏窗口白屏且 DevTools 无任何输出时，用这份日志定位：
 /// 页面导航是否发生、页内 console 输出、脚本错误等全部落盘。
-fn diag_log(app: &tauri::AppHandle, label: &str, message: &str) {
+pub(crate) fn diag_log(app: &tauri::AppHandle, label: &str, message: &str) {
   let secs = std::time::SystemTime::now()
     .duration_since(std::time::UNIX_EPOCH)
     .map(|d| d.as_secs())
@@ -346,6 +350,8 @@ async fn open_game_window(
 
   let diag_app = app.clone();
   let diag_label = label.clone();
+  let loaded_flag = std::sync::Arc::new(AtomicBool::new(false));
+  let loaded_flag_cb = loaded_flag.clone();
   let builder = WebviewWindowBuilder::new(&app, &label, win_url)
     .title(title)
     .inner_size(width, height)
@@ -354,6 +360,7 @@ async fn open_game_window(
     .user_agent(GAME_WINDOW_UA)
     .initialization_script(game_diag_script(&label))
     .on_page_load(move |_wv, payload| {
+      loaded_flag_cb.store(true, Ordering::SeqCst);
       diag_log(
         &diag_app,
         &diag_label,
@@ -361,9 +368,33 @@ async fn open_game_window(
       );
     });
 
-  let win = builder
-    .build()
-    .map_err(|e| format!("创建游戏窗口失败: {}", e))?;
+  // ★ build() 失败时窗口不会出现、也不会触发 on_page_load；此前错误只经 IPC
+  //   回传前端，生产 EXE 关闭 DevTools，用户只看到「点了没反应」。这里同步落盘。
+  let build_err_app = app.clone();
+  let build_err_label = label.clone();
+  let win = builder.build().map_err(|e| {
+    let msg = format!("创建游戏窗口失败: {}", e);
+    diag_log(&build_err_app, &build_err_label, &msg);
+    msg
+  })?;
+
+  // ★ 诊断：窗口建出来但 3 秒内没有 page_load，说明 WebView 未开始导航（白屏）。
+  //   与「build 失败」区分开落盘，下次排查不必再靠猜。
+  {
+    let check_flag = loaded_flag.clone();
+    let check_app = app.clone();
+    let check_label = label.clone();
+    tauri::async_runtime::spawn(async move {
+      tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+      if !check_flag.load(Ordering::SeqCst) {
+        diag_log(
+          &check_app,
+          &check_label,
+          "窗口已创建但 3 秒内没有 page_load（WebView 未开始导航/白屏）",
+        );
+      }
+    });
+  }
 
   // 开发者模式已开启时，新窗口同步打开 DevTools（对此前已存在的窗口无效，
   // 一次性批量开关由 set_devtools_enabled 统一处理）
@@ -372,6 +403,215 @@ async fn open_game_window(
   }
 
   Ok(())
+}
+
+/// 抖音登录窗口 UA：桌面 Chrome，与 src/utils/douyinOAuth.ts 的 DOUYIN_UA 一致。
+/// 移动 UA 打开 www.douyin.com 不一定有扫码入口，桌面版登录页才有二维码。
+const DOUYIN_LOGIN_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+     (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+
+/// 打开内嵌抖音登录窗口，等 Cookie 里出现 sessionid 后返回。
+///
+/// 为什么不在前端直接发扫码请求：抖音 web 扫码接口会对「非浏览器发起」的请求做
+/// 环境判定，代理转发时表现为 `2046 为保障你的账号安全，请前往抖音APP完成验证`。
+/// 参数、签名、Cookie 对齐都没用，差异在 TLS 与运行时指纹上。所以扫码必须交给
+/// 真实浏览器内核（WebView2）完成，这里只负责等登录态并取走 sessionid。
+///
+/// 返回 `"cancelled"` 表示用户关掉了窗口。
+///
+/// # 为什么要自己维护「窗口已关闭」标记
+///
+/// Tauri 的 `get_webview` 依赖 manager 的 `webviews` 表，而该表只在
+/// `RunEvent::WindowEvent { Destroyed }` 时清理；一旦这条事件没到（窗口被
+/// `close()` 收掉、WebView2 提前销毁等），`get_webview` 会一直返回 `Some`，
+/// 而 runtime 侧的 `windows` 表里 `inner` 已是 `None` —— 此时任何
+/// `cookies()/url()` 都会返回 `failed to receive message from webview`。
+/// 旧实现因此在用户关窗后继续每秒读 5 分钟、并把日志刷到几 MB。
+/// 这里改用 `on_window_event` 回调（事件由 runtime 直接派发，不经过消息往返）
+/// 来判断关闭。
+#[tauri::command]
+async fn douyin_cookie_login(app: tauri::AppHandle) -> Result<String, String> {
+  const LABEL: &str = "douyin-login";
+  /// 抖音主站登录态。`sessionid_ss` 是 secure 版本，两者取到任意一个都能换 code
+  const SESSION_COOKIES: [&str; 2] = ["sessionid", "sessionid_ss"];
+
+  if let Some(existing) = app.get_webview_window(LABEL) {
+    let _ = existing.close();
+    // close() 只是投递关闭请求：同 label 立刻重建会撞「label 已存在」，
+    // 这里等它从管理器里消失（最多 3 秒）
+    for _ in 0..30u32 {
+      if app.get_webview_window(LABEL).is_none() {
+        break;
+      }
+      tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+  }
+
+  let url: tauri::Url = "https://www.douyin.com"
+    .parse()
+    .map_err(|_| "抖音登录地址非法".to_string())?;
+
+  let closed = std::sync::Arc::new(AtomicBool::new(false));
+  let loaded = std::sync::Arc::new(AtomicBool::new(false));
+
+  let load_cb = loaded.clone();
+  let load_app = app.clone();
+
+  let win = WebviewWindowBuilder::new(&app, LABEL, tauri::WebviewUrl::External(url))
+    .title("抖音登录：点右上角「登录」后扫码")
+    .inner_size(480.0, 760.0)
+    .min_inner_size(360.0, 560.0)
+    .center()
+    .user_agent(DOUYIN_LOGIN_UA)
+    // 页面是否真的开始/完成导航，只用于诊断落盘（getter 不可靠时靠它判断）
+    .on_page_load(move |_wv, payload| {
+      load_cb.store(true, Ordering::SeqCst);
+      diag_log(
+        &load_app,
+        LABEL,
+        &format!("page_load: {:?} {}", payload.event(), payload.url()),
+      );
+    })
+    .build()
+    .map_err(|e| {
+      diag_log(&app, LABEL, &format!("创建抖音登录窗口失败: {}", e));
+      format!("创建抖音登录窗口失败: {}", e)
+    })?;
+
+  // ★ 窗口关闭必须靠这里的事件回调判断：Tauri 的 get_webview 在窗口销毁后
+  //   仍可能返回 Some，而那时 `cookies()/url()` 会持续返回
+  //   `failed to receive message from webview`（旧实现因此空转到 5 分钟超时）。
+  {
+    let closed_cb = closed.clone();
+    let event_app = app.clone();
+    win.on_window_event(move |event| {
+      if matches!(
+        event,
+        WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed
+      ) {
+        closed_cb.store(true, Ordering::SeqCst);
+        diag_log(&event_app, LABEL, "登录窗口收到关闭事件");
+      }
+    });
+  }
+
+  let started = std::time::Instant::now();
+  let mut consecutive_failures = 0u32;
+  let mut read_ok = false;
+  // 宽限期后失败日志的节流（秒）：首次必记，之后每 15 秒一条
+  let mut last_fail_log_at: Option<u64> = None;
+
+  // 最多等 5 分钟；每秒读一次 CookieManager（不是 document.cookie，HttpOnly 也能读到）
+  for _ in 0..300u32 {
+    if closed.load(Ordering::SeqCst) {
+      let _ = win.close();
+      diag_log(&app, LABEL, "用户关闭了登录窗口");
+      return Ok("cancelled".to_string());
+    }
+
+    // 本窗口的 Cookie 通道不可用时退回主窗口：Tauri 桌面端所有窗口共用同一个
+    // WebView2 用户数据目录，Cookie 罐是同一份 —— 登录窗口写入的 sessionid
+    // 对主窗口同样可见，所以 getter 只在登录窗口上失效时这里依然能拿到登录态。
+    let cookies_result: Result<Vec<_>, String> = match win.cookies() {
+      Ok(cookies) => Ok(cookies),
+      Err(err) => {
+        let primary = err.to_string();
+        match app.get_webview_window("main") {
+          Some(main) => match main.cookies() {
+            Ok(cookies) => {
+              if !read_ok {
+                diag_log(
+                  &app,
+                  LABEL,
+                  &format!(
+                    "登录窗口 Cookie 通道不可用（{primary}），改从主窗口读取成功（{} 条）",
+                    cookies.len()
+                  ),
+                );
+              }
+              Ok(cookies)
+            }
+            Err(main_err) => Err(format!("{primary}; 主窗口: {main_err}")),
+          },
+          None => Err(primary),
+        }
+      }
+    };
+
+    match cookies_result {
+      Ok(cookies) => {
+        consecutive_failures = 0;
+
+        if !read_ok {
+          read_ok = true;
+          // 只记名字不记值：既能确认通道可用，又不会把凭据写进日志
+          let names: Vec<&str> = cookies.iter().map(|c| c.name()).collect();
+          diag_log(
+            &app,
+            LABEL,
+            &format!("Cookie 读取正常（{} 条：{}）", names.len(), names.join(",")),
+          );
+        }
+
+        if let Some(cookie) = cookies.iter().find(|cookie| {
+          SESSION_COOKIES.contains(&cookie.name()) && !cookie.value().trim().is_empty()
+        }) {
+          let value = cookie.value().trim().to_string();
+          let _ = win.close();
+          diag_log(&app, LABEL, "已从 CookieManager 读到登录态");
+          return Ok(value);
+        }
+      }
+      Err(e) => {
+        consecutive_failures += 1;
+        let elapsed = started.elapsed().as_secs();
+
+        // 页面刚打开时 CookieManager 偶尔还没就绪，前 12 秒只记首次失败
+        let should_log = if elapsed < 12 {
+          consecutive_failures == 1
+        } else {
+          last_fail_log_at
+            .map(|last| elapsed.saturating_sub(last) >= 15)
+            .unwrap_or(true)
+        };
+        if should_log {
+          last_fail_log_at = Some(elapsed);
+          // url() 同样是消息往返；它失败说明整条 webview 通道不可用，一并落盘
+          let current_url = win
+            .url()
+            .map(|u| u.to_string())
+            .unwrap_or_else(|err| format!("<url 读取失败: {err}>"));
+          diag_log(
+            &app,
+            LABEL,
+            &format!(
+              "读取抖音 Cookie 失败（连续 {} 次，{}s）: {}; 当前地址={}; 已触发 page_load={}",
+              consecutive_failures,
+              elapsed,
+              e,
+              current_url,
+              loaded.load(Ordering::SeqCst)
+            ),
+          );
+        }
+
+        // 45 秒（足够用户点登录 + 扫码确认）之后仍连续失败：这条通道确定坏了，
+        // 与其让用户干等 5 分钟，不如立刻给出可读错误
+        if elapsed >= 45 && consecutive_failures >= 6 {
+          let _ = win.close();
+          return Err(format!(
+            "读取抖音 Cookie 失败（登录窗口已打开但 WebView2 无响应）：{}。请检查网络能否访问 douyin.com 后重试",
+            e
+          ));
+        }
+      }
+    }
+
+    tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
+  }
+
+  let _ = win.close();
+  Err("抖音登录超时（5 分钟），请重试".to_string())
 }
 
 /// 游戏 manifest 代理（EXE 专用）
@@ -1230,6 +1470,19 @@ pub fn run() {
       set_devtools_enabled,
       get_devtools_enabled,
       open_game_window,
+      douyin_cookie_login,
+      douyin_net::douyin_net_start,
+      douyin_net::douyin_net_ready,
+      douyin_net::douyin_net_url,
+      douyin_net::douyin_net_ua,
+      douyin_net::douyin_net_eval,
+      douyin_net::douyin_net_cookies,
+      douyin_net::douyin_net_stop,
+      douyin_edge::douyin_edge_fetch,
+      douyin_edge::douyin_edge_ua,
+      douyin_edge::douyin_edge_cookies,
+      douyin_edge::douyin_edge_login,
+      douyin_edge::douyin_edge_stop,
       fetch_game_manifest,
       game_window_diag,
       ws_connect,
@@ -1249,6 +1502,8 @@ pub fn run() {
     if let tauri::RunEvent::Exit = event {
       stop_yyb_service();
       stop_proxy_tunnel_service();
+      // 抖音 Edge 通道是独立进程，退出时必须显式关掉，否则会留下孤儿 msedge
+      tauri::async_runtime::block_on(douyin_edge::shutdown_all());
     }
   });
 }

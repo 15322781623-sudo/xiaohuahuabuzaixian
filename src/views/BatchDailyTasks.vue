@@ -9459,8 +9459,19 @@ const syncPearlAccountStates = () => {
     grouped.get(fish.tokenId).push(fish);
   }
   const prevMap = new Map(pearlAccountStates.value.map((state) => [state.tokenId, state]));
-  pearlAccountStates.value = [...grouped.entries()].map(([tokenId, fishes]) => {
+  const nextStates = [];
+  for (const [tokenId, fishes] of grouped.entries()) {
     const prev = prevMap.get(tokenId);
+    // ⚠️ 洗练中的账号必须复用原对象，且不覆盖其实时字段：
+    //    startPearlAccount 的 onProgress / onShellChange 闭包持有该对象，
+    //    旧实现整体返回新对象 → 洗练回调写进孤儿对象，界面上的卡片进度/灵贝/孔位从此不再更新
+    //    （表现为：多账号并行时操作另一张卡后，某张卡进度卡死，但它的日志仍在继续跑）。
+    if (prev && isPearlAccountRunning(prev)) {
+      prev.fishes = fishes;
+      if (fishes[0]?.tokenName) prev.tokenName = fishes[0].tokenName;
+      nextStates.push(prev);
+      continue;
+    }
     const selectable = fishes.filter((fish) => fish.active);
     // 保留上次选中的金鱼；灵贝激活后 key（含 pearlId）会变化，按 heroId + artifactId 兜底找回同一条鱼
     const prevFish = prev?.fishes?.find((fish) => fish.key === prev?.fishKey) || null;
@@ -9472,7 +9483,7 @@ const syncPearlAccountStates = () => {
       : (sameFish?.key || selectable[0]?.key || fishes[0]?.key || null);
     const scan = pearlScanResults.value.find((item) => item.tokenId === tokenId);
     const selectedFish = fishes.find((fish) => fish.key === fishKey);
-    return {
+    const next = {
       tokenId,
       tokenName: fishes[0].tokenName,
       fishes,
@@ -9501,7 +9512,15 @@ const syncPearlAccountStates = () => {
       fishName: prev?.fishName || '',
       message: prev?.message || '',
     };
-  });
+    // 复用已有对象（原地更新），保证所有持旧引用的异步流程仍指向界面上的同一张卡
+    if (prev) {
+      Object.assign(prev, next);
+      nextStates.push(prev);
+    } else {
+      nextStates.push(next);
+    }
+  }
+  pearlAccountStates.value = nextStates;
   syncPearlRunning();
 };
 
@@ -10146,6 +10165,9 @@ const claimPearlMailForAccount = async (acc) => {
 const startPearlAccount = async (tokenId) => {
   const state = pearlAccountStates.value.find((item) => item.tokenId === tokenId);
   if (!state || isPearlAccountRunning(state)) return;
+  // 洗练回调一律写回「界面上最新的卡片对象」：对象可能因其它账号的激活/切金鱼操作被
+  // syncPearlAccountStates 重建，闭包里的 state 会变成孤儿，导致该卡进度/灵贝停在原地。
+  const liveState = () => pearlAccountStates.value.find((item) => item.tokenId === tokenId) || state;
   const fish = state.fishes.find((item) => item.key === state.fishKey);
   if (!fish) {
     message.warning(`${state.tokenName}：请先选择要洗练的金鱼`);
@@ -10163,31 +10185,9 @@ const startPearlAccount = async (tokenId) => {
     message.warning(`${state.tokenName}：请至少选择一个目标词条`);
     return;
   }
-  // 界面缓存显示本轮 200/200 时不能直接跳过：本轮洗满后服务端会进入下一轮（进度回到 0）。
-  // 先连上去用活动数据核对一次真实进度；核对仍是 200 也不再「跳过」，交给洗练循环自动续轮。
-  if (Number.isFinite(state.progress) && state.progress >= PEARL_ROUND_LIMIT) {
-    const probeConnected = tokenStore.getWebSocketStatus(tokenId) === 'connected';
-    try {
-      if (!probeConnected) await ensureConnection(tokenId, 3, true);
-      const act = await fetchPearlActivity(tokenStore, tokenId, 8000);
-      if (act && Number.isFinite(act.progress)) {
-        state.progress = act.progress;
-        pearlLog(`${state.tokenName} 活动进度已按服务端刷新：${act.progress}/${PEARL_ROUND_LIMIT}`, 'info');
-      }
-    } catch (_e) { /* 核对失败沿用界面缓存 */ }
-    if (!probeConnected) {
-      try { tokenStore.closeWebSocketConnection(tokenId); } catch (_e) { /* ignore */ }
-    }
-    if (Number.isFinite(state.progress) && state.progress >= PEARL_ROUND_LIMIT) {
-      const roundsSetting = Math.max(1, Number(state.rounds) || 1);
-      pearlLog(
-        roundsSetting > 1
-          ? `${state.tokenName} 本轮已满 ${PEARL_ROUND_LIMIT} 次，设置 ${roundsSetting} 轮，按下一轮继续洗练`
-          : `${state.tokenName} 本轮已满 ${PEARL_ROUND_LIMIT} 次，设置为 ${roundsSetting} 轮，不会自动进入下一轮（需把「轮数」调大）`,
-        'info',
-      );
-    }
-  }
+  // 本轮进度不能只信界面缓存：缓存可能是上次会话/其它操作留下的旧值，
+  // 洗满后服务端会进入下一轮（进度回 0），按旧值开洗就会「多洗 → 灵贝用超」或「少洗 → 提前结束」。
+  // 统一改为：连上账号后先按 activity_get 校准一次真实进度（见下方 try 内），再交给洗练循环。
 
   const stopFlag = { value: false };
   pearlAccountStopFlags.set(tokenId, stopFlag);
@@ -10203,10 +10203,40 @@ const startPearlAccount = async (tokenId) => {
   state.roundIndex = 1;
   state.message = '连接中…';
   syncPearlRunning();
+  let progressVerified = false; // 本次是否已用服务端活动数据核对过进度
   try {
     if (!wasConnected) {
       pearlLog(`自动连接账号 ${state.tokenName}…`, 'info');
       await ensureConnection(tokenId, 3, true);
+    }
+    // 开洗前按活动数据校准本轮进度（每次开始都核对，成本只有一条只读查询）。
+    // 缓存进度偏小会一路多洗、灵贝用超；偏大则提前结束，两者的根因都是「进度和活动对不上」。
+    try {
+      const act = await fetchPearlActivity(tokenStore, tokenId, 8000);
+      if (act && Number.isFinite(act.progress)) {
+        progressVerified = true;
+        if (state.progress !== act.progress) {
+          pearlLog(
+            `${state.tokenName} 本轮进度按活动数据校准：${state.progress != null ? state.progress : '-'}/${PEARL_ROUND_LIMIT} → ${act.progress}/${PEARL_ROUND_LIMIT}`,
+            'info',
+          );
+        }
+        state.progress = act.progress;
+        const scan = pearlScanResults.value.find((item) => item.tokenId === tokenId);
+        if (scan) {
+          scan.progress = act.progress;
+          scan.full = act.progress >= PEARL_ROUND_LIMIT;
+        }
+      }
+    } catch (_e) { /* 活动数据取不到时沿用缓存 */ }
+    if (Number.isFinite(state.progress) && state.progress >= PEARL_ROUND_LIMIT) {
+      const roundsSetting = Math.max(1, Number(state.rounds) || 1);
+      pearlLog(
+        roundsSetting > 1
+          ? `${state.tokenName} 本轮已满 ${PEARL_ROUND_LIMIT} 次，设置 ${roundsSetting} 轮，按下一轮继续洗练`
+          : `${state.tokenName} 本轮已满 ${PEARL_ROUND_LIMIT} 次，设置为 ${roundsSetting} 轮，不会自动进入下一轮（需把「轮数」调大）`,
+        'info',
+      );
     }
     state.status = 'running';
     state.message = `洗练 ${fish.heroName} / ${fish.fishName}`;
@@ -10225,29 +10255,43 @@ const startPearlAccount = async (tokenId) => {
       maxTimes: state.maxTimes,
       rounds: state.rounds,
       delayMs: Math.max(0, Number(pearlDelayMs.value) || 0),
+      // 复用上面刚用活动数据校准过的本轮进度（未核对成功则传 null，让洗练内部自己再查一次）
+      initialProgress: progressVerified && Number.isFinite(state.progress) ? state.progress : null,
       onLog: (msg, type) => pearlLog(`[${fish.tokenName}/${fish.fishName}] ${msg}`, type),
       onShellChange: (shell) => {
         applyPearlShellResult(tokenId, fish.tokenName, shell);
-        state.shell = shell;
+        liveState().shell = shell;
       },
       // 每一手的洗练进度实时显示在账号卡片上（孔位在装配后会刷新）
       onProgress: ({ quenchTimes, shell, slots: slotSummary, progress, rounds: roundIndex }) => {
-        state.quenchTimes = quenchTimes;
-        if (shell != null) state.shell = shell;
-        if (slotSummary?.length) state.slots = slotSummary;
-        if (progress != null) state.progress = progress;
-        if (roundIndex != null) state.roundIndex = roundIndex;
+        // ⚠️ 每次回写都取界面上的最新对象：卡片对象若被其它流程（激活/切金鱼）重建，
+        //    闭包里的 state 会成为孤儿，进度/灵贝就停在那一刻不再变化。
+        const live = liveState();
+        live.quenchTimes = quenchTimes;
+        if (shell != null) live.shell = shell;
+        if (slotSummary?.length) live.slots = slotSummary;
+        if (progress != null) {
+          live.progress = progress;
+          // 同步扫描结果，避免收尾刷新灵贝时按旧的 200/200 判成「已洗满」
+          const scan = pearlScanResults.value.find((item) => item.tokenId === tokenId);
+          if (scan) {
+            scan.progress = progress;
+            scan.full = progress >= PEARL_ROUND_LIMIT;
+          }
+        }
+        if (roundIndex != null) live.roundIndex = roundIndex;
       },
       shouldStop: () => stopFlag.value || pearlStopFlag.value,
     });
-    state.quenchTimes = result.quenchTimes;
-    if (Number.isFinite(result.rounds)) state.roundIndex = result.rounds;
+    const live = liveState();
+    live.quenchTimes = result.quenchTimes;
+    if (Number.isFinite(result.rounds)) live.roundIndex = result.rounds;
     const stopped = result.reason === '已停止';
     // done = 达标；轮数/次数洗完属于正常收尾，同样标记为完成（绿色），只有真正的异常才算失败
     const finished = !stopped && (result.done || PEARL_BENIGN_END_RE.test(result.reason || ''));
-    state.status = stopped ? 'stopped' : (finished ? 'done' : 'failed');
-    state.message = result.done ? `${fish.fishName} 达标` : `${fish.fishName} ${result.reason}`;
-    const roundText = result.rounds > 1 ? `（共 ${result.rounds}/${state.rounds} 轮）` : '';
+    live.status = stopped ? 'stopped' : (finished ? 'done' : 'failed');
+    live.message = result.done ? `${fish.fishName} 达标` : `${fish.fishName} ${result.reason}`;
+    const roundText = result.rounds > 1 ? `（共 ${result.rounds}/${live.rounds} 轮）` : '';
     pearlLog(`结束：${fish.fishName} 洗练 ${result.quenchTimes} 次${roundText}，${result.done ? '达标' : result.reason}`, stopped ? 'warn' : (finished ? 'success' : 'warn'));
   } catch (e) {
     state.status = 'failed';
@@ -10266,8 +10310,9 @@ const startPearlAccount = async (tokenId) => {
     if (!wasConnected && stillMine) {
       try { tokenStore.closeWebSocketConnection(tokenId); } catch (e) { /* ignore */ }
     }
-    if (stillMine && (state.status === 'connecting' || state.status === 'running')) {
-      state.status = pearlStopFlag.value ? 'stopped' : 'done';
+    const live = liveState();
+    if (stillMine && (live.status === 'connecting' || live.status === 'running')) {
+      live.status = pearlStopFlag.value ? 'stopped' : 'done';
     }
     syncPearlRunning();
   }
@@ -18170,14 +18215,43 @@ const executeScheduledTask = async (task, options = {}) => {
             //    这里预先挂一个空 catch 消费掉（race 仍然能拿到同一个 Promise 的 reject）
             const _taskRunPromise = executeTaskFunction();
             _taskRunPromise.catch(() => {});
-            await Promise.race([
-              _taskRunPromise,
-              new Promise((_, reject) => { _raceTimeoutId = setTimeout(() => {
-                console.error(`[定时任务] 检测到 ${taskName} 执行超时 (${BATCH_TASK_TIMEOUT / 60000}分钟)，记录当前正在执行的账号数量:`, 
+            // ✅ 卡死看门狗：此前只靠总时长超时（默认 240 分钟），一旦任务里某个 await 永久挂起
+            //    （连接重试/Fetch/IndexedDB/命令响应未回），这轮就要白卡满 4 小时才被结束——
+            //    期间 stale 检测虽然会释放互斥让后续任务照跑，但这条执行链本身一直挂着。
+            //    这里复用项目既有判据：连续 15 分钟既无进度推进、也无任何任务日志 = 异步链已断裂，
+            //    到点立即结束本任务，日志/任务记录/队列消费都能继续往下走。
+            let _stallWatchdogId = null;
+            const _stallWatchdog = new Promise((_, reject) => {
+              _stallWatchdogId = setInterval(() => {
+                if (shouldStop.value) return;
+                const lastActivity = Math.max(_scheduledTaskLastActivityAt || 0, _lastLogActivityAt || 0);
+                if (lastActivity <= 0) return;
+                const idleMs = Date.now() - lastActivity;
+                if (idleMs >= SCHEDULED_LOCK_SILENT_MS) {
+                  clearInterval(_stallWatchdogId);
+                  _stallWatchdogId = null;
+                  console.error(`[定时任务] ${taskName} 连续 ${Math.round(idleMs / 60000)} 分钟无进度/日志，判定卡死并提前结束`);
+                  reject(new Error(`任务卡死：连续 ${Math.round(idleMs / 60000)} 分钟无进度/日志（异步链断裂），已提前结束`));
+                }
+              }, 30 * 1000);
+            });
+            const _timeoutPromise = new Promise((_, reject) => {
+              _raceTimeoutId = setTimeout(() => {
+                console.error(`[定时任务] 检测到 ${taskName} 执行超时 (${BATCH_TASK_TIMEOUT / 60000}分钟)，记录当前正在执行的账号数量:`,
                   taskExecutionRecords.value[taskRecordIndex]?.runningCount || 0);
                 reject(new Error(`批量任务执行超时（${BATCH_TASK_TIMEOUT / 60000}分钟）`));
-              }, BATCH_TASK_TIMEOUT); })
-            ]);
+              }, BATCH_TASK_TIMEOUT);
+            });
+            // race 提前 settle 后这个 Promise 仍可能在后台 reject，先消费掉避免未处理的 Promise 拒绝
+            _timeoutPromise.catch(() => {});
+            try {
+              await Promise.race([_taskRunPromise, _stallWatchdog, _timeoutPromise]);
+            } finally {
+              if (_stallWatchdogId) {
+                clearInterval(_stallWatchdogId);
+                _stallWatchdogId = null;
+              }
+            }
 
           
             // ✅ 任务执行成功，更新成功统计（由实时进度定时器负责计算，这里不再累加）
@@ -18540,16 +18614,47 @@ saveTaskExecutionRecordsToStorage();
       scheduledTaskStartTime = null; // ✅ 清除超时计时
       // ✅ 逐鹿盐山定时等待中：定时任务一结束立即重判并执行（不必等下一秒 tick）
       try { wakeApexScheduler(); } catch (_e) { /* ignore */ }
-      // ✅ 推图互斥恢复：清除暂停标记，被暂停的推图会自动重连继续
+      // ✅ 推图互斥恢复：清标记 + 真正重启已退出的推图循环
       try { window._pausePushRequested = false; } catch (e) { /* ignore */ }
       try {
-        const _resumedPushIds = (typeof window !== "undefined" && window._pt)
-          ? Object.keys(window._pt).filter((id) => window._pt[id]?.pausedBySchedule || _pausedPushIds.includes(id))
-          : [];
-        if (_resumedPushIds.length > 0) {
+        const _pt = (typeof window !== "undefined" && window._pt) || {};
+        const _pushCardIds = new Set(pushCards.value.map((c) => c.id));
+        const _resumedPushIds = [];   // 仍在跑：清标记后会在下一轮轮询自动重连继续
+        const _restartedPushIds = []; // 已退出：必须主动重新拉起，清标记救不回来
+
+        _pausedPushIds.forEach((id) => {
+          const st = _pt[id];
+          if (st && st.running) {
+            _resumedPushIds.push(id);
+            return;
+          }
+          // 用户主动停止（stopFlag）或已从推图列表移除的账号不重启，避免覆盖用户意图
+          if (st && st.stopFlag) return;
+          if (_pushCardIds.size > 0 && !_pushCardIds.has(id)) return;
+          _restartedPushIds.push(id);
+        });
+
+        if (_restartedPushIds.length > 0) {
+          // 定时任务正常收尾不应残留批量任务的停止标志，否则刚拉起的 pushLoop 会立刻退出
+          if (shouldStop.value) shouldStop.value = false;
+          const _startOne = (typeof window !== "undefined" && window._bpStartOne) || null;
+          if (typeof _startOne === "function") {
+            _restartedPushIds.forEach((id) => {
+              try { _startOne(id); } catch (e) { /* ignore */ }
+            });
+          } else {
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `⚠️ 推图模块未就绪，${_restartedPushIds.length} 个账号未能自动重新拉起，请手动开始推图`,
+              type: "warning",
+            });
+          }
+        }
+
+        if (_resumedPushIds.length > 0 || _restartedPushIds.length > 0) {
           addLog({
             time: new Date().toLocaleTimeString(),
-            message: `▶️ 定时任务完成：${_resumedPushIds.length} 个推图账号恢复，自动重连继续推图`,
+            message: `▶️ 定时任务完成：${_resumedPushIds.length} 个推图账号自动恢复${_restartedPushIds.length ? `，${_restartedPushIds.length} 个已停止账号重新拉起` : ""}`,
             type: "success",
           });
         }
@@ -21725,7 +21830,7 @@ const handleRunRetryAfterFinish = (task, runTokenIds) => {
   );
   const waitMs = getConnectionRetryCooldownMs(hasAccountConflict ? "other login" : "");
   const minutes = Math.max(0, Math.round(waitMs / 60000));
-  writeRetryPlan({
+  const plan = {
     taskId: ctx.taskId,
     taskName: ctx.taskName,
     accountIds: failures.map((f) => f.id),
@@ -21734,7 +21839,30 @@ const handleRunRetryAfterFinish = (task, runTokenIds) => {
     maxRounds: ctx.maxRounds,
     waitUntil: Date.now() + waitMs,
     savedAt: Date.now(),
-  });
+  };
+  writeRetryPlan(plan);
+
+  // ✅ 页面刷新受「定时刷新页面」总开关控制：
+  //    关闭时不再强制 reload（避免打断用户正在看日志/改配置），改为直接在当前页接管补跑计划，
+  //    冷却倒计时、跨标签页认领、任务避让、补跑轮数限制全部照旧，只是少一次「清残留连接」的硬刷新。
+  if (batchSettings.enableRefresh === false) {
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message:
+        `🔄 本轮 ${failures.length} 个账号因连接问题未完成：${failures.map((f) => f.name).join("、")}\n`
+        + `   「定时刷新页面」已关闭 → 不刷新页面，${minutes} 分钟后在当前页自动补跑（第 ${nextRound}/${ctx.maxRounds} 轮）`,
+      type: "warning",
+    });
+    setTimeout(() => {
+      const latest = readRetryPlan(ctx.taskId) || plan;
+      resumeSingleRetryPlan(latest).catch((e) => {
+        console.error("[补跑] 页内补跑失败:", e);
+      });
+    }, 500);
+    // 返回 false：让调用方照常消费队列（本页补跑会在队列空出后自行接手）
+    return false;
+  }
+
   addLog({
     time: new Date().toLocaleTimeString(),
     message:

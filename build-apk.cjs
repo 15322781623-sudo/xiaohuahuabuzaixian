@@ -13,6 +13,7 @@
  *   node build-apk.cjs --skip-upload    # 跳过 R2 上传
  *   node build-apk.cjs --skip-yyb       # 跳过应用宝服务 Go 交叉编译
  *   node build-apk.cjs --skip-tunnel    # 跳过本地隧道服务 Go 交叉编译
+ *   node build-apk.cjs --skip-dy        # 跳过抖音扫码本地代理 Go 交叉编译
  *   node build-apk.cjs --clean          # 清理 Gradle 缓存后构建
  *   node build-apk.cjs --skip-cap-sync  # 跳过 npx cap sync，直接手动同步 web 资源
  */
@@ -46,9 +47,11 @@ const APK_OUTPUT_DIR = path.join(ANDROID_DIR, 'app', 'build', 'outputs', 'apk');
 // Go 服务 Android 交叉编译：源码目录与产物路径
 const YYB_GO_SRC_DIR = path.join(ROOT_DIR, 'yyb_go.rar');
 const TUNNEL_GO_SRC_DIR = path.join(ROOT_DIR, 'proxy-tunnel-go');
+const DY_GO_SRC_DIR = path.join(ROOT_DIR, 'dy-proxy-go');
 const jniLibsDir = (abi) => path.join(ANDROID_DIR, 'app', 'src', 'main', 'jniLibs', abi);
 const yybSoPath = (abi) => path.join(jniLibsDir(abi), 'libyybgo.so');
 const tunnelSoPath = (abi) => path.join(jniLibsDir(abi), 'libproxytunnel.so');
+const dySoPath = (abi) => path.join(jniLibsDir(abi), 'libdyproxy.so');
 
 // arm64-v8a 用 GOOS=android；其余 ABI 改用 GOOS=linux 纯 Go 静态二进制（Android 为 Linux 内核）
 const ANDROID_GO_ABIS = [
@@ -74,6 +77,7 @@ const CLEAN_CACHE = args.includes('--clean');
 const SKIP_UPLOAD = args.includes('--skip-upload');
 const SKIP_YYB = args.includes('--skip-yyb');
 const SKIP_TUNNEL = args.includes('--skip-tunnel');
+const SKIP_DY = args.includes('--skip-dy');
 const SKIP_CAP_SYNC = args.includes('--skip-cap-sync');
 const BUILD_TYPE = BUILD_DEBUG ? 'debug' : 'release';
 
@@ -407,6 +411,21 @@ const main = async () => {
         packagePath: '.',
         label: '本地隧道服务',
         soName: 'libproxytunnel.so',
+      });
+    }
+
+    // 步骤 4.7: 抖音扫码本地代理（dy-proxy-go）Android 交叉编译（多ABI，非致命）
+    logStep('4.7', '抖音扫码本地代理 Android 交叉编译 (arm64-v8a/armeabi-v7a/x86_64)');
+    if (SKIP_DY) {
+      log('跳过抖音代理交叉编译 (--skip-dy)', 'warn');
+    } else {
+      crossCompileGoForAndroid({
+        srcDir: DY_GO_SRC_DIR,
+        targets: ANDROID_GO_ABIS,
+        soPathOf: dySoPath,
+        packagePath: '.',
+        label: '抖音代理服务',
+        soName: 'libdyproxy.so',
       });
     }
 

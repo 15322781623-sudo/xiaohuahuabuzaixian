@@ -155,3 +155,6 @@ yyb_go.rar/resource/avatars/
 yyb_go.rar/resource/qr/
 yyb_go.rar/*.exe
 yyb_go.rar/*.log
+
+# QQ 授权服务（qq-auth-service）的运行时目录：签名器 state、programs.json 等，不入库
+qq-auth-service/runtime/

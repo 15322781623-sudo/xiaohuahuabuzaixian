@@ -798,8 +798,8 @@ export function createTasksLegacy(deps) {
                 });
               } catch (batchError) {
                 const batchErrMsg = batchError.message || "";
-                // 400312/400340/200020 = 服务器限制或异常，需重试
-                if (batchErrMsg.includes("400312") || batchErrMsg.includes("400340") || batchErrMsg.includes("200020")) {
+                // 400340/200020 = 限流 / 服务端瞬时异常，重试有意义
+                if (batchErrMsg.includes("400340") || batchErrMsg.includes("200020")) {
                   addLog({
                     time: new Date().toLocaleTimeString(),
                     message: `${token.name} 第${batchNum}批触发服务器限制(${batchErrMsg.match(/\d{6,}/)?.[0] || ""})，已赠送${totalGifted}个，标记重试`,
@@ -807,6 +807,14 @@ export function createTasksLegacy(deps) {
                   });
                   hitServerLimit = true;
                   needsRetry = true;
+                } else if (batchErrMsg.includes("400312") || batchErrMsg.includes("12400080")) {
+                  // ✅ 400312/12400080 = 今日赠送次数已达上限（并非限流），重试也不会成功，直接停止本账号
+                  addLog({
+                    time: new Date().toLocaleTimeString(),
+                    message: `${token.name} 第${batchNum}批已达今日赠送上限(${batchErrMsg.match(/\d{6,}/)?.[0] || ""})，已赠送${totalGifted}个，停止赠送（不重试）`,
+                    type: "warning",
+                  });
+                  break;
                 } else {
                   // 其他错误：记录并停止循环，保留已成功的批次
                   addLog({
@@ -836,7 +844,10 @@ export function createTasksLegacy(deps) {
           let errorType = "error";
 
           // 先判断是否可重试（检查原始错误信息）
-          const isRetryable = errorMsg.includes("400340") || errorMsg.includes("400312") || errorMsg.includes("200020");
+          // ✅ 仅 400340（限流）与 200020（服务端瞬时异常）值得重试；
+          //    400312 / 12400080 是「今日赠送次数已达上限」的业务状态，重试也不会成功，
+          //    旧逻辑把它们一并标成 retryable，导致等 60 秒后又整轮重跑一遍、必然再失败。
+          const isRetryable = errorMsg.includes("400340") || errorMsg.includes("200020");
 
           // 检测特定错误码，优化显示文案
           if (errorMsg.includes("400312") || errorMsg.includes("12400080")) {

@@ -1052,6 +1052,68 @@ async function handleCloudApi(request, env, url, corsHeaders) {
   return cloudJsonResp({ error: '接口不存在' }, 404, corsHeaders);
 }
 
+// ==================== QQ 授权服务中继 ====================
+// 上游地址与签名密钥只放在 Worker 环境变量里（QQ_SCAN_API_URL / QQ_SCAN_API_SECRET），
+// 浏览器既不知道地址也拿不到密钥；顺带把跨域也解决掉。
+// 为什么需要它：QQ 小游戏的登录 code 来自 QQ 原生 SSO 的 GetCode，
+// 需要 TCP + 签名 VM，浏览器拿不到，只能由外部授权服务代劳。
+const QQ_AUTH_ACTIONS = new Set(['login/qrcode', 'login/status', 'miniapp/code', 'logout']);
+
+async function proxyQqAuth(request, env, url, corsHeaders) {
+  const jsonHeaders = {
+    ...corsHeaders,
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store'
+  };
+  const reply = (payload, status = 200) => new Response(JSON.stringify(payload), { status, headers: jsonHeaders });
+
+  if (request.method !== 'POST') return reply({ ok: false, code: 'METHOD_NOT_ALLOWED' }, 405);
+
+  const action = url.pathname.slice('/api/qqauth/'.length).replace(/\/+$/, '');
+  if (!QQ_AUTH_ACTIONS.has(action)) return reply({ ok: false, code: 'UNKNOWN_ACTION' }, 404);
+
+  const base = String(env.QQ_SCAN_API_URL || '').trim().replace(/\/+$/, '');
+  const secret = String(env.QQ_SCAN_API_SECRET || '').trim();
+  if (!base || !secret) return reply({ ok: false, code: 'SERVICE_NOT_CONFIGURED' }, 503);
+
+  let target;
+  try {
+    target = new URL(`${base}/api/qq/${action}`);
+  } catch {
+    return reply({ ok: false, code: 'SERVICE_CONFIG_INVALID' }, 503);
+  }
+  if (!['http:', 'https:'].includes(target.protocol)) {
+    return reply({ ok: false, code: 'SERVICE_CONFIG_INVALID' }, 503);
+  }
+
+  const body = await request.text();
+  if (body.length > 8192) return reply({ ok: false, code: 'PAYLOAD_TOO_LARGE' }, 413);
+
+  let upstream;
+  try {
+    upstream = await fetch(target.toString(), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+        // 客户端带的同名头一律忽略，只认服务端密钥
+        'X-API-Signature': secret
+      },
+      body: body || '{}',
+      signal: AbortSignal.timeout(20000)
+    });
+  } catch {
+    return reply({ ok: false, code: 'SERVICE_UNREACHABLE' }, 502);
+  }
+
+  const text = await upstream.text();
+  // 上游挂掉时常回 HTML 错误页，别原样透给前端（前端会当成 JSON 解析失败）
+  if (!/^\s*[{[]/.test(text)) {
+    return reply({ ok: false, code: 'SERVICE_BAD_RESPONSE' }, 502);
+  }
+  return new Response(text, { status: upstream.status, headers: jsonHeaders });
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -1060,12 +1122,19 @@ export default {
     const corsHeaders = {
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Requested-With, X-Admin-Password, X-Device-Id, X-Card-Key, X-Cfg-Encoding',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Requested-With, X-Admin-Password, X-Device-Id, X-Card-Key, X-Cfg-Encoding, X-Dy-Cookies, X-Tt-Passport-Aid-Sign, X-Tt-Passport-Trace-Id, X-Tt-Passport-Verify-Portrait, X-Tma-Host-Sessionid, X-Tma-Host-Deviceid',
+      // 让跨域挂载（APK/EXE 指向远程 Worker）也能读到 Cookie 罐响应头
+      'Access-Control-Expose-Headers': 'X-Dy-Cookies, X-Qq-Cookie, X-Qq-Location, X-Qq-Code',
     };
 
     // Handle OPTIONS request
     if (request.method === 'OPTIONS') {
       return new Response(null, { headers: corsHeaders });
+    }
+
+    // ==================== QQ 授权服务中继 ====================
+    if (url.pathname.startsWith('/api/qqauth/')) {
+      return proxyQqAuth(request, env, url, corsHeaders);
     }
 
     // ==================== 脚本 WebSocket 中继（网页版） ====================
@@ -1078,6 +1147,64 @@ export default {
         const [client, server] = Object.values(new WebSocketPair());
         server.accept();
         const upstream = new WebSocket(targetUrl);
+        upstream.onopen = () => {};
+        upstream.onmessage = (e) => { try { server.send(e.data); } catch (_) {} };
+        upstream.onclose = () => { try { server.close(1000); } catch (_) {} };
+        upstream.onerror = () => { try { server.close(1000); } catch (_) {} };
+        server.onmessage = (e) => { try { upstream.send(e.data); } catch (_) {} };
+        server.onclose = () => { try { upstream.close(1000); } catch (_) {} };
+        return new Response(null, { status: 101, webSocket: client });
+      } catch (e) {
+        return new Response('WS relay error: ' + e.message, { status: 500, headers: corsHeaders });
+      }
+    }
+
+    // ==================== 主游戏 WebSocket 中继（网页版 / EXE / APK 兜底） ====================
+    // 与 public/_worker.js 的 /ws-agent 保持一致：wss://xxz-xyzw.hortorgames.com，
+    // 微信 UA + servicewechat Origin/Referer（服务端据该 Origin 校验客户端身份）。
+    if (request.headers.get('Upgrade') === 'websocket' && url.pathname.startsWith('/ws-agent')) {
+      try {
+        const WECHAT_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36 MicroMessenger/7.0.20.1781(0x6700143B) NetType/WIFI MiniProgramEnv/Windows WindowsWechat/WMPF WindowsWechat(0x63090a13) UnifiedPCWindowsWechat(0xf2541937) XWEB/19823';
+        const targetPath = url.pathname.replace('/ws-agent', '') || '/';
+        const targetUrl = 'wss://xxz-xyzw.hortorgames.com' + targetPath + url.search;
+        const [client, server] = Object.values(new WebSocketPair());
+        server.accept();
+        const upstream = new WebSocket(targetUrl, [], {
+          headers: {
+            'User-Agent': WECHAT_UA,
+            'Origin': 'https://servicewechat.com',
+            'Referer': 'https://servicewechat.com/wx0840558555a454ed/331/page-frame.html',
+          },
+        });
+        upstream.onopen = () => {};
+        upstream.onmessage = (e) => { try { server.send(e.data); } catch (_) {} };
+        upstream.onclose = () => { try { server.close(1000); } catch (_) {} };
+        upstream.onerror = () => { try { server.close(1000); } catch (_) {} };
+        server.onmessage = (e) => { try { upstream.send(e.data); } catch (_) {} };
+        server.onclose = () => { try { upstream.close(1000); } catch (_) {} };
+        return new Response(null, { status: 101, webSocket: client });
+      } catch (e) {
+        return new Response('WS relay error: ' + e.message, { status: 500, headers: corsHeaders });
+      }
+    }
+
+    // ==================== 战场域 WebSocket 中继（蟠桃/盐场战斗） ====================
+    // MD wx_mini_1：战场域 Origin/Referer 按连接 host 动态对齐（不是 servicewechat.com）。
+    if (request.headers.get('Upgrade') === 'websocket' && url.pathname.startsWith('/ws-battle')) {
+      try {
+        const WECHAT_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36 MicroMessenger/7.0.20.1781(0x6700143B) NetType/WIFI MiniProgramEnv/Windows WindowsWechat/WMPF WindowsWechat(0x63090a13) UnifiedPCWindowsWechat(0xf2541937) XWEB/19823';
+        const battleHost = 'xxz-xyzw-service-battle.hortorgames.com';
+        const targetPath = url.pathname.replace('/ws-battle', '') || '/';
+        const targetUrl = 'wss://' + battleHost + targetPath + url.search;
+        const [client, server] = Object.values(new WebSocketPair());
+        server.accept();
+        const upstream = new WebSocket(targetUrl, [], {
+          headers: {
+            'User-Agent': WECHAT_UA,
+            'Origin': 'https://' + battleHost,
+            'Referer': 'https://' + battleHost + '/',
+          },
+        });
         upstream.onopen = () => {};
         upstream.onmessage = (e) => { try { server.send(e.data); } catch (_) {} };
         upstream.onclose = () => { try { server.close(1000); } catch (_) {} };
@@ -1104,6 +1231,7 @@ export default {
           headers: {
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36 MicroMessenger/7.0.20.1781(0x6700143B) NetType/WIFI MiniProgramEnv/Windows WindowsWechat/WMPF WindowsWechat(0x63090a13) UnifiedPCWindowsWechat(0xf2541937) XWEB/19823',
             'Origin': 'https://servicewechat.com',
+            'Referer': 'https://servicewechat.com/wx0840558555a454ed/331/page-frame.html',
           },
         });
         upstream.onopen = () => {};
@@ -1135,6 +1263,7 @@ export default {
           headers: {
             'User-Agent': WECHAT_UA,
             'Origin': 'https://servicewechat.com',
+            'Referer': 'https://servicewechat.com/wx0840558555a454ed/331/page-frame.html',
           },
         });
         upstream.onopen = () => {};
@@ -2141,6 +2270,42 @@ export default {
 
     // ==================== 原有代理逻辑 ====================
 
+    // ★ 微信 wx_mini_1 策略（蟠桃修复分析 MD 第三节），与 public/_worker.js 保持一致：
+    //   大厅域（xxz-xyzw / ucenter）Origin=servicewechat + Referer=page-frame.html +
+    //   X-Requested-With + xweb_xhr；战场域（service-battle）Origin/Referer 按 host
+    //   动态对齐 + xweb_xhr；comb-platform 用 open.weixin.qq.com。UA 统一 PC 微信。
+    const WX_PC_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36 MicroMessenger/7.0.20.1781(0x6700143B) NetType/WIFI MiniProgramEnv/Windows WindowsWechat/WMPF WindowsWechat(0x63090a13) UnifiedPCWindowsWechat(0xf2541937) XWEB/19823';
+    const WX_PAGE = 'https://servicewechat.com/wx0840558555a454ed/331/page-frame.html';
+    const WX_MINI_HEADERS = {
+      'User-Agent': WX_PC_UA,
+      'Origin': 'https://servicewechat.com',
+      'Referer': WX_PAGE,
+      'X-Requested-With': 'XMLHttpRequest',
+      'xweb_xhr': '1',
+    };
+    const battleOrigin = 'https://xxz-xyzw-service-battle.hortorgames.com';
+    const WX_BATTLE_HEADERS = {
+      'User-Agent': WX_PC_UA,
+      'Origin': battleOrigin,
+      'Referer': battleOrigin + '/',
+      'xweb_xhr': '1',
+    };
+
+    // QQ 互联扫码：ptlogin2 出码/轮询、graph 换 code 均依赖上游 Cookie 串流程，
+    // 而 Set-Cookie 带 Domain=*.qq.com 浏览器存不住，故由代理转手 Cookie 罐（见下方处理逻辑）。
+    const QQ_PTLOGIN_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+
+    // 抖音扫码：与 vite.config.js 的 douyinProxyPlugin、src/utils/douyinOAuth.ts 的
+    // DOUYIN_UA 必须逐字一致（a_bogus 的指纹里含 UA，不一致会被风控拦成 4031）。
+    const DOUYIN_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+    const DOUYIN_HEADERS = {
+      'User-Agent': DOUYIN_UA,
+      'Accept': '*/*',
+      'Accept-Language': 'zh-CN,zh;q=0.9',
+      'Origin': 'https://www.douyin.com',
+      'Referer': 'https://www.douyin.com/'
+    };
+
     // Proxy configuration
     const proxies = [
       {
@@ -2165,8 +2330,7 @@ export default {
         prefix: '/api/ucenter',
         target: 'https://ucenter-app-server.hortorgames.com',
         headers: {
-          'User-Agent': 'Mozilla/5.0 (Linux; Android 12; 22081212C Build/SKQ1.220303.001; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/136.0.7103.60 Mobile Safari/537.36',
-          'Accept': '*/*',
+          ...WX_MINI_HEADERS,
           'Host': 'ucenter-app-server.hortorgames.com',
           'Connection': 'keep-alive',
           'Content-Type': 'application/json; charset=utf-8'
@@ -2176,7 +2340,7 @@ export default {
         prefix: '/api/hortor',
         target: 'https://comb-platform.hortorgames.com',
         headers: {
-          'User-Agent': 'Mozilla/5.0 (Linux; Android 12; 23117RK66C Build/V417IR; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/95.0.4638.74 Mobile Safari/537.36',
+          'User-Agent': WX_PC_UA,
           'Accept': '*/*',
           'Host': 'comb-platform.hortorgames.com',
           'Connection': 'keep-alive',
@@ -2184,6 +2348,96 @@ export default {
           'Origin': 'https://open.weixin.qq.com',
           'Referer': 'https://open.weixin.qq.com/'
         }
+      },
+      {
+        // ★ 蟠桃/盐场战斗域：此前无中继规则，浏览器直连时 Origin 是页面域名，
+        //   服务端判「客户端数据异常」（MD 第二节 wx_mini_1 抓包）
+        prefix: '/api/battle',
+        target: 'https://xxz-xyzw-service-battle.hortorgames.com',
+        headers: {
+          ...WX_BATTLE_HEADERS,
+          'Host': 'xxz-xyzw-service-battle.hortorgames.com',
+          'Connection': 'keep-alive'
+        }
+      },
+      {
+        prefix: '/api/xyzw',
+        target: 'https://xxz-xyzw.hortorgames.com',
+        headers: {
+          ...WX_MINI_HEADERS,
+          'Host': 'xxz-xyzw.hortorgames.com',
+          'Connection': 'keep-alive'
+        }
+      },
+      {
+        // QQ 互联扫码：ptqrshow 出二维码（同时下发 qrsig），ptqrlogin 轮询状态。
+        prefix: '/api/ptlogin2',
+        target: 'https://ssl.ptlogin2.qq.com',
+        headers: {
+          'User-Agent': QQ_PTLOGIN_UA,
+          'Accept': 'image/avif,image/webp,image/*,*/*;q=0.8',
+          'Referer': 'https://xui.ptlogin2.qq.com/'
+        },
+        cookieJar: true
+      },
+      {
+        // QQ 互联 OpenAPI：扫码确认后跟随 login_jump 换 OAuth code，同样依赖登录态 Cookie。
+        // 用 manual 重定向，把 302 Location 摘出来交给前端（x-qq-location），前端据此换 code。
+        prefix: '/api/graph',
+        target: 'https://graph.qq.com',
+        headers: {
+          'User-Agent': QQ_PTLOGIN_UA,
+          'Accept': '*/*',
+          'Referer': 'https://graph.qq.com/'
+        },
+        cookieJar: true,
+        redirect: 'manual'
+      },
+      {
+        prefix: '/api/manifest',
+        target: 'https://xxz-xyzw.hortorgames.com',
+        rewrite: '/login/manifest',
+        headers: {
+          ...WX_MINI_HEADERS,
+          'Host': 'xxz-xyzw.hortorgames.com'
+        }
+      },
+      // ===== 抖音扫码登录 =====
+      // 抖音侧全程依赖上游 Cookie（ttwid → sessionid），Set-Cookie 的 Domain 是
+      // *.douyin.com / *.bytedance.com，浏览器存不住，故与 QQ 一样走 Cookie 罐：
+      // 前端用 x-dy-cookies 请求头带回，代理翻成 Cookie；响应的 Set-Cookie 收进 x-dy-cookies。
+      // 注意 check_qrconnect 的 query 被 a_bogus 覆盖签名，代理层只透传不重排。
+      {
+        prefix: '/api/dy-ttwid',
+        target: 'https://ttwid.bytedance.com',
+        rewrite: '/ttwid/union/register/',
+        headers: DOUYIN_HEADERS,
+        cookieJar: true,
+        dyCookie: true,
+        // ttwid 会落在中间 302 的 Set-Cookie 上，必须逐跳收集（文档 §5.1）
+        dyMultiHop: true
+      },
+      {
+        prefix: '/api/dy-passport',
+        target: 'https://login.douyin.com',
+        headers: DOUYIN_HEADERS,
+        cookieJar: true,
+        dyCookie: true
+      },
+      {
+        prefix: '/api/dy-mg',
+        target: 'https://minigame.zijieapi.com',
+        headers: DOUYIN_HEADERS,
+        cookieJar: true,
+        dyCookie: true
+      },
+      {
+        // 跟随扫码确认后的回调地址（限定 *.douyin.com）收 sessionid
+        prefix: '/api/dy-follow',
+        dyFollow: true,
+        headers: DOUYIN_HEADERS,
+        cookieJar: true,
+        dyCookie: true
       }
     ].sort((a, b) => b.prefix.length - a.prefix.length); // Sort by length descending to match longest prefix first
 
@@ -2192,9 +2446,103 @@ export default {
 
     if (proxy) {
       // Construct new URL
-      const targetUrl = new URL(proxy.target);
-      targetUrl.pathname = url.pathname.replace(proxy.prefix, '') || '/';
-      targetUrl.search = url.search;
+      let targetBase = proxy.target;
+      let targetPath = url.pathname.replace(proxy.prefix, proxy.rewrite || '') || '/';
+      let targetSearch = url.search;
+
+      // 抖音回调跟随：目标地址由前端用 __dyurl 传进来，限定 douyin.com / *.douyin.com
+      if (proxy.dyFollow) {
+        let jumped = null;
+        try {
+          jumped = new URL(url.searchParams.get('__dyurl') || '');
+        } catch {
+          jumped = null;
+        }
+        if (!jumped || !/(?:^|\.)douyin\.com$/.test(jumped.hostname)) {
+          return new Response(JSON.stringify({ error: 'dy-follow 目标不在 douyin.com 之内' }), {
+            status: 400,
+            headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+          });
+        }
+        targetBase = jumped.origin;
+        targetPath = jumped.pathname;
+        targetSearch = jumped.search;
+      }
+
+      const targetUrl = new URL(targetBase);
+      targetUrl.pathname = targetPath;
+      targetUrl.search = targetSearch;
+
+      // 抖音登录回调跟随：sessionid 可能落在中间 302 的 Set-Cookie 上，
+      // fetch(redirect:'follow') 只保留最后一跳的响应头，必须手动逐跳跟随、
+      // 逐跳累积 Cookie 并带回下一跳（与 vite.config.js 的 dy-follow 一致）。
+      if (proxy.dyFollow || proxy.dyMultiHop) {
+        const jarMap = new Map();
+        const absorb = (text) => {
+          String(text || '').split(';').forEach((pair) => {
+            const idx = pair.indexOf('=');
+            if (idx <= 0) return;
+            jarMap.set(pair.slice(0, idx).trim(), pair.slice(idx + 1).trim());
+          });
+        };
+        const jarString = () => [...jarMap.entries()].map(([k, v]) => `${k}=${v}`).join('; ');
+
+        absorb(request.headers.get('x-dy-cookies') || '');
+
+        // ttwid 注册是 POST，body 要先读进内存才能跨跳重放（307/308）
+        let currentMethod = request.method || 'GET';
+        let currentBody = proxy.dyMultiHop ? await request.arrayBuffer() : undefined;
+
+        // 保留原请求头（Content-Type 等），再叠加代理固定头
+        const baseHeaders = new Headers(request.headers);
+        baseHeaders.delete('cookie');
+        baseHeaders.delete('x-dy-cookies');
+        baseHeaders.delete('host');
+        Object.entries(proxy.headers).forEach(([key, value]) => baseHeaders.set(key, value));
+
+        let current = targetUrl.toString();
+        let resp = null;
+        for (let hop = 0; hop < 6; hop += 1) {
+          const hopHeaders = new Headers(baseHeaders);
+          const jarText = jarString();
+          if (jarText) hopHeaders.set('Cookie', jarText);
+
+          const hopResp = await fetch(current, {
+            method: currentMethod,
+            headers: hopHeaders,
+            redirect: 'manual',
+            body: currentBody
+          });
+          for (const item of (hopResp.headers.getSetCookie?.() ?? [])) {
+            absorb(String(item).split(';')[0]);
+          }
+
+          const location = hopResp.headers.get('location');
+          if (hopResp.status >= 300 && hopResp.status < 400 && location) {
+            // 301/302/303 浏览器转成 GET 并丢 body；307/308 保留
+            if (hopResp.status !== 307 && hopResp.status !== 308) {
+              currentMethod = 'GET';
+              currentBody = undefined;
+            }
+            current = new URL(location, current).toString();
+            continue;
+          }
+          resp = hopResp;
+          break;
+        }
+
+        if (!resp) {
+          return new Response(JSON.stringify({ error: '回调跳转次数过多，未拿到最终响应' }), {
+            status: 502,
+            headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+          });
+        }
+
+        const outHeaders = new Headers(corsHeaders);
+        outHeaders.set('Content-Type', resp.headers.get('content-type') || 'application/octet-stream');
+        outHeaders.set('x-dy-cookies', jarString());
+        return new Response(resp.body, { status: resp.status, headers: outHeaders });
+      }
 
       // Prepare request headers
       const newHeaders = new Headers(request.headers);
@@ -2209,12 +2557,33 @@ export default {
         newHeaders.set('Host', proxy.headers.Host);
       }
 
+      // ★ Cookie 罐（QQ 互联 ptlogin2 / graph）：上游 Set-Cookie 带 Domain=*.qq.com，
+      //   浏览器在本站域名下存不住。前端把上游 Cookie 用 __cookies 查询参数带回来，
+      //   这里翻回 Cookie 请求头；响应里的 Set-Cookie 收进 x-qq-cookie 响应头。
+      if (proxy.cookieJar) {
+        // 丢掉浏览器自带 Cookie，只用前端带回来的那一份，避免泄漏本站会话
+        newHeaders.delete('Cookie');
+        if (proxy.dyCookie) {
+          // 抖音：Cookie 走 x-dy-cookies 请求头，query 原样保留（被 a_bogus 覆盖签名）
+          const held = newHeaders.get('x-dy-cookies') || '';
+          newHeaders.delete('x-dy-cookies');
+          if (held) newHeaders.set('Cookie', held);
+        } else {
+          const heldCookies = targetUrl.searchParams.get('__cookies') || '';
+          targetUrl.searchParams.delete('__cookies');
+          targetUrl.search = targetUrl.searchParams.toString();
+          if (heldCookies) newHeaders.set('Cookie', heldCookies);
+        }
+        // Host 交给 fetch 按 target 自动设置，避免覆盖后上游路由错乱
+        newHeaders.delete('Host');
+      }
+
       // Create new request
       const newRequest = new Request(targetUrl.toString(), {
         method: request.method,
         headers: newHeaders,
         body: request.body,
-        redirect: 'follow'
+        redirect: proxy.redirect || 'follow'
       });
 
       try {
@@ -2225,6 +2594,22 @@ export default {
         Object.entries(corsHeaders).forEach(([key, value]) => {
           newResponse.headers.set(key, value);
         });
+
+        // Cookie 罐：把上游 Set-Cookie 收进 x-qq-cookie 响应头交给前端保管
+        if (proxy.cookieJar) {
+          const jar = (response.headers.getSetCookie?.() ?? [])
+            .map((item) => String(item).split(';')[0].trim())
+            .filter((pair) => pair.includes('='))
+            .join('; ');
+          newResponse.headers.delete('set-cookie');
+          if (jar) newResponse.headers.set(proxy.dyCookie ? 'x-dy-cookies' : 'x-qq-cookie', jar);
+        }
+
+        // manual 重定向（graph 换 code）：把 302 Location 摘出来交给前端
+        if (proxy.redirect === 'manual') {
+          const loc = response.headers.get('location');
+          if (loc) newResponse.headers.set('x-qq-location', loc);
+        }
         
         return newResponse;
       } catch (e) {

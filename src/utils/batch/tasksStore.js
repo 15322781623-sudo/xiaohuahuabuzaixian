@@ -4,7 +4,7 @@
  */
 
 import { getActivityStatus } from "./connectionManager.js";
-import { getModuleDelayCompat } from "@/utils/batch/delayManager";
+import { awaitBatchInterval, getModuleDelayCompat } from "@/utils/batch/delayManager";
 import { getFirstSaturdayOfMonth, getLastSaturday } from "@/utils/clubBattleUtils";
 import {
   STAR_CHALLENGE_LEVEL_TOTAL_LIMIT,
@@ -2456,6 +2456,320 @@ export function createTasksStore(deps) {
         });
       }
     });
+
+    currentRunningTokenId.value = null;
+    isRunning.value = false;
+    shouldStop.value = false;
+  };
+
+  /**
+   * 十殿通关奖励领取：遍历十殿 1-8 关（monsterId），逐关调用 nightmare_takekillaward。
+   * 并发/延迟控制与「十殿抽奖」保持一致：分批并发(maxActive) + 批次间等待(awaitBatchInterval)
+   * + 模块延迟(_getModuleDelay) + 面板重试(defaultRetryCount/retryDelay/accountRetryInterval)。
+   */
+  const nightmare_take_kill_award = async () => {
+    if (selectedTokens.value.length === 0)
+      return;
+
+    isRunning.value = true;
+    shouldStop.value = false;
+    selectedTokens.value.forEach((id) => {
+      tokenStatus.value[id] = "waiting";
+    });
+
+    // ✅ 可重试错误码：400340、200750、11800010（与十殿抽奖一致）
+    const RETRYABLE_CODES = ["400340", "200750", "11800010"];
+    const isTimeoutError = (msg) => String(msg || "").includes("请求超时");
+    const isRetryable = (msg) =>
+      isTimeoutError(msg) || RETRYABLE_CODES.some(code => String(msg || "").includes(code));
+    const getErrorCode = (msg) =>
+      isTimeoutError(msg) ? "请求超时" : (RETRYABLE_CODES.find(code => String(msg || "").includes(code)) || '');
+    const retryableTokens = [];
+    // ✅ 统一走「⚙️ 高级配置」面板里的重试设置（不再硬编码）
+    const maxRetries = batchSettings.defaultRetryCount ?? 2;
+    const retryWaitTime = batchSettings.retryDelay ?? 10000;
+    const commandTimeout = batchSettings.defaultCommandTimeout || 5000;
+    const accountRetryInterval = batchSettings.accountRetryInterval ?? 5000;
+
+    // 单账号：遍历 1-8 关领取
+    const takeKillAwardForToken = async (tokenId, tokenName) => {
+      let allSuccess = true;
+      for (let monsterId = 1; monsterId <= 8; monsterId++) {
+        if (shouldStop.value) break;
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `${tokenName} 领取十殿第 ${monsterId} 关通关奖励...`,
+          type: "info",
+        });
+        try {
+          const result = await tokenStore.sendMessageWithPromise(
+            tokenId,
+            "nightmare_takekillaward",
+            { monsterId },
+            commandTimeout,
+          );
+          await new Promise((r) => setTimeout(r, _getModuleDelay('nightmare')));
+
+          if (result && result.error) {
+            const errText = String(result.error);
+            // 6100080: 服务器「未知错误」实为「当前账号该关通关奖励已领取」
+            if (errText.includes("6100080")) {
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `${tokenName} 第 ${monsterId} 关通关奖励已领取，无需重复领取`,
+                type: "info",
+              });
+            } else if (errText.includes("200020")) {
+              // 200020: 该关未通关，无法领取通关奖励（业务状态，非错误）
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `${tokenName} 第 ${monsterId} 关未通关，当前账号无法领取（跳过）`,
+                type: "info",
+              });
+            } else if (isRetryable(errText)) {
+              throw new Error(errText); // 抛出让外层走账号级重试
+            } else {
+              allSuccess = false;
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `${tokenName} 第 ${monsterId} 关领取失败: ${result.error}`,
+                type: "error",
+              });
+            }
+          } else {
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `${tokenName} 第 ${monsterId} 关领取成功`,
+              type: "success",
+            });
+          }
+        } catch (e) {
+          const eMsg = String(e?.message || e);
+          // 6100080 / 200020 也可能以异常形式抛出（sendMessageWithPromise reject）
+          if (eMsg.includes("6100080")) {
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `${tokenName} 第 ${monsterId} 关通关奖励已领取，无需重复领取`,
+              type: "info",
+            });
+          } else if (eMsg.includes("200020")) {
+            // 200020: 该关未通关，无法领取通关奖励
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `${tokenName} 第 ${monsterId} 关未通关，当前账号无法领取（跳过）`,
+              type: "info",
+            });
+          } else {
+            throw e; // 其他异常向上抛，由 processSingleToken 处理（含重试判定）
+          }
+        }
+      }
+      return allSuccess;
+    };
+
+    const processSingleToken = async (tokenId) => {
+      if (shouldStop.value) return;
+      tokenStatus.value[tokenId] = "running";
+      const token = tokens.value.find((t) => t.id === tokenId);
+      try {
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `=== 开始领取十殿通关奖励: ${token.name} ===`,
+          type: "info",
+        });
+        await ensureConnection(tokenId);
+        const ok = await takeKillAwardForToken(tokenId, token.name);
+        tokenStatus.value[tokenId] = ok ? "completed" : "failed";
+      } catch (error) {
+        const errMsg = error.message || '';
+        // 6100080 兜底：理论上 takeKillAwardForToken 已吞掉，这里再防御一次
+        if (String(errMsg).includes("6100080")) {
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `${token.name} 通关奖励已领取，无需重复领取`,
+            type: "info",
+          });
+          tokenStatus.value[tokenId] = "completed";
+        } else if (isRetryable(errMsg)) {
+          const code = getErrorCode(errMsg);
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `${token.name} 服务器错误 ${code} → 等待重试`,
+            type: "warning",
+          });
+          retryableTokens.push({ tokenId, tokenName: token.name });
+          tokenStatus.value[tokenId] = "waiting_retry";
+        } else {
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `${token.name} 异常: ${error.message}`,
+            type: "error",
+          });
+          tokenStatus.value[tokenId] = "failed";
+        }
+      } finally {
+        tokenStore.closeWebSocketConnection(tokenId);
+        releaseConnectionSlot();
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `${token.name} 连接已关闭  (队列: ${connectionQueue.active}/${batchSettings.maxActive})`,
+          type: "info",
+        });
+      }
+    };
+
+    // 分批并发执行（与十殿抽奖一致）：每批 maxActive 个账号，一批完成后再执行下一批
+    const maxConcurrent = batchSettings.maxActive || 5;
+    const allTokenIds = [...selectedTokens.value];
+    let batchIndex = 0;
+    for (let i = 0; i < allTokenIds.length; i += maxConcurrent) {
+      if (shouldStop.value) break;
+      batchIndex++;
+      const batch = allTokenIds.slice(i, i + maxConcurrent);
+      const totalBatches = Math.ceil(allTokenIds.length / maxConcurrent);
+      addLog({
+        time: new Date().toLocaleTimeString(),
+        message: `\n=== 第 ${batchIndex}/${totalBatches} 批（${batch.length} 个账号）===`,
+        type: "info",
+      });
+
+      await Promise.all(batch.map(async (tokenId) => {
+        try {
+          await processSingleToken(tokenId);
+        } catch (e) {
+          const token = tokens.value.find((t) => t.id === tokenId);
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `${token?.name || tokenId} 批次内异常: ${e.message}`,
+            type: "error",
+          });
+          tokenStatus.value[tokenId] = "failed";
+        }
+      }));
+
+      addLog({
+        time: new Date().toLocaleTimeString(),
+        message: `第 ${batchIndex} 批执行完毕`,
+        type: "info",
+      });
+
+      // 批次间等待（最后一批不等待），统一走「批次间等待(秒)」设置
+      await awaitBatchInterval(batchSettings, addLog, {
+        batchNum: batchIndex,
+        totalBatches,
+        shouldStop,
+      });
+    }
+
+    // ==================== 可重试错误码重试逻辑 ====================
+    // 重试次数 / 重试延迟 / 账号间重试间隔 全部走「⚙️ 高级配置」面板设置
+    if (retryableTokens.length > 0 && maxRetries > 0) {
+      for (let retry = 0; retry < maxRetries && retryableTokens.length && !shouldStop.value; retry++) {
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `\n⏳ 等待 ${retryWaitTime / 1000}s 后进行第 ${retry + 1}/${maxRetries} 轮重试（${retryableTokens.length} 个账号）...`,
+          type: "info",
+        });
+        await new Promise((resolve) => setTimeout(resolve, retryWaitTime));
+        if (shouldStop.value) break;
+
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `\n--- 第 ${retry + 1}/${maxRetries} 轮重试（${retryableTokens.length} 个账号）---`,
+          type: "info",
+        });
+        const failedTokens = [];
+
+        const retryIds = retryableTokens.map(info => info.tokenId);
+        for (let i = 0; i < retryIds.length; i += maxConcurrent) {
+          if (shouldStop.value) break;
+          const batch = retryIds.slice(i, i + maxConcurrent);
+
+          await Promise.all(batch.map(async (tokenId) => {
+            const info = retryableTokens.find(x => x.tokenId === tokenId);
+            if (!info) return;
+            const { tokenName } = info;
+
+            try {
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `重试：${tokenName}`,
+                type: "info",
+              });
+              tokenStatus.value[tokenId] = "retrying";
+              await ensureConnection(tokenId);
+              await takeKillAwardForToken(tokenId, tokenName);
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `${tokenName} 重试成功`,
+                type: "success",
+              });
+              tokenStatus.value[tokenId] = "completed";
+            } catch (e) {
+              const eMsg = e.message || '';
+              if (isRetryable(eMsg)) {
+                const code = getErrorCode(eMsg);
+                addLog({
+                  time: new Date().toLocaleTimeString(),
+                  message: `${tokenName} 重试仍${code}`,
+                  type: "warning",
+                });
+                failedTokens.push(info);
+              } else {
+                addLog({
+                  time: new Date().toLocaleTimeString(),
+                  message: `${tokenName} 重试失败: ${e.message}`,
+                  type: "error",
+                });
+                tokenStatus.value[tokenId] = "failed";
+              }
+            } finally {
+              tokenStore.closeWebSocketConnection(tokenId);
+              releaseConnectionSlot();
+            }
+          }));
+
+          // 重试批次间也走「账号间重试间隔」，避免一批刚完成立即启动下一批导致再次限流
+          if (i + maxConcurrent < retryIds.length && !shouldStop.value && accountRetryInterval > 0) {
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `重试批次间等待 ${accountRetryInterval / 1000}s...`,
+              type: "info",
+            });
+            await new Promise((r) => setTimeout(r, accountRetryInterval));
+          }
+        }
+
+        retryableTokens.length = 0;
+        retryableTokens.push(...failedTokens);
+      }
+
+      if (retryableTokens.length) {
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `\n最终失败 ${retryableTokens.length} 个账号`,
+          type: "error",
+        });
+        retryableTokens.forEach((i) => {
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `- ${i.tokenName}`,
+            type: "error",
+          });
+          tokenStatus.value[i.tokenId] = "failed";
+        });
+      }
+    } else if (retryableTokens.length > 0 && maxRetries === 0) {
+      addLog({
+        time: new Date().toLocaleTimeString(),
+        message: `\n默认重试次数=0，跳过重试；${retryableTokens.length} 个账号直接标记失败`,
+        type: "warning",
+      });
+      retryableTokens.forEach((i) => {
+        tokenStatus.value[i.tokenId] = "failed";
+      });
+      retryableTokens.length = 0;
+    }
 
     currentRunningTokenId.value = null;
     isRunning.value = false;
@@ -7027,6 +7341,7 @@ export function createTasksStore(deps) {
     batch_star_challenge,
     nightmare_draw_lottery,
     nightmare_claim_book_reward,
+    nightmare_take_kill_award,
     pkroom_appoint,
     claim_guess_coin,
     legion_buy_store_items,

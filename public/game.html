@@ -680,6 +680,12 @@
     })();
 
     var HTTP_PROXY_RULES = [
+      // ★ 蟠桃/盐场战斗域 + 游戏大厅域（MD wx_mini_1）：此前未改写，浏览器直连时
+      //   Origin/Referer 是页面域名，服务端判「客户端数据异常，请使用官方最新客户端」。
+      //   改写为同源 /api/* 后由 Worker / dev server 注入微信 UA/Origin/Referer/xweb_xhr。
+      { re: /^https?:\/\/xxz-xyzw-service-battle\.hortorgames\.com/i, prefix: '/api/battle' },
+      { re: /^https?:\/\/service-battle\.hortorgames\.com/i, prefix: '/api/battle' },
+      { re: /^https?:\/\/xxz-xyzw\.hortorgames\.com/i, prefix: '/api/xyzw' },
       { re: /^https?:\/\/comb-platform\.hortorgames\.com/i, prefix: '/api/hortor' },
       { re: /^https?:\/\/ucenter-app-server\.hortorgames\.com/i, prefix: '/api/ucenter' },
       { re: /^https?:\/\/long\.open\.weixin\.qq\.com/i, prefix: '/api/weixin-long' },
@@ -732,6 +738,9 @@
 
     var WS_PROXY_RULES = [
       { re: /^wss?:\/\/xxz-xyzw-new\.hortorgames\.com/i, prefix: '/ws-salt' },
+      // ★ 蟠桃/盐场战斗域 WS：按 MD wx_mini_1 走战场域中继（Origin/Referer=host 动态对齐）
+      { re: /^wss?:\/\/xxz-xyzw-service-battle\.hortorgames\.com/i, prefix: '/ws-battle' },
+      { re: /^wss?:\/\/service-battle\.hortorgames\.com/i, prefix: '/ws-battle' },
       { re: /^wss?:\/\/xxz-xyzw\.hortorgames\.com/i, prefix: '/ws-agent' }
     ];
 
@@ -1250,7 +1259,7 @@
     window.__HORTOR_SDK__.tga.tga = window.__HORTOR_SDK__.tga;
     // ★ 蟠桃修复: getClientVersion 返回 GAME_VERSION (MD 检查点8)
     window.__HORTOR_SDK__.getClientVersion = function() {
-        return (typeof globalThis !== 'undefined' && globalThis.GAME_VERSION) || '2.44.2-wx';
+        return (typeof globalThis !== 'undefined' && globalThis.GAME_VERSION) || '2.54.2-wx';
     };
     // ★ 蟠桃修复: getGameId 返回游戏ID (MD 检查点9)
     window.__HORTOR_SDK__.getGameId = function() {
@@ -1521,6 +1530,8 @@
 
 <!-- ★ v10.2: Resource Debug Utility (naiwa-style) - Optional debugging tools -->
 <script src="game/resource-debug.js" charset="utf-8"></script>
+<!-- 游戏窗口轻量调试面板：URL 加 ?debug=1 或 localStorage.__game_debug__='1' 后启用 -->
+<script src="game/debug-panel.js" charset="utf-8"></script>
 
   <!-- ===== 4. 游戏配置 (本地文件) ===== -->
   <script src="game/src/settings.js" charset="utf-8"></script>

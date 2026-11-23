@@ -96,6 +96,7 @@ export class NightmareAutoBattleService {
     this._waitStartTime = null;
     this._level8FirstEntry = false; // 卡点第 8 关标记
     this._level8ClearedByServer = false; // 服务器返回的通关信号（第8关打完 curMonsterCfgId 归 0）
+    this._level8FailedByServer = false;  // 第8关已结算但未通关（BOSS 未击杀 / 全员阵亡），需结束挑战而不是误报通关
     this._afterMidnightWait = false; // 刚从卡点等待醒来（此时房间可能已被服务器结算）
     this._fightFailCount = 0;        // 当前关卡连续出战失败次数（防「已通关却无限重复出战」）
     this._cleanupDone = false;       // 清理标记，防止重复遣散
@@ -362,6 +363,16 @@ export class NightmareAutoBattleService {
         // ✅ 修复：超时后必须触发 onError，否则 handleBattleError 不执行，UI 条目永远不清除
         this._onError({ message: '后台战斗超时（2小时）', reason: 'timeout' });
         break;
+      }
+
+      // ✅ 第 8 关已结算但未通关（BOSS 未击杀 / 全员阵亡）→ 立即结束本次挑战，
+      //    既不重复出战，也不能当成功上报（否则会在「未击杀 BOSS」时误触发通关流程）。
+      if (this._level8FailedByServer) {
+        this._onLog('❌ 十殿阎罗挑战未通关：第8关 BOSS 未被击杀，本次挑战结束', 'error');
+        this._status = 'failed';
+        this._onStatusChange({ status: 'failed', presetName: this._presetData?.name, reason: 'level8_failed' });
+        this._onError({ message: '第8关挑战失败：BOSS 未被击杀', reason: 'level8_failed' });
+        return; // finally 中统一解散房间
       }
 
       // ✅ 必须先判定通关，再判定是否卡点等待：
@@ -647,6 +658,12 @@ export class NightmareAutoBattleService {
           this._onStatusChange({ status: 'completed', presetName: this._presetData?.name });
           return;
         }
+        continue;
+      }
+      if (fightOk === 'member_dead') {
+        // 该成员阵亡无法出战（6100030）：已加入 deadSkip，直接挑下一个成员
+        await sleep(300);
+        if (this._stopped) return;
         continue;
       }
       if (!fightOk) {
@@ -996,6 +1013,50 @@ export class NightmareAutoBattleService {
     //    判定口径与前台页面一致：第 8 关本轮确实出战过（_attackRecords[8] 非空）才算通关；
     //    周日刚推进到第 8 关、还没出过战（配置卡点）时不吃这个信号，继续等待。
     if (nextLevel === 0 && prevLevel === 8 && ((this._attackRecords[8]?.length || 0) > 0 || this._afterMidnightWait)) {
+      // ✅ 关键修复：curMonsterCfgId 归 0 只代表「第 8 关这一轮已结算」，不代表通关。
+      //    全员阵亡 / BOSS 没打死 / 战斗超时被服务端结算，同样会把 curMonsterCfgId 置 0；
+      //    旧逻辑只看「第 8 关出战过」，于是「全员出战但 BOSS 未击杀」会被误判成通关。
+      //    这里改为结合最后一战胜负（lastBattleData.result.isWin）或第 8 关怪物血量确认 BOSS 已击杀。
+      const lastBattleResult = roomInfo?.lastBattleData?.result || roomInfo?.lastBattleResult || null;
+      const lastWin = lastBattleResult?.isWin === true;
+      const lastLose = lastBattleResult?.isWin === false;
+
+      // 结算响应若仍带第 8 关怪物数据，按血量兜底确认
+      const lv8Info = (roomInfo.monsterTeamInfo || {})['8'];
+      let lv8AllDead = false;
+      let lv8HasData = false;
+      if (lv8Info) {
+        const lv8Team = lv8Info?.monsterTeam?.team || {};
+        const lv8Cur = lv8Info?.curMonsterData || {};
+        const lv8Ids = Object.values(lv8Team).filter(Boolean).map((m) => String(m.id));
+        if (lv8Ids.length > 0) {
+          lv8HasData = true;
+          lv8AllDead = lv8Ids.every((id) => {
+            const cd = lv8Cur[id] || {};
+            return cd.curHp != null && Number(cd.curHp) <= 0;
+          });
+        }
+      }
+
+      // 结算响应里若仍能看到第 8 关 BOSS 血量 > 0，一律不算通关
+      //（此时 isWin 可能是上一场的历史结果，不能作为依据）
+      const bossStillAlive = lv8HasData && !lv8AllDead;
+      const confirmedCleared = !bossStillAlive && (lastWin || lv8AllDead);
+      const confirmedFailed = bossStillAlive || lastLose;
+
+      if (!confirmedCleared && confirmedFailed) {
+        this._level8ClearedByServer = false;
+        this._level8FailedByServer = true;
+        this._afterMidnightWait = false;
+        this._onLog(
+          bossStillAlive
+            ? '⚠️ 第8关已结算，但 BOSS 仍有血量（未被击杀），判定为未通关'
+            : '⚠️ 第8关已结算，但最后一战未获胜（全员阵亡 / 战斗失败），判定为未通关',
+          'warning',
+        );
+        return;
+      }
+
       this._level8ClearedByServer = true;
       this._isCompleted = true;
       this._afterMidnightWait = false;
@@ -1265,6 +1326,14 @@ export class NightmareAutoBattleService {
       return true;
     } catch (err) {
       const errMsg = err.message || String(err);
+      // 6100030: 当前成员已阵亡，无法出战 → 记入 deadSkip 并直接换下一个成员
+      //（不算「出战失败」，不进入 5 秒重试与连续失败计数）
+      if (errMsg.includes('6100030')) {
+        this._onLog(`${member.name} 当前成员阵亡无法出战，执行下一个成员`, 'warning');
+        this._deadSkip = this._deadSkip || new Set();
+        this._deadSkip.add(`${this._currentLevel}:${String(member.roleId)}`);
+        return 'member_dead';
+      }
       // 6100070: 成员已出战，标记为已出战并跳过，自动切换下一个成员
       if (errMsg.includes('6100070')) {
         this._onLog(`${member.name} 已出战过（6100070），标记并跳过`, 'warning');

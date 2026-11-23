@@ -23,6 +23,20 @@ import { invoke as tauriInvoke, isTauri } from "@tauri-apps/api/core";
 import { listen as tauriListen } from "@tauri-apps/api/event";
 import { Capacitor } from "@capacitor/core";
 
+// tauri-plugin-http 的已知噪音：请求结束（Rust 侧已释放 rid）之后，插件挂的 abort / body
+// 释放回调仍会再 invoke 一次 fetch_cancel / fetch_cancel_body，于是抛出
+// "The resource id <n> is invalid."。插件里这些调用是 void 掉的，业务侧无从 catch，
+// 只能在这里按精确文案吞掉；其余未处理的 Promise 拒绝照常输出。
+if (typeof window !== "undefined") {
+  window.addEventListener("unhandledrejection", (event) => {
+    const reason = event?.reason;
+    const message = typeof reason === "string" ? reason : String(reason?.message || "");
+    if (/^The resource id \d+ is invalid\.$/.test(message)) {
+      event.preventDefault();
+    }
+  });
+}
+
 // 创建应用实例
 const app = createApp(App);
 

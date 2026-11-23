@@ -712,6 +712,7 @@ export default {
           headers: {
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36 MicroMessenger/7.0.20.1781(0x6700143B) NetType/WIFI MiniProgramEnv/Windows WindowsWechat/WMPF WindowsWechat(0x63090a13) UnifiedPCWindowsWechat(0xf2541937) XWEB/19823',
             'Origin': 'https://servicewechat.com',
+            'Referer': 'https://servicewechat.com/wx0840558555a454ed/331/page-frame.html',
           },
         });
         upstream.onopen = () => {};
@@ -743,6 +744,7 @@ export default {
           headers: {
             'User-Agent': WECHAT_UA,
             'Origin': 'https://servicewechat.com',
+            'Referer': 'https://servicewechat.com/wx0840558555a454ed/331/page-frame.html',
           },
         });
         upstream.onopen = () => {};
@@ -772,6 +774,38 @@ export default {
           headers: {
             'User-Agent': WECHAT_UA,
             'Origin': 'https://servicewechat.com',
+            'Referer': 'https://servicewechat.com/wx0840558555a454ed/331/page-frame.html',
+          },
+        });
+        upstream.onopen = () => {};
+        upstream.onmessage = (e) => { try { server.send(e.data); } catch (_) {} };
+        upstream.onclose = () => { try { server.close(1000); } catch (_) {} };
+        upstream.onerror = () => { try { server.close(1000); } catch (_) {} };
+        server.onmessage = (e) => { try { upstream.send(e.data); } catch (_) {} };
+        server.onclose = () => { try { upstream.close(1000); } catch (_) {} };
+        return new Response(null, { status: 101, webSocket: client });
+      } catch (e) {
+        return new Response('WS relay error: ' + e.message, { status: 500, headers: corsHeaders });
+      }
+    }
+
+    // ==================== 战场域 WebSocket 中继（网页版蟠桃/盐场战斗） ====================
+    // MD wx_mini_1：战场域 Origin/Referer 按连接 host 动态对齐（不是 servicewechat.com）。
+    // 浏览器连同源 wss://<origin>/ws-battle/<path>，由 Worker 建立到
+    // wss://xxz-xyzw-service-battle.hortorgames.com/<path> 的真实连接。
+    if (request.headers.get('Upgrade') === 'websocket' && url.pathname.startsWith('/ws-battle')) {
+      try {
+        const WECHAT_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36 MicroMessenger/7.0.20.1781(0x6700143B) NetType/WIFI MiniProgramEnv/Windows WindowsWechat/WMPF WindowsWechat(0x63090a13) UnifiedPCWindowsWechat(0xf2541937) XWEB/19823';
+        const battleHost = 'xxz-xyzw-service-battle.hortorgames.com';
+        const targetPath = url.pathname.replace('/ws-battle', '') || '/';
+        const targetUrl = 'wss://' + battleHost + targetPath + url.search;
+        const [client, server] = Object.values(new WebSocketPair());
+        server.accept();
+        const upstream = new WebSocket(targetUrl, [], {
+          headers: {
+            'User-Agent': WECHAT_UA,
+            'Origin': 'https://' + battleHost,
+            'Referer': 'https://' + battleHost + '/',
           },
         });
         upstream.onopen = () => {};
@@ -791,6 +825,28 @@ export default {
     // 故由 Worker 服务端注入后转发。仅匹配下列 /api/* 前缀，不影响云端配置(/api/cloud)、
     // APK 更新(/api/apk)、卡密(/api/card) 等既有接口。对齐 wrangler._worker.js。
     {
+      // ★ 微信 wx_mini_1 策略（蟠桃修复分析 MD 第三节）：
+      //   大厅域（xxz-xyzw / ucenter）Origin=servicewechat + Referer=page-frame.html +
+      //   X-Requested-With + xweb_xhr；战场域（service-battle）Origin/Referer 按 host
+      //   动态对齐 + xweb_xhr；comb-platform 用 open.weixin.qq.com。UA 统一 PC 微信。
+      const WX_PC_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36 MicroMessenger/7.0.20.1781(0x6700143B) NetType/WIFI MiniProgramEnv/Windows WindowsWechat/WMPF WindowsWechat(0x63090a13) UnifiedPCWindowsWechat(0xf2541937) XWEB/19823';
+      const WX_PAGE = 'https://servicewechat.com/wx0840558555a454ed/331/page-frame.html';
+      // 大厅域头（xxz-xyzw / ucenter）：微信 PC 小程序页面地址 + XHR 标记
+      const WX_MINI_HEADERS = {
+        'User-Agent': WX_PC_UA,
+        'Origin': 'https://servicewechat.com',
+        'Referer': WX_PAGE,
+        'X-Requested-With': 'XMLHttpRequest',
+        'xweb_xhr': '1',
+      };
+      // 战场域头：Origin/Referer 按连接 host 动态对齐（MD 3.1「战场域按连接 host 动态对齐」）
+      const battleOrigin = 'https://xxz-xyzw-service-battle.hortorgames.com';
+      const WX_BATTLE_HEADERS = {
+        'User-Agent': WX_PC_UA,
+        'Origin': battleOrigin,
+        'Referer': battleOrigin + '/',
+        'xweb_xhr': '1',
+      };
       const WX_UA_IOS = 'Mozilla/5.0 (iPhone; CPU iPhone OS 15_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MicroMessenger/8.0.3(0x18000303) NetType/WIFI Language/zh_CN';
       const WX_UA_ANDROID = 'Mozilla/5.0 (Linux; Android 12; 22081212C Build/SKQ1.220303.001) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/95.0.4638.74 MQQBrowser/12.0 Safari/537.36 MicroMessenger/8.0.3(0x28000219) Process/tools WeChatIMK/1.5.0 HWHWX/12.0 Language/zh_CN ABI/arm64';
       const WX_PROXIES = [
@@ -798,9 +854,13 @@ export default {
         { prefix: '/api/wxmini', target: 'https://appservice.qq.com', headers: { 'User-Agent': WX_UA_ANDROID, 'Accept': 'application/json', 'Referer': 'https://appservice.qq.com/' } },
         { prefix: '/api/weixin', target: 'https://open.weixin.qq.com', headers: { 'User-Agent': WX_UA_ANDROID, 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8', 'Referer': 'https://open.weixin.qq.com/' } },
         { prefix: '/api/weixin-long', target: 'https://long.open.weixin.qq.com', headers: { 'User-Agent': WX_UA_ANDROID, 'Accept': '*/*', 'Referer': 'https://open.weixin.qq.com/' } },
-        { prefix: '/api/hortor', target: 'https://comb-platform.hortorgames.com', headers: { 'User-Agent': 'Mozilla/5.0 (Linux; Android 12; 23117RK66C Build/V417IR; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/95.0.4638.74 Mobile Safari/537.36', 'Accept': '*/*', 'Host': 'comb-platform.hortorgames.com', 'Origin': 'https://open.weixin.qq.com', 'Referer': 'https://open.weixin.qq.com/' } },
-        { prefix: '/api/ucenter', target: 'https://ucenter-app-server.hortorgames.com', headers: { 'User-Agent': 'Mozilla/5.0 (Linux; Android 12; 22081212C Build/SKQ1.220303.001; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/136.0.7103.60 Mobile Safari/537.36', 'Accept': '*/*', 'Host': 'ucenter-app-server.hortorgames.com' } },
-        { prefix: '/api/manifest', target: 'https://xxz-xyzw.hortorgames.com', rewrite: '/login/manifest', headers: { 'User-Agent': WX_UA_IOS, 'Accept': '*/*' } },
+        { prefix: '/api/hortor', target: 'https://comb-platform.hortorgames.com', headers: { 'User-Agent': WX_PC_UA, 'Accept': '*/*', 'Host': 'comb-platform.hortorgames.com', 'Origin': 'https://open.weixin.qq.com', 'Referer': 'https://open.weixin.qq.com/' } },
+        { prefix: '/api/ucenter', target: 'https://ucenter-app-server.hortorgames.com', headers: { ...WX_MINI_HEADERS, 'Host': 'ucenter-app-server.hortorgames.com' } },
+        { prefix: '/api/manifest', target: 'https://xxz-xyzw.hortorgames.com', rewrite: '/login/manifest', headers: { ...WX_MINI_HEADERS, 'Host': 'xxz-xyzw.hortorgames.com' } },
+        // ★ 蟠桃/盐场战斗域：此前完全没有中继规则，浏览器直连时 Origin 是页面域名，
+        //   服务端直接判「客户端数据异常，请使用官方最新客户端」（MD 第二节 wx_mini_1）
+        { prefix: '/api/battle', target: 'https://xxz-xyzw-service-battle.hortorgames.com', headers: { ...WX_BATTLE_HEADERS, 'Host': 'xxz-xyzw-service-battle.hortorgames.com' } },
+        { prefix: '/api/xyzw', target: 'https://xxz-xyzw.hortorgames.com', headers: { ...WX_MINI_HEADERS, 'Host': 'xxz-xyzw.hortorgames.com' } },
       ];
       const hit = WX_PROXIES.find((p) => url.pathname === p.prefix || url.pathname.startsWith(p.prefix + '/'));
       if (hit) {

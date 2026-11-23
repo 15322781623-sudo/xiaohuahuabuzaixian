@@ -14,13 +14,75 @@ export const useChangelogStore = defineStore("changelog", () => {
    */
   const changelogs = ref([
     {
-      version: "v2.61.3",
-      date: "2026-11-19",
-      type: "fix",
+      version: "v2.61.6",
+      date: "2026-11-23",
+      type: "minor",
       title:
-        "修复「暑期战令换皮」手动执行全部失败的问题：报错「任务函数不存在：tower.batchSummerWarOrder」，为任务实现文件被回退所致，已从覆盖前的快照完整恢复并带上前一轮的探测误判修复",
+        "EXE 端抖音登录改造：改用独立 Edge 进程（真实 Chromium + CDP）接管扫码与登录，取代在本机完全不导航的 WebView2 通道；登录 profile 持久化解决「身份验证无限重复」；mgplatform 换 code 回归直连，修复「HTTP 200 空响应」",
+      features: [
+        "**EXE 端新增「独立 Edge 浏览器通道」（`src-tauri/src/douyin_edge.rs`）**：拉起一个独立 profile 的 Edge 进程，通过 CDP 在真实页面里执行请求。取码/轮询由 Chromium 网络栈发出，TLS、Client Hints、Origin、Referer、Cookie 全部真实，等价于 APK 用系统 BoringSSL 的做法；结果由 CDP 直接回传，不再依赖 `postMessage` 中转。启动参数必须带 `--disable-blink-features=AutomationControlled`（不加会让 `navigator.webdriver = true`），请求窗口固定在屏幕外，应用退出时 `Browser.close` 并清理临时目录",
+        "**「浏览器登录」改用 Edge `--app=` 打开，且 profile 持久化**：固定使用 `%APPDATA%\\<identifier>\\edge-dy-login`，不再每次新建目录。此前每次登录都是全新 user-data-dir，对抖音而言永远是一台新设备，验证通过后关窗即丢失，于是「身份验证」无限重复；持久化后只需验证一次",
+        "**登录期间页面零接管**：不再 `Target.attachToTarget`，也不开 `Runtime` / `Network` 域，Cookie 用 browser 级的 `Storage.getCookies` 读取。页面侧完全感知不到调试协议，显著降低风控触发概率",
+        "**通道探活与容错**：用 CDP `Browser.getVersion` 判断已有实例是否可用（Edge 的 launcher 进程启动后立刻退出，用子进程句柄判断会误判死亡并重复拉起）；请求通道每次使用带时间戳的临时 profile，避免固定目录被崩溃残留实例占住后不写 `DevToolsActivePort` 导致 25 秒超时；临时目录 30 分钟后自动清理",
+        "**浏览器扩展打包产物**：`browser-extension/dist/` 下新增 `xyzw-douyin-helper.crx`（自签名 crx3）与 `.zip`（解压后「加载已解压的扩展程序」），配套 `key.pem` 用于保持扩展 ID；改完扩展源码可用 `node _tmp_pack_extension.cjs` 重新生成",
+      ],
+      fixes: [
+        "**修复 EXE 端抖音扫码「WebView2 通道不可用 / 页面加载超时（当前地址：空）」**：wry 在本机创建的 `WebviewUrl::External` 窗口（隐藏的 `douyin-net-*` 与可见的 `douyin-login`）一条 `page_load` 都不回调，`url()` / `cookies()` 持续返回 `failed to receive message from webview`，导致扫码空等 40 秒后回退、应用内登录窗口白屏。经对照验证：同一个 `https://www.douyin.com` 在本机 Edge 里 2 秒内加载完成，确认问题在 wry 的窗口创建环节而非网络；现已整体改用独立 Edge 进程，原 `douyin_net` 命令保留但不再被调用",
+        "**修复「登录成功但换取小游戏 code 失败（HTTP 200）：」后面空着**：`/api/dy-mg`（mgplatform）与 douyin.com 不同域，从 Edge 页面里发请求没有 CORS 头，只能退回 `no-cors` 拿到 `status=200` 的空 body，`JSON.parse(\"\")` 必然失败。现按原设计分工把 mgplatform 排除出 Edge 通道、改回 Tauri http 直连（它不属于 passport 风控链路），并补 `User-Agent: DOUYIN_UA`（reqwest 默认的 `reqwest/x.y` 会被上游拒）",
+        "**修复「抖音限流（error_code=7）时每 4 秒狂刷」**：轮询遇到 `rate_limited` 时提示「稍后自动重试（n/3）」，连续 3 次即停止轮询并提示「请等 1~2 分钟后再获取二维码」，避免越刷限制越久；出码按钮增加 15 秒节流，连点会直接把自己送进频率限制",
+        "**轮询诊断增强**：每次轮询日志附带上游响应摘要（如 `#5 new data.error_code=7`），并把「页面未开始导航」与「停在某个地址」区分提示，便于判断是没人扫、被限流还是通道异常",
+        "**注意**：以上改动需重新构建 EXE/APK 或部署网页端后，才会在安装包 / 线上版本中生效",
+      ],
+    },
+    {
+      version: "v2.61.5",
+      date: "2026-11-22",
+      type: "patch",
+      title:
+        "修复定时任务卡死：IndexedDB 事务挂起导致「连接失败→自动刷新 Token」永久等待，整轮任务只能等 240 分钟总超时才结束；同时新增 IndexedDB 全操作超时、URL 刷新 fetch 超时与 15 分钟卡死看门狗",
       features: [],
       fixes: [
+        "**修复「十殿阎罗第 8 关全员出战、BOSS 没打死却被判定为通关」**：`_parseRoomInfo` 收到 `curMonsterCfgId = 0` 时，旧逻辑只校验「第 8 关本轮出战过」就直接置 `_level8ClearedByServer = true`；而服务器在**全员阵亡 / BOSS 未击杀 / 战斗超时被结算**时同样会把 `curMonsterCfgId` 置 0，于是「打了但没打死」被当成通关，直接触发通关回调并解散房间。现改为结合最后一战胜负（`roomInfo.lastBattleData.result.isWin`）与第 8 关怪物血量双重确认：结算响应里只要还能看到 BOSS 血量 > 0 一律判未通关（此时 `isWin` 可能是上一场的历史结果），`isWin === false` 同样判未通关。新增 `_level8FailedByServer` 标记，主循环检测到后按「第8关挑战失败：BOSS 未被击杀」上报 `onError` 并结束本次挑战，房间由 `finally` 统一解散，不再误触发通关流程",
+        "**优化「十殿阎罗出战失败提示与换人逻辑」**：出战返回 `6100030` 时不再刷「出战失败: 服务器错误: 6100030 - 未知错误」，改为「<成员名> 当前成员阵亡无法出战，执行下一个成员」；该成员同时记入本关 `deadSkip` 名单，直接跳过（不进入 5 秒重试、不累计「连续出战失败」计数），循环立即挑选下一个成员继续出战",
+        "**修复「批量赠送功法残卷把『今日赠送次数已达上限』当成限流反复重试」**：`400312` / `12400080` 在任务里既被翻译成「赠送次数达到服务器每日上限」，又被放进可重试列表（`400312 || 400340 || 200020`），于是「今日已达上限」这种重跑也不会变的业务状态照样标记 `retryable`，等一轮 60 秒后整批账号再跑一遍、必然再次失败，日志里还会出现「待重试」。现已改为只有 `400340`（限流）与 `200020`（服务端瞬时异常）可重试；`400312` / `12400080` 在批次循环与顶层异常里都直接停止并提示「已达今日赠送上限（不重试）」，不再进入统一重试队列",
+        "**修复「定时任务某轮卡住不动，日志全停，必须等到 240 分钟『批量任务执行超时（240分钟）』才结束」**：任务链上其它环节都有超时（连接槽位 60s、等待连接 30s、连接锁 30s、关闭旧连接 5s、命令超时、批次间等待），唯独「连接失败 → `attemptTokenRefresh` → 读取 BIN」这一段没有任何超时。`idb` 的 `openDB` / `db.get` 在数据库被其它标签页 blocked、EXE（WebView2）锁屏或休眠后连接 terminated、存储设备唤醒失败等场景下会永久 pending，且不会 reject（`terminated()` 只写 `error.value`，不结束等待中的 Promise）。上层 `ensureConnection → processToken → Promise.all` 于是一层层等下去，整个任务只能靠外层 240 分钟总超时收尾；由于卡住期间没有任何日志/进度，15 分钟后还会先被 stale 检测判定为「异步链断裂」并释放互斥，导致后面的任务照常启动，日志交错，看起来像另一个任务超时",
+        "**修复「IndexedDB 操作可能永久挂起」**：`useIndexedDB` 的初始化、`openDB`、`get`、`put`、`getAllKeys`、`delete`、`clear`、`getAll` 全部加 15 秒硬超时；初始化超时后清空 `initPromise`，允许下次操作重新建连，不再永久卡在同一个悬挂 Promise 上。读取超时按原有约定返回 `null`、写入返回 `false`，调用方（含 Token 刷新、BIN 兜底读取）会走正常的失败分支而不是挂死",
+        "**修复「URL 导入账号刷新 Token 的 fetch 无超时」**：`attemptTokenRefresh` 里请求 `sourceUrl` 的 `fetch` 增加 15 秒 `AbortController` 超时，失败时抛出「URL请求超时或失败: ...」，不再出现源站半开连接把整个批量任务拖住的情况",
+        "**新增「定时任务卡死看门狗」**：任务执行外层除总时长超时外，再增加一个 30 秒轮询的静默检测——复用项目既有判据「连续 15 分钟既无进度推进、也无任何任务日志 = 异步链已断裂」，到点立即结束本轮任务并记录「任务卡死：连续 X 分钟无进度/日志（异步链断裂），已提前结束」，日志、任务记录与队列消费立刻继续往下走，不必再空等 4 小时；同时补掉总超时 Promise 在 race 提前结束后未被消费导致的未处理 Promise 拒绝",
+        "**注意**：以上改动需重新构建 EXE/APK 或部署网页端后，才会在安装包 / 线上版本中生效",
+      ],
+    },
+    {
+      version: "v2.61.4",
+      date: "2026-11-22",
+      type: "patch",
+      title:
+        "修复灵贝自动洗练多账号并行时卡片进度/灵贝停住不动、进度与游戏内活动对不上导致灵贝用超；恢复丢失的「十殿通关奖励领取」任务函数；「连接失败自动补跑」的强制刷新改为受「定时刷新页面」开关控制",
+      features: [],
+      fixes: [
+        "**修复「灵贝自动洗练多个账号同时执行时，某张卡片的进度和灵贝卡住不动（其它账号正常、日志还在滚）」**：卡片状态由 `syncPearlAccountStates()` 整体重建对象数组，而 `startPearlAccount()` 的 `onProgress` / `onShellChange` 闭包持有启动时那个对象——多账号并行时去点另一张卡的「激活」或切换金鱼，其流程收尾会再次调用 `syncPearlAccountStates()`，正在洗练的账号立刻「失联」，回调全部写进被丢弃的旧对象。现改为：洗练中的账号直接复用原对象、跳过会覆盖实时字段的重建；空闲账号同样改为原地 `Object.assign` 而不是换新对象；回调统一经 `liveState()` 取界面上最新的卡片对象，异常与收尾分支也一并处理",
+        "**修复「灵贝洗练进度与游戏内活动进度对应不上、会把灵贝用超」**：① 每轮额度 `roundAllowance` 原本在开始时算死，中途进度被服务端校正变大后仍按旧额度继续洗——现在循环顶部按 `200 - 当前进度` 与设置次数实时重算；② 洗练响应经常只带增量、不带背包 `items`，`getShellCount(role)` 一直停在开局数值，卡片上「进度在涨、灵贝不动」，判断「灵贝是否用完」也永远判不到——现在每手成功后若服务端没给新值就本地预扣 1，给了就用服务端值，领邮件补充后同步真实值；③ 进度推进改为与 `role.statistics['wa:pearl']`（累计值取余换算本轮）取较大值对齐；④ 每 3 手主动按 `activity_get` 校准一次进度（与游戏内官方脚本同频），偏差会打印「进度按活动数据校准：X/200 → Y/200」；⑤ 每次开始洗练前不再只信界面缓存，连上账号后先按活动数据核对一次本轮进度，校准成功才作为本次起点，避免洗练内部重复查询",
+        "**修复「十殿通关奖励领取」手动/定时执行直接失败，提示『任务函数不存在: store.nightmare_take_kill_award』**：`src/utils/batch/tasksStore.js` 中该任务实现整段丢失（与上次 `tasksTower.js` 被覆盖属同类问题），而 `taskModuleRegistry.js`、`constants.js`、`NightmareTab.vue` 仍在引用它，懒加载只取到 `undefined`。已按历史提交 `c3c7323` 还原完整实现（1-8 关逐关调用 `nightmare_takekillaward`、`6100080` 视为该关已领取、`200020` 视为该关未通关且不记失败、`400340/200750/11800010/请求超时` 走账号级重试、分批并发 + 批次间等待 + 模块延迟，重试参数读「高级配置」），并补回缺失的 `awaitBatchInterval` 导入与 `createTasksStore()` 导出项；顺带核对了注册表里全部 117 个任务名在各模块中的定义，无其它缺失",
+        "**「连接失败自动补跑」不再无视设置强制刷新页面**：原实现在定时任务整轮结束、存在连接失败账号时会写补跑计划后 1.5 秒直接 `window.location.reload()`，完全不看「定时刷新页面」开关，也不走刷新安全检查——即便关闭定时刷新、间隔设为 1440 分钟，任务一结束页面照样刷新。现改为受 `enableRefresh` 控制：开关关闭时不刷新，补跑计划写好后直接在当前页由 `resumeSingleRetryPlan()` 接管（冷却倒计时、跨标签页认领、任务避让、补跑轮数上限均保留），并返回 `false` 让队列照常消费，等占用释放后补跑再接手",
+        "**「更新服务」过期不再只是弹窗提示，改为强制拦截、续费后才能继续使用**：旧逻辑启动时判断到过期只弹一个 5 分钟后自动关闭、带「稍后再说」按钮的提醒框，关掉后功能一切照常（`isUpdateServiceActive()` 全项目只有定义、没有任何调用点），等于没有门禁。现改为：① 已过期即进入强制续费模式——弹窗关闭按钮 / 点遮罩 / ESC 全部禁用，不自动消失，隐藏「稍后再说」，顶部显示「已停止使用」警示，遮罩挡住整个界面；② 新增本地到期巡检（30 秒一次，只读 `localStorage` 不发请求），运行中到期也会在 30 秒内被拦住；③ 仅「距到期不足 1 天」保留一次性提醒、不拦截；④ 续费成功或回源发现已续期，立即解除拦截恢复使用；⑤ 低版本（< v2.60.0，`updateServiceRequired = false`）维持原有「仅激活码」判定，不受影响",
+        "**注意**：以上改动需重新构建 EXE/APK 或部署网页端后，才会在安装包 / 线上版本中生效",
+      ],
+    },
+    {
+      version: "v2.61.3",
+      date: "2026-11-20",
+      type: "minor",
+      title:
+        "新增「QQ 扫码登录」导入（ptlogin2 出码/轮询 → comb-login 换 combUser → BIN 全链路，含粘贴 combUser 与本地/线上代理 Cookie 罐）；修复定时任务结束后推图「提示恢复、实际未恢复」；修复「暑期战令换皮」手动执行全部失败",
+      features: [
+        "**新增「QQ 扫码登录」导入**：导入页新增「QQ扫码」页签，支持「扫码登录」与「粘贴 combUser」两种模式，读取角色列表后按命名模板批量添加，导入后与微信/应用宝扫码一致（BIN 存 IndexedDB、可自动刷新）",
+        "**协议层**：新增 `src/utils/qqOAuth.ts`（ptlogin2 纯函数：`hash33`、`ptqrshow` 出码、`ptqrlogin` 轮询、`ptuiCB` 状态解析、Cookie 合并、graph 换 code）与 `src/utils/qqLogin.ts`（QQ 渠道参数 4 组候选自动轮换、`loginByCode` 复用 `hortorLogin.ts` 的 `encodePayload`、`combUserToBin`、粘贴内容三种形态解析）。扫码确认后先直取跳转地址里的 code，取不到再走 graph 代理兜底",
+        "**代理与 Cookie 罐**：`worker.js` 新增 `/api/ptlogin2`、`/api/graph` 两条代理；上游 `Set-Cookie` 带 `Domain=*.qq.com` 浏览器存不住，故由代理收进 `x-qq-cookie` 响应头交前端保管，下次请求用 `__cookies` 查询参数带回翻成 `Cookie` 头。`vite.config.js` 同步新增本地 dev 代理插件（同样的 Cookie 罐 + graph manual 重定向），本地 `npm run dev` 不再 404",
+        "**tokenStore**：`importMethod` 新增 `qqQrcode`，纳入「长期有效/可自动刷新」判断、过期清理与批量刷新列表",
+        "**使用前提**：ptlogin2/graph 依赖代理转手 Cookie，网页版开箱即用；EXE/APK 无本地代理，需配置 `VITE_API_PROXY_URL` 指向已部署的 Worker。咸鱼之王的 QQ 互联 AppID 未随包内置，需在「高级配置」填写 `AppID`/`daid`（未填时会套用 QQ音乐预设，仅用于验证出码→轮询→换 code 机制是否通）",
+      ],
+      fixes: [
+        "**修复定时任务结束后推图「提示恢复、实际未恢复」**：原恢复逻辑只清除 `window._pausePushRequested` 暂停标记并打印「N 个推图账号恢复」，既没有真正重启已经退出的推图循环（`waitIfScheduledBusy` 是 while 等待，循环一旦退出清标记救不回来），统计又用了定时任务开始时的账号快照 `_pausedPushIds`，导致日志永远显示全部恢复。现按 `window._pt[id].running` 区分「仍在等待」与「已退出」：前者清标记后自动重连继续，后者主动调用 `window._bpStartOne(id)` 重新拉起；拉起前复位残留的 `shouldStop`，避免刚启动的 pushLoop 立刻再次退出；用户手动停止（`stopFlag`）或已从推图列表移除的账号不重启；日志按真实数量输出「X 个自动恢复，Y 个重新拉起」，推图模块未就绪时明确告警",
         "**修复「暑期战令换皮」手动执行 19 个账号全部失败，提示『任务函数不存在：tower.batchSummerWarOrder』**：`src/utils/batch/tasksTower.js` 在 11-15 20:48 被一批文件整体覆盖时回退到了不含该任务实现的旧版（3080 行），而 `constants.js` / `taskModuleRegistry.js` 仍是新版、仍把 `batchSummerWarOrder` 注册在 `tower` 模块下。懒加载执行到 `lazyFn('tower', 'batchSummerWarOrder')` 时取不到函数，所以在「取函数」阶段就直接抛错——报错发生在并发执行之前，因此 19 个账号无一例外全部失败，日志显示「成功 0，失败 19」",
         "**恢复方式**：从编辑器本地历史取回覆盖前的最后一个快照（11-14 23:09:07，3824 行），比对确认与覆盖后的工作区版本之间是「**859 行新增、0 行删除**」的纯增量关系，据此恢复不会丢任何现有代码；恢复后 `batchSummerWarOrder` 定义与 `createTasksTower()` 返回对象中的导出都已就位，lint 通过。同时核对了同批被覆盖的另外 9 个文件（`hortorLogin.ts`、`public/game.html`、`public/game/patch.js`、`nightmareAutoBattle.js`、`changelogStore.js` 等），客户端身份对齐、十殿阎罗修复等改动均未丢失",
         "**顺带保留上一轮修复**：恢复的版本已包含「未探测到活动时不再误判为连接问题」的改动——跳过时置 `completed` 并消费遗留的超时记录，只有探测过程真的遇到超时/断线才保留 `failed` 进入补跑，避免账号在无活动时被反复补跑、重复探测",

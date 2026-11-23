@@ -3158,41 +3158,66 @@ const jumpGame = async () => {
       //   2) 本地代理的 XHR/fetch/WS Hook 必须以 initialization_script 形式在页面
       //      脚本执行前注入，事后 eval() 时游戏第一条请求早已发出。
       const windowLabel = `game-${token.id.replace(/[^a-zA-Z0-9]/g, '')}-${Date.now()}`;
-      let createdByRust = false;
-      try {
-        await invoke('open_game_window', {
-          label: windowLabel,
-          url: gameUrl,
-          title: `${token.name} - 游戏界面`,
-          width: 420,
-          height: 750,
-        });
-        createdByRust = true;
-      } catch (tauriErr) {
-        console.warn('[jumpGame] Rust 建窗失败，回退前端建窗:', tauriErr);
+      const winTitle = `${token.name} - 游戏界面`;
+      let created = false;
+      let lastError = '';
+
+      // 路径 1：Rust 建窗（UA 与初始化脚本都能保证）。
+      //   Windows/WebView2 建窗存在偶发失败：game-window.log 里表现为只有「创建窗口」、
+      //   没有后续 page_load，窗口不出现。失败后等待 400ms 重试一次，多数偶发可自愈。
+      for (let attempt = 0; attempt < 2 && !created; attempt += 1) {
+        try {
+          if (attempt > 0) await new Promise((r) => setTimeout(r, 400));
+          await invoke('open_game_window', {
+            label: attempt === 0 ? windowLabel : `${windowLabel}-r`,
+            url: gameUrl,
+            title: winTitle,
+            width: 420,
+            height: 750,
+          });
+          created = true;
+        } catch (tauriErr) {
+          lastError = tauriErr?.message || String(tauriErr);
+          console.warn(`[jumpGame] Rust 建窗失败（第 ${attempt + 1} 次）:`, tauriErr);
+        }
       }
 
-      if (!createdByRust) {
-        // 回退路径：至少保证 UA 生效（代理 Hook 注入不到，请求头只能部分伪装）
+      // 路径 2：前端建窗（UA 生效，但初始化脚本注入不到）
+      if (!created) {
         try {
-          const webview = new WebviewWindow(windowLabel, {
+          const webview = new WebviewWindow(`${windowLabel}-f`, {
             url: gameUrl,
-            title: `${token.name} - 游戏界面`,
+            title: winTitle,
             width: 420,
             height: 750,
             resizable: true,
             center: true,
             userAgent: WX_MINI_1_UA,
           });
+          created = true;
           webview.once('tauri://error', (e) => {
-            console.error('[jumpGame] Tauri窗口创建失败:', e);
-            window.open(gameUrl, '_blank', 'width=420,height=750');
+            console.error('[jumpGame] 前端建窗失败:', e);
+            message.error(`${token.name}: 游戏窗口创建失败，请重启程序后重试`);
           });
         } catch (e2) {
-          console.warn('[jumpGame] Tauri窗口创建异常:', e2);
-          const fallbackWin = window.open(gameUrl, '_blank', 'width=420,height=750,popup=yes');
-          if (fallbackWin) { fallbackWin.focus(); registerGameWindow(token.id, token.name, fallbackWin); }
+          lastError = e2?.message || String(e2);
+          console.warn('[jumpGame] 前端建窗异常:', e2);
         }
+      }
+
+      // 路径 3：window.open 兜底
+      if (!created) {
+        const fallbackWin = window.open(gameUrl, '_blank', 'width=420,height=750,popup=yes');
+        if (fallbackWin) {
+          fallbackWin.focus();
+          registerGameWindow(token.id, token.name, fallbackWin);
+          created = true;
+        }
+      }
+
+      // 三条路都失败时明确报错（原先会继续打印「游戏界面已打开」，属于假成功）
+      if (!created) {
+        throw new Error(`无法创建游戏窗口${lastError ? `（${lastError}）` : ''}`);
       }
     } else {
       // 浏览器环境: 直接 window.open

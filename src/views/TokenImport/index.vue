@@ -79,18 +79,20 @@
         class="token-import-modal"
         preset="card"
         closable
-        style="width: 40rem; max-width: 92vw"
+        style="max-height: 90vh"
+        content-style="flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 0 16px 16px;"
+        header-style="padding: 12px 16px 10px;"
         v-model:show="showImportForm"
       >
         <template #header>
-          <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
-            <h2 style="margin: 0; display: flex; align-items: center; gap: 6px; white-space: nowrap;">
+          <div class="import-modal-header">
+            <h2 class="import-modal-title">
               <NIcon>
                 <Add></Add>
               </NIcon>
               添加游戏Token
             </h2>
-            <div style="display: flex; align-items: center; gap: 8px; flex-shrink: 0;">
+            <div class="import-modal-actions">
               <n-button size="small" quaternary type="primary" title="从全量配置文件恢复账号与任务配置" @click="handleFullConfigImport">
                 <template #icon>
                   <n-icon><DownloadOutline /></n-icon>
@@ -106,8 +108,9 @@
             </div>
           </div>
         </template>
-        <div class="card-header">
-          <!-- 导入方式选择 -->
+
+        <!-- 导入方式：桌面换行居中，窄屏横向滚动（吸顶，切换方式时不用来回滚） -->
+        <div class="import-method-bar">
           <n-radio-group
             class="import-method-tabs"
             size="small"
@@ -116,14 +119,24 @@
             <n-radio-button value="wxQrcode">微信扫码</n-radio-button>
             <n-radio-button value="phone">手机号</n-radio-button>
             <n-radio-button value="yybQrcode">应用宝扫码</n-radio-button>
+            <n-radio-button v-if="qqScanEnabled" value="qqQrcode">QQ扫码</n-radio-button>
+            <n-radio-button value="douyinQrcode">抖音扫码</n-radio-button>
             <n-radio-button value="bin">BIN多角色</n-radio-button>
             <n-radio-button value="singlebin">BIN单角色</n-radio-button>
             <n-radio-button value="manual">手动输入</n-radio-button>
             <n-radio-button value="url">URL获取</n-radio-button>
           </n-radio-group>
         </div>
-        <div class="card-body">
+
+        <!-- 导入设置：分组 / 定时任务 / BIN 缓存统一归到一张浅底卡片里 -->
+        <section class="import-settings">
+          <div class="import-settings-head">
+            <span class="import-settings-title">导入设置</span>
+            <span class="import-settings-sub">对本次导入的所有账号生效</span>
+          </div>
+
           <ClearBinCacheButton />
+
           <div v-if="importGroupOptions.length > 0" class="import-group-row">
             <span class="import-group-label">导入后加入分组</span>
             <n-select
@@ -137,6 +150,7 @@
               placeholder="可选：勾选后，本次导入的账号会自动加入这些分组"
             />
           </div>
+
           <div v-if="importTaskOptions.length > 0" class="import-task-row">
             <div class="import-task-head">
               <span class="import-group-label">导入后加入定时任务</span>
@@ -181,6 +195,10 @@
               </span>
             </template>
           </div>
+        </section>
+
+        <!-- 当前导入方式的表单 -->
+        <section class="import-form-area">
           <ManualTokenForm
             v-if="importMethod === 'manual'"
             @cancel="() => (showImportForm = false)"
@@ -207,6 +225,16 @@
             @ok="handleImportOk"
             @switch-wx="() => (importMethod = 'wxQrcode')"
           ></YybQrcodeForm>
+          <QqImportForm
+            v-if="qqScanEnabled && importMethod === 'qqQrcode'"
+            @cancel="() => (showImportForm = false)"
+            @ok="handleImportOk"
+          ></QqImportForm>
+          <DouyinImportForm
+            v-if="importMethod === 'douyinQrcode'"
+            @cancel="() => (showImportForm = false)"
+            @ok="handleImportOk"
+          ></DouyinImportForm>
           <BinTokenForm
             v-if="importMethod === 'bin'"
             @cancel="() => (showImportForm = false)"
@@ -217,7 +245,7 @@
             @cancel="() => (showImportForm = false)"
             @ok="handleImportOk"
           ></single-bin-token-form>
-        </div>
+        </section>
       </n-modal>
 
       <!-- Token列表 -->
@@ -460,7 +488,7 @@
                       token.importMethod === 'url'
                         || token.importMethod === 'bin'
                         || token.importMethod === 'wxQrcode'
-                        || token.importMethod === 'yybQrcode' || token.importMethod === 'phone'
+                        || token.importMethod === 'yybQrcode' || token.importMethod === 'phone' || token.importMethod === 'qqQrcode' || token.importMethod === 'douyinQrcode'
                         || token.upgradedToPermanent
                         ? 'success'
                         : 'warning'
@@ -470,7 +498,7 @@
                       token.importMethod === "url"
                         || token.importMethod === "bin"
                         || token.importMethod === "wxQrcode"
-                        || token.importMethod === "yybQrcode" || token.importMethod === "phone"
+                        || token.importMethod === "yybQrcode" || token.importMethod === "phone" || token.importMethod === "qqQrcode" || token.importMethod === "douyinQrcode"
                         || token.upgradedToPermanent
                         ? "长期有效"
                         : "临时存储"
@@ -485,7 +513,7 @@
                       token.importMethod === 'url'
                       || token.importMethod === 'bin'
                       || token.importMethod === 'wxQrcode'
-                      || token.importMethod === 'yybQrcode' || token.importMethod === 'phone'
+                      || token.importMethod === 'yybQrcode' || token.importMethod === 'phone' || token.importMethod === 'qqQrcode' || token.importMethod === 'douyinQrcode'
                       || token.upgradedToPermanent
                     )
                   "
@@ -609,13 +637,13 @@
             <div class="item-right">
               <n-tag
                 size="small"
-                :type="token.importMethod === 'url' || token.importMethod === 'bin' || token.importMethod === 'wxQrcode' || token.importMethod === 'yybQrcode' || token.importMethod === 'phone' || token.upgradedToPermanent ? 'success' : 'warning'"
+                :type="token.importMethod === 'url' || token.importMethod === 'bin' || token.importMethod === 'wxQrcode' || token.importMethod === 'yybQrcode' || token.importMethod === 'phone' || token.importMethod === 'qqQrcode' || token.importMethod === 'douyinQrcode' || token.upgradedToPermanent ? 'success' : 'warning'"
                 round
               >
-                {{ token.importMethod === "url" || token.importMethod === "bin" || token.importMethod === "wxQrcode" || token.importMethod === "yybQrcode" || token.importMethod === "phone" || token.upgradedToPermanent ? "长期" : "临时" }}
+                {{ token.importMethod === "url" || token.importMethod === "bin" || token.importMethod === "wxQrcode" || token.importMethod === "yybQrcode" || token.importMethod === "phone" || token.importMethod === "qqQrcode" || token.importMethod === "douyinQrcode" || token.upgradedToPermanent ? "长期" : "临时" }}
               </n-tag>
               <n-button
-                v-if="!(token.importMethod === 'url' || token.importMethod === 'bin' || token.importMethod === 'wxQrcode' || token.importMethod === 'yybQrcode' || token.importMethod === 'phone' || token.upgradedToPermanent)"
+                v-if="!(token.importMethod === 'url' || token.importMethod === 'bin' || token.importMethod === 'wxQrcode' || token.importMethod === 'yybQrcode' || token.importMethod === 'phone' || token.importMethod === 'qqQrcode' || token.importMethod === 'douyinQrcode' || token.upgradedToPermanent)"
                 ghost
                 size="tiny"
                 type="success"
@@ -734,6 +762,8 @@ import singleBinTokenForm from "./singlebin.vue";
 import WxQrcodeForm from "./wxqrcode.vue";
 import YybQrcodeForm from "./yybqrcode.vue";
 import PhoneTokenForm from "./phone.vue";
+import QqImportForm from "./QqImportForm.vue";
+import DouyinImportForm from "./DouyinImportForm.vue";
 
 import { selectedTokenId, tokenGroups, useTokenStore } from "@/stores/tokenStore";
 import {
@@ -790,6 +820,10 @@ const urlFormRef = ref(null);
 const editFormRef = ref(null);
 const editingToken = ref(null);
 const importMethod = ref("singlebin");
+
+// QQ 扫码依赖外部授权服务（签名器只支持 linux/amd64），未部署前先隐藏入口。
+// 恢复：把该常量改回 true，并确保中继已配置 QQ_SCAN_API_URL / QQ_SCAN_API_SECRET。
+const qqScanEnabled = false;
 
 // ===== 导入时选择分组：导入成功后自动把本次新增的账号加入所选分组 =====
 const importGroupIds = ref([]);
@@ -1226,6 +1260,8 @@ const refreshToken = async (token) => {
       token.importMethod === "wxQrcode"
       || token.importMethod === "bin"
       || token.importMethod === "phone"
+      || token.importMethod === "qqQrcode"
+      || token.importMethod === "douyinQrcode"
     ) {
       let userToken = await getArrayBuffer(token.id);
       let usedOldKey = false;
@@ -1790,7 +1826,9 @@ const refreshAllTokens = async () => {
       || token.importMethod === "wxQrcode"
       || token.importMethod === "yybQrcode"
       || token.importMethod === "bin"
-      || token.importMethod === "phone",
+      || token.importMethod === "phone"
+      || token.importMethod === "qqQrcode"
+      || token.importMethod === "douyinQrcode",
   );
   const manualTokens = tokenStore.gameTokens.filter(
     (token) => token.importMethod === "manual",
@@ -2884,11 +2922,112 @@ onMounted(async () => {
   margin-left: 2px;
 }
 
-.card-header {
+/* ===== 添加 Token 弹窗布局（自适应：桌面居中卡片 / 手机全宽可滚动） ===== */
+.import-modal-header {
   display: flex;
+  align-items: center;
   justify-content: space-between;
-  align-items: flex-start;
-  margin-bottom: var(--spacing-md);
+  gap: 8px 12px;
+  flex-wrap: wrap;
+}
+
+.import-modal-title {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 16px;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.import-modal-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+/* 导入方式：吸顶，桌面居中换行；窄屏横向滚动（不撑高弹窗） */
+.import-method-bar {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  margin: 0 -16px 12px;
+  padding: 2px 16px 10px;
+  background: var(--n-card-color, var(--bg-primary));
+  border-bottom: 1px solid var(--n-divider-color, rgba(128, 128, 128, 0.16));
+}
+
+.import-method-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px;
+}
+
+.import-method-tabs :deep(.n-radio-button) {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  font-size: 13px;
+  padding: 0 10px;
+}
+
+/* 导入设置：分组 / 定时任务 / BIN 缓存归到同一张浅底卡片 */
+.import-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  margin-bottom: 14px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--n-divider-color, rgba(128, 128, 128, 0.14));
+  border-radius: 10px;
+}
+
+.import-settings-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.import-settings-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.import-settings-sub {
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+
+.import-form-area {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* BIN 缓存提示块自带橙色底，嵌进设置卡片后去掉多余外边距即可 */
+.import-settings :deep(.clear-bin-cache) {
+  margin-bottom: 0;
+}
+
+@media (max-width: 640px) {
+  .import-modal-actions :deep(.n-button) {
+    font-size: 12px;
+  }
+
+  .import-task-head-right {
+    margin-left: 0;
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .import-task-list {
+    max-height: 104px;
+  }
 }
 
 .token-info {
@@ -2916,20 +3055,16 @@ onMounted(async () => {
   border-radius: var(--border-radius-small);
 }
 
-.card-body {
-  margin-bottom: var(--spacing-md);
-}
-
-/* 导入时选择分组 */
+/* 导入时选择分组（已并入「导入设置」卡片，不再自带背景） */
 .import-group-row {
   display: flex;
   align-items: center;
-  gap: var(--spacing-sm);
+  gap: 8px 10px;
   flex-wrap: wrap;
-  padding: var(--spacing-sm) var(--spacing-md);
-  margin-bottom: var(--spacing-md);
-  background: var(--bg-tertiary);
-  border-radius: var(--border-radius-small);
+  padding: 0;
+  margin: 0;
+  background: transparent;
+  border-radius: 0;
 }
 
 .import-group-label {
@@ -2939,15 +3074,15 @@ onMounted(async () => {
 }
 
 .import-group-select {
-  flex: 1 1 260px;
-  min-width: 220px;
+  flex: 1 1 240px;
+  min-width: 180px;
 }
 
 .import-task-row {
-  padding: var(--spacing-sm) var(--spacing-md);
-  margin-bottom: var(--spacing-md);
-  background: var(--bg-tertiary);
-  border-radius: var(--border-radius-small);
+  padding: 0;
+  margin: 0;
+  background: transparent;
+  border-radius: 0;
 }
 
 .import-task-head {
@@ -3423,13 +3558,18 @@ onMounted(async () => {
   background: linear-gradient(135deg, #667eea 0%, #764ba2 100%) !important;
 }
 
-/* 弹窗移动端自适应（Naive UI：class 直接应用在 .n-modal 卡片元素上） */
+/* 弹窗自适应（Naive UI：class 直接应用在 .n-modal 卡片元素上）
+ * 桌面：最宽 920px 居中卡片；窄窗口/手机：贴边留白、高度不超 90vh，内容区自己滚。
+ * 内边距只由模板的 header-style / content-style 提供，这里不再覆盖，
+ * 否则吸顶的「导入方式」栏负边距会对不齐。
+ */
 :global(.n-modal.token-import-modal) {
-  width: 44rem !important;
+  width: 920px !important;
   max-width: calc(100vw - 32px) !important;
-  max-height: calc(100vh - 48px);
   display: flex;
   flex-direction: column;
+  border-radius: 12px;
+  overflow: hidden;
   z-index: 9999;
   -webkit-tap-highlight-color: transparent;
 }
@@ -3449,16 +3589,7 @@ onMounted(async () => {
 
 @media (max-width: 600px) {
   :global(.n-modal.token-import-modal) {
-    width: calc(100vw - 16px) !important;
-  }
-
-  :global(.n-modal.token-import-modal .n-card-header) {
-    padding: 12px 16px !important;
-  }
-
-  :global(.n-modal.token-import-modal .n-card__content) {
-    max-height: calc(100vh - 120px) !important;
-    padding: 12px 16px !important;
+    width: calc(100vw - 12px) !important;
   }
 }
 

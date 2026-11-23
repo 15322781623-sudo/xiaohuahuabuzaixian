@@ -93,7 +93,17 @@
           </a-form-item>
           <a-form-item label="开发者模式">
             <n-switch v-model:value="isDevMode"></n-switch>
-            <template #extra> 开启后显示移动端调试控制台，可查看日志/网络/存储等数据（需联网加载） </template>
+            <template #extra>
+              开启后显示移动端调试控制台，可查看日志/网络/存储等数据（已内置，无需联网）
+              <span v-if="devModeStatus === 'loading'"> 加载中… </span>
+              <span v-else-if="devModeStatus === 'error'" style="color: var(--error-color)">
+                加载失败，请关闭后重新打开
+              </span>
+            </template>
+          </a-form-item>
+          <a-form-item label="游戏窗口调试">
+            <n-switch :value="gameDebugEnabled" @update:value="toggleGameDebug"></n-switch>
+            <template #extra> 开启后游戏窗口右下角出现「调」按钮，可查看 SDK 自检与业务请求（含请求参数/响应数据，点击条目展开；贴图资源已过滤），已打开的游戏窗口实时生效 </template>
           </a-form-item>
           <a-form-item v-if="isTauriEnv" label="桌面端 DevTools">
             <n-switch
@@ -238,7 +248,19 @@ const preferences = reactive({
 const { pageStates: redirectPageStates, seconds: autoRedirectSeconds, startPage: defaultStartPage, togglePage: toggleRedirectPage, saveSeconds: saveRedirectSeconds, saveStartPage: saveDefaultStartPage } = useAutoRedirectSettings();
 
 // 开发者模式（eruda 移动端控制台）
-const { isDevMode } = useDeveloperMode();
+const { isDevMode, devModeStatus } = useDeveloperMode();
+
+// 游戏窗口调试面板开关：读写 localStorage.__game_debug__，
+// 游戏页 debug-panel.js 通过同源 storage 事件实时响应（已打开的游戏窗口无需刷新）
+const GAME_DEBUG_KEY = "__game_debug__";
+const gameDebugEnabled = ref(localStorage.getItem(GAME_DEBUG_KEY) === "1");
+const toggleGameDebug = (on) => {
+  gameDebugEnabled.value = on;
+  try {
+    if (on) localStorage.setItem(GAME_DEBUG_KEY, "1");
+    else localStorage.removeItem(GAME_DEBUG_KEY);
+  } catch (e) {}
+};
 
 // 桌面端（EXE）DevTools 开关：默认关闭，持久化在 app_data/devtools-enabled
 const isTauriEnv = (() => {

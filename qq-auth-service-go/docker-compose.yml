@@ -1,0 +1,44 @@
+# QQ 扫码授权服务（Go）+ 签名器
+#
+# 签名器 qq-sign-worker 只支持 linux/amd64，宿主机若是 arm64（如部分云主机/NAS）
+# 也必须用 --platform linux/amd64 走 QEMU 模拟，否则启动即 SIGNER_NOT_READY。
+#
+# 用法：
+#   1) 把下列三个宿主机路径改成本机实际位置（或在同级 .env 里覆盖）：
+#        QQ_SIGN_WORKER_FILE  worker 可执行文件（linux/amd64，需可执行）
+#        QQ_SIGN_PROGRAMS     programs.json（签名字节码，只读）
+#        QQ_SIGN_STATE_HOST   签名器状态目录（可写）
+#   2) 设置 API 密钥：export QQ_SCAN_API_SECRET=xxx（或写入 .env）
+#   3) docker compose up -d --build
+#   4) curl http://127.0.0.1:8787/health
+
+services:
+  qq-auth-go:
+    build:
+      context: .
+    image: qq-auth-go:latest
+    platform: linux/amd64
+    container_name: qq-auth-go
+    restart: unless-stopped
+    ports:
+      - "${QQ_AUTH_PORT:-8787}:8787"
+    environment:
+      PORT: 8787
+      # 必填：与中继（Node 端 qqauth 客户端）配置的密钥保持一致
+      QQ_SCAN_API_SECRET: "${QQ_SCAN_API_SECRET:?请先设置 QQ_SCAN_API_SECRET}"
+      QQ_SIGN_WORKER_BIN: /opt/qq-sign-go/qq-sign-worker
+      QQ_SIGN_RUNTIME_DIR: /opt/qq-runtime
+      QQ_SIGN_STATE_DIR: /opt/qq-state
+    volumes:
+      # worker 二进制：必须 linux/amd64，宿主上先 chmod +x
+      - "${QQ_SIGN_WORKER_FILE:-./runtime/qq-sign-worker}:/opt/qq-sign-go/qq-sign-worker:ro"
+      # 签名字节码
+      - "${QQ_SIGN_PROGRAMS:-./runtime/programs.json}:/opt/qq-runtime/programs.json:ro"
+      # 签名器状态目录，必须可写
+      - "${QQ_SIGN_STATE_HOST:-./runtime/state}:/opt/qq-state"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8787/health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 5s
+      retries: 3

@@ -37126,7 +37126,7 @@ window.__require = function e(t, n, r) { function o(a, s, c) { if (!n[a]) { if (
     "version-ext": [function(e, t) {
         "use strict";
         cc._RF.push(t, "79179+xOa5NopaRFJzCLMzJ", "version-ext"),
-        globalThis.CODE_VERSION = "1.90.3",
+        globalThis.CODE_VERSION = "2.54.2",
         globalThis.BATTLE_VERSION = "7f91491b47",
         cc._RF.pop()
     }

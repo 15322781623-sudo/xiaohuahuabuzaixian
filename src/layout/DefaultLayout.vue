@@ -357,7 +357,11 @@
       style="max-width: 460px;"
       :closable="false"
       :mask-closable="false"
+      :close-on-esc="false"
     >
+      <p v-if="renewForced" style="margin: 0 0 10px; padding: 8px 10px; border-radius: 4px; background: #fff1f0; color: #d03050; font-size: 13px;">
+        ⛔ 更新服务已过期，当前版本已停止使用。请先完成续费，续费成功后自动恢复。
+      </p>
       <p style="margin: 0 0 8px;">
         <template v-if="renewDialogExpired">
           当前<span v-if="updateServiceRequired">新</span>版本需要有效的「更新服务」才能继续使用。
@@ -382,7 +386,10 @@
         <n-button type="primary" size="small" :loading="renewing" @click="submitRenew">兑换续费</n-button>
       </div>
       <template #footer>
-        <n-button size="small" quaternary @click="closeRenewDialog">稍后再说</n-button>
+        <div v-if="renewForced" style="font-size: 12px; color: #999; text-align: center;">
+          请完成续费后继续使用（激活码保持不变）
+        </div>
+        <n-button v-else size="small" quaternary @click="closeRenewDialog">稍后再说</n-button>
       </template>
     </n-modal>
   </div>
@@ -826,6 +833,8 @@ const showRenewRequiredDialog = ref(false);
 const renewCode = ref('');
 const renewing = ref(false);
 const updateServiceRequired = ref(getUpdateServiceInfo().required);
+// ✅ 已过期 → 强制续费模式：弹窗不可关闭、不自动消失，遮罩挡住整个界面，续费成功后才能继续使用
+const renewForced = ref(false);
 
 // 弹窗区分「即将到期（1 天内）」与「已过期」两种状态，避免有效期内也显示“已过期”字样
 const renewDialogExpired = ref(true);
@@ -846,18 +855,22 @@ let renewAutoCloseTimer = null;
 const clearRenewTimer = () => {
   if (renewAutoCloseTimer) { clearTimeout(renewAutoCloseTimer); renewAutoCloseTimer = null; }
 };
-const openRenewDialog = (expireAt) => {
+const openRenewDialog = (expireAt, options = {}) => {
   renewDialogExpireAt.value = expireAt || null;
   const t = expireAt ? new Date(expireAt).getTime() : NaN;
   renewDialogExpired.value = !(t > Date.now()); // 无有效到期时间也按已过期处理
+  // 已过期（或调用方显式要求）→ 强制模式：不自动关闭，也不能「稍后再说」
+  renewForced.value = options.forced === true || renewDialogExpired.value;
   showRenewRequiredDialog.value = true;
   clearRenewTimer();
+  if (renewForced.value) return;
   renewAutoCloseTimer = setTimeout(() => {
     showRenewRequiredDialog.value = false;
     renewAutoCloseTimer = null;
   }, RENEW_AUTO_CLOSE_MS);
 };
 const closeRenewDialog = () => {
+  if (renewForced.value) return; // 强制续费期间不允许关闭
   showRenewRequiredDialog.value = false;
   clearRenewTimer();
 };
@@ -875,15 +888,54 @@ const checkRenewRequired = async () => {
     try { await resolveDeviceCardKey({ silent: true }); } catch { /* 离线则用本地 */ }
     const us = getUpdateServiceInfo();
     updateServiceRequired.value = us.required;
+    // 低版本（< v2.60.0）不要求更新服务：保持原有「仅激活码」判定，不做拦截
+    if (!us.required) return;
     if (!us.expireAt) return;
     const ms = new Date(us.expireAt).getTime() - Date.now();
     if (isNaN(ms)) return;
     const ONE_DAY = 24 * 60 * 60 * 1000;
-    // ✅ 仅「已过期」或「距到期不足 1 天」才提示；有效期内（>1 天）绝不弹
-    if (ms > ONE_DAY) return;
-    if (renewPromptShownThisSession) return;
-    renewPromptShownThisSession = true;
-    openRenewDialog(us.expireAt);
+    if (ms > ONE_DAY) {
+      // 仍在有效期内（例如刚续费成功 / 服务端已续期）→ 解除强制拦截
+      if (renewForced.value) {
+        renewForced.value = false;
+        showRenewRequiredDialog.value = false;
+        clearRenewTimer();
+      }
+      return;
+    }
+    // ✅ 距到期不足 1 天：只弹一次提醒，不拦截
+    if (ms > 0) {
+      if (renewPromptShownThisSession || renewForced.value) return;
+      renewPromptShownThisSession = true;
+      openRenewDialog(us.expireAt, { forced: false });
+      return;
+    }
+    // ✅ 已过期：强制拦截（不受「本次会话只提醒一次」限制），续费成功前一直挡住界面
+    openRenewDialog(us.expireAt, { forced: true });
+  } catch { /* ignore */ }
+};
+
+// 本地到期巡检：只读 localStorage 判断，不发请求；运行中「进入最后 1 天」与「到期」都能被及时发现
+const RENEW_ENFORCE_INTERVAL_MS = 30 * 1000;
+const RENEW_REMIND_WINDOW_MS = 24 * 60 * 60 * 1000; // 只在最后 1 天内提醒续费
+const enforceUpdateServiceLocal = () => {
+  try {
+    const us = getUpdateServiceInfo();
+    updateServiceRequired.value = us.required;
+    if (!us.required || !us.expireAt) return;
+    const ms = new Date(us.expireAt).getTime() - Date.now();
+    if (isNaN(ms)) return;
+    // ① 已到期 → 强制续费窗口（不可关闭，续费成功才能继续使用）
+    if (ms <= 0) {
+      if (renewForced.value && showRenewRequiredDialog.value) return; // 已在拦截中
+      openRenewDialog(us.expireAt, { forced: true });
+      return;
+    }
+    // ② 最后 1 天内 → 弹出一次续费提醒（不拦截）；超过 1 天不提醒
+    if (ms <= RENEW_REMIND_WINDOW_MS && !renewPromptShownThisSession && !renewForced.value) {
+      renewPromptShownThisSession = true;
+      openRenewDialog(us.expireAt, { forced: false });
+    }
   } catch { /* ignore */ }
 };
 
@@ -899,7 +951,10 @@ const submitRenew = async () => {
     const data = await redeemUpdateService(cardKey, renewCode.value);
     message.success(`兑换成功，已续费 ${data.plan === 'year' ? '1 年' : '1 个月'}，可以继续使用`);
     renewCode.value = '';
+    // 续费成功 → 解除强制拦截
+    renewForced.value = false;
     showRenewRequiredDialog.value = false;
+    clearRenewTimer();
     // 刷新激活码弹窗里的有效期显示（若已打开）
     try { await resolveDeviceCardKey({ silent: true }); } catch { /* ignore */ }
   } catch (e) {
@@ -936,6 +991,8 @@ const refreshLegionWarEntry = () => {
 let dailyRefreshTimer = null;
 // 周期性「踢人」核实：换设备/重置后，即便旧设备一直在运行，也会在数分钟内被清掉本地激活态并弹框
 let kickCheckTimer = null;
+// 更新服务到期巡检定时器（本地判断，30 秒一次）
+let renewEnforceTimer = null;
 const KICK_CHECK_INTERVAL_MS = 5 * 60 * 1000;
 function scheduleDailyRefreshAt3() {
   const now = new Date();
@@ -961,6 +1018,9 @@ onMounted(() => {
   scheduleDailyRefreshAt3();
   // 启动即检查更新服务是否过期，过期则弹「需续费才能继续使用」（与激活码判定互不影响）
   checkRenewRequired();
+  // ✅ 本地到期巡检：运行中「更新服务」到期也会在 30 秒内强制拦截，不再只是弹一次提示
+  enforceUpdateServiceLocal();
+  renewEnforceTimer = setInterval(enforceUpdateServiceLocal, RENEW_ENFORCE_INTERVAL_MS);
   // 激活成功但更新服务已过期（CardKeyDialog 激活放行场景）→ 立即弹续费框，不等下次启动
   window.addEventListener('xyzw:show-renew-required', checkRenewRequired);
   // ✅ 启动即核实一次本机激活码是否已被「踢」（换设备/重置后在原设备弹激活框）
@@ -974,6 +1034,8 @@ onUnmounted(() => {
   if (legionWarTimer) clearInterval(legionWarTimer);
   window.removeEventListener('xyzw:show-renew-required', checkRenewRequired);
   if (kickCheckTimer) clearInterval(kickCheckTimer);
+  if (renewEnforceTimer) clearInterval(renewEnforceTimer);
+  clearRenewTimer();
   if (dailyRefreshTimer) {
     clearTimeout(dailyRefreshTimer);
     clearInterval(dailyRefreshTimer);
