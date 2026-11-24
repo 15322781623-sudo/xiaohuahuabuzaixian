@@ -492,9 +492,11 @@ export function formatTargetNames(targetIds) {
 }
 
 /**
- * 对单个金鱼执行洗练，直到三孔达标 / 轮数用尽 / 灵贝不足。
+ * 对单个金鱼执行洗练，直到三孔达标 / 本轮活动进度洗满 / 轮数用尽 / 灵贝不足。
+ * 洗练次数完全由「灵贝进度活动」决定：每轮按活动进度洗满 200 次为止，不再设人为「每轮次数」上限。
  * @param {number} [options.rounds=1] 允许洗练的轮数（每轮上限 200 次）。默认 1 轮：
  *   洗满 200 次就结束，**不会**自动进入下一轮；只有显式设置 >1 轮、且还有灵贝时才续轮。
+ * @param {number} [options.maxTimes] 兼容旧调用方的参数，已忽略（次数由活动进度决定）。
  * @returns {{quenchTimes:number, rounds:number, done:boolean, reason:string}}
  */
 export async function runPearlQuenchForFish(tokenStore, tokenId, fish, options = {}) {
@@ -502,7 +504,7 @@ export async function runPearlQuenchForFish(tokenStore, tokenId, fish, options =
     targetIds = [],
     minColor = 0,
     minAttrNum = 0,
-    maxTimes = 200,
+    maxTimes = 200, // 兼容旧参数，已忽略
     rounds = 1,
     delayMs = 500,
     mailRefillLimit = 5,
@@ -539,14 +541,14 @@ export async function runPearlQuenchForFish(tokenStore, tokenId, fish, options =
   let roundProgress = Math.min(PEARL_ROUND_LIMIT, Math.max(0, activityProgress ?? getPearlProgress(role)));
   /** 当前本轮已洗次数（0~200） */
   const currentProgress = () => Math.min(PEARL_ROUND_LIMIT, Math.max(0, roundProgress));
-  // 界面「每轮次数」= 单轮洗练次数上限（受游戏每轮 200 约束）
-  const perRoundLimit = Math.max(1, Number(maxTimes) || ROUND_LIMIT);
+  // ✅ 不再有界面「每轮次数」人为上限：每轮额度完全由活动进度决定（每轮游戏硬上限 200）。
+  //    maxTimes 仅保留兼容旧调用方，不再限制洗练次数。
   // 界面「轮数」= 允许洗的最大轮数；默认 1 轮：洗完 200 次就结束，不自动进下一轮
   const maxRounds = Math.max(1, Math.min(50, Number(rounds) || 1));
   let roundIndex = 1; // 当前第几轮（1 起）
-  let roundWashed = 0; // 本轮本次已洗次数
-  // 本轮最多还能洗几次：仅用于日志提示，实际额度在循环顶部按实时进度重算（见 liveAllowance）
-  let roundAllowance = Math.min(perRoundLimit, ROUND_LIMIT - roundProgress);
+  let roundWashed = 0; // 本轮本次已洗次数（仅用于统计/日志）
+  // 本轮最多还能洗几次：仅用于日志提示，实际额度在循环顶部按实时进度重算
+  let roundAllowance = Math.max(0, ROUND_LIMIT - roundProgress);
   // 本地维护的灵贝数量：服务端响应没带背包增量时本地预扣 1，
   // 避免卡片上的灵贝数量停在洗练开始时的旧值（进度在涨、灵贝不动 = 「对不上」）
   let shellCount = getShellCount(role);
@@ -718,48 +720,45 @@ export async function runPearlQuenchForFish(tokenStore, tokenId, fish, options =
   let mailRefillTimes = 0; // 本次洗练中领取邮件补灵贝的次数
   let preferredQuenchVariant = 0; // 上次成功的洗练载荷变体（0=原样回传待选 1=精简待选 2=tmpSlot null）
   let viewDesyncRecoverTimes = 0; // 界面状态异常(200020/200760)重连恢复次数
-  while (quenchTimes < MAX_TOTAL_TIMES) {
+  // ✅ 终止完全由「本次会话洗练次数」控制，不再依赖活动进度 num ——
+  //    活动从第 1 轮跨到第 2 轮时 num 会归零，若用 roundProgress>=200 判断轮次就永远触发不了，
+  //    会一路洗进活动第 2 轮（轮数=1 却洗了两次活动进度）。
+  //    sessionTarget = 从当前进度起，洗满 maxRounds 轮所需的次数。
+  const sessionStartProgress = roundProgress;
+  const sessionTarget = Math.max(0, maxRounds * ROUND_LIMIT - sessionStartProgress);
+  if (sessionTarget === 0) {
+    onLog(`本轮活动进度已满 ${ROUND_LIMIT}/${ROUND_LIMIT}，轮数 ${maxRounds}，无需洗练`, 'success');
+    return { quenchTimes: 0, rounds: 1, done: false, reason: `已完成 ${maxRounds} 轮洗练` };
+  }
+
+  while (quenchTimes < sessionTarget && quenchTimes < MAX_TOTAL_TIMES) {
     if (shouldStop()) return { quenchTimes, done: false, reason: '已停止' };
 
-    // ✅ 本轮洗满 200 次：是否进入下一轮由「轮数」设置决定（默认 1 轮 = 不续轮，直接结束）
-    if (roundProgress >= ROUND_LIMIT) {
-      if (roundIndex >= maxRounds) {
-        onLog(`已完成设置的 ${maxRounds} 轮洗练（每轮上限 ${ROUND_LIMIT} 次），停止`, 'success');
-        return { quenchTimes, rounds: roundIndex, done: false, reason: `已完成 ${maxRounds} 轮洗练` };
-      }
-      // 用本地预扣后的灵贝数判断（服务端增量常不带背包数量，直接读 role 会误判仍有灵贝）
+    // 轮次推进按「会话累计次数」算，与活动 num 无关（活动跨轮归零不影响）
+    const expectedRound = Math.min(
+      maxRounds,
+      Math.floor((sessionStartProgress + quenchTimes) / ROUND_LIMIT) + 1,
+    );
+    if (expectedRound > roundIndex) {
       const shellNow = shellCount;
       if (shellNow <= 0) {
-        onLog(`本轮已洗满 ${ROUND_LIMIT} 次，但灵贝已用完（${shellNow}），不进入第 ${roundIndex + 1} 轮`, 'warn');
+        onLog(`第 ${roundIndex} 轮已洗满，但灵贝已用完（${shellNow}），不进入第 ${expectedRound} 轮`, 'warn');
         return {
           quenchTimes,
           rounds: roundIndex,
           done: false,
-          reason: `灵贝不足（${shellNow}），未进入第 ${roundIndex + 1} 轮`,
+          reason: `灵贝不足（${shellNow}），未进入第 ${expectedRound} 轮`,
         };
       }
-      roundIndex += 1;
-      onLog(
-        `本轮已洗满 ${ROUND_LIMIT} 次，灵贝剩余 ${shellNow}，进入第 ${roundIndex}/${maxRounds} 轮继续洗练`,
-        'success',
-      );
-      roundProgress = 0;
+      roundIndex = expectedRound;
+      onLog(`第 ${roundIndex - 1} 轮已洗满，灵贝剩余 ${shellNow}，进入第 ${roundIndex}/${maxRounds} 轮`, 'success');
       roundWashed = 0;
-      roundAllowance = Math.min(perRoundLimit, ROUND_LIMIT);
+      roundAllowance = ROUND_LIMIT;
       onProgress({ quenchTimes, progress: 0, shell: shellNow, rounds: roundIndex });
     }
-    // 每轮达到界面「次数」设置就结束本次（次数 = 每轮洗练次数上限）
-    // ⚠️ 额度必须按「当前实时进度」重算：进度在洗练途中被服务端校正（变大）时，
-    //    用开始时算死的额度会继续多洗，导致一轮超过 200 次、灵贝被用超。
-    const liveAllowance = Math.max(0, Math.min(perRoundLimit, ROUND_LIMIT - currentProgress()));
+    // 进度/额度只用于界面提示，不参与终止判断
+    const liveAllowance = Math.max(0, ROUND_LIMIT - currentProgress());
     roundAllowance = liveAllowance;
-    if (roundWashed >= liveAllowance) {
-      return {
-        quenchTimes,
-        done: false,
-        reason: `达到洗练次数上限（每轮 ${liveAllowance} 次）`,
-      };
-    }
 
     let justGaveUp = false; // 本轮刚「确认放弃」过：洗练载荷优先沿用该待选，失败再退到 null
     const entry = findPearlEntry();
@@ -1209,5 +1208,5 @@ export async function runPearlQuenchForFish(tokenStore, tokenId, fish, options =
     await sleep(delayMs);
   }
 
-  return { quenchTimes, done: false, reason: '达到洗练次数上限' };
+  return { quenchTimes, rounds: roundIndex, done: false, reason: `已完成 ${maxRounds} 轮洗练` };
 }

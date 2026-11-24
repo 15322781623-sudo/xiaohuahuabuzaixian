@@ -92,6 +92,64 @@
       </div>
     </div>
 
+    <!-- ⏰ 定时启动 / 定时关闭（Cron，本地时间） -->
+    <div class="schedule-section">
+      <div class="schedule-row">
+        <div class="schedule-item">
+          <span class="ctrl-label">定时</span>
+          <n-switch v-model:value="nightmareScheduleEnabled" size="small" />
+        </div>
+        <div class="schedule-item">
+          <span class="ctrl-label">启动</span>
+          <n-input
+            v-model:value="nightmareScheduleStartCron"
+            size="tiny"
+            placeholder="0 21 * * *"
+            style="width: 132px;"
+            :status="nightmareStartCronValidation.valid ? undefined : 'error'"
+          />
+        </div>
+        <div class="schedule-item">
+          <span class="ctrl-label">关闭</span>
+          <n-input
+            v-model:value="nightmareScheduleCloseCron"
+            size="tiny"
+            placeholder="0 23 * * *"
+            style="width: 132px;"
+            :status="nightmareCloseCronValidation.valid ? undefined : 'error'"
+          />
+        </div>
+        <n-button
+          size="tiny"
+          quaternary
+          @click="onResetScheduleDefaults"
+          title="恢复启动/关闭时间为默认值"
+        >
+          恢复默认
+        </n-button>
+        <n-tag size="tiny" :type="nightmareScheduleEnabled ? 'success' : 'default'">
+          {{ nightmareScheduleEnabled ? `下次启动 ${nightmareNextStartText}` : "定时未开启" }}
+        </n-tag>
+        <n-tag v-if="nightmareScheduleState.executing" size="tiny" type="info">正在启动预设...</n-tag>
+        <n-tag v-if="nightmareScheduleState.closePending" size="tiny" type="warning">
+          等待预设结束后关闭
+        </n-tag>
+      </div>
+      <div class="schedule-hint">
+        格式「分 时 日 月 周」（本地时间）。到启动时间自动打开本界面，并执行「一键挑战预设」中已启用（队伍开关打开）的预设；
+        到关闭时间自动关闭，若仍有预设队伍挑战中则等全部结束后再关闭。
+        <template v-if="nightmareScheduleEnabled && nightmareCloseCronValidation.valid">
+          预计下次关闭 {{ nightmareNextCloseText }}。
+        </template>
+      </div>
+      <div v-if="!nightmareStartCronValidation.valid" class="schedule-error">
+        启动表达式：{{ nightmareStartCronValidation.message }}
+      </div>
+      <div v-if="!nightmareCloseCronValidation.valid" class="schedule-error">
+        关闭表达式：{{ nightmareCloseCronValidation.message }}
+      </div>
+    </div>
+
     <!-- 队伍成员列表（恢复队伍或创建房间后显示） -->
     <div class="team-members-section" v-if="teamMembers.length > 0">
       <div class="section-header">
@@ -285,7 +343,19 @@
             ▲ 收起
           </n-button>
         </div>
-        <n-button size="tiny" @click="clearCompletedPresets">清空记录</n-button>
+        <div style="display: flex; align-items: center; gap: 6px;">
+          <span style="font-size: 12px; opacity: .8;">保留天数</span>
+          <n-input-number
+            v-model:value="completedRetentionDays"
+            size="tiny"
+            :min="0"
+            :max="365"
+            style="width: 88px;"
+            title="完成记录保留天数：超过天数的记录自动清理；0 表示永不自动清理"
+          />
+          <span style="font-size: 12px; opacity: .6;">天</span>
+          <n-button size="tiny" @click="clearCompletedPresets">清空记录</n-button>
+        </div>
       </div>
       <div class="completed-stats">
         <div class="stat-item">
@@ -322,6 +392,18 @@
     <div v-show="showCompletedPresets && completedPresets.length === 0" class="empty-presets-hint">
       <n-alert type="info" :bordered="false">
         📝 暂无预设完成记录。执行预设战斗后，完成情况将在此显示。
+        <div style="display: flex; align-items: center; gap: 6px; margin-top: 8px;">
+          <span>记录保留天数</span>
+          <n-input-number
+            v-model:value="completedRetentionDays"
+            size="tiny"
+            :min="0"
+            :max="365"
+            style="width: 88px;"
+            title="完成记录保留天数：超过天数的记录自动清理；0 表示永不自动清理"
+          />
+          <span>天（0=不自动清理）</span>
+        </div>
       </n-alert>
     </div>
 
@@ -463,6 +545,17 @@ import { useTokenStore } from "@/stores/tokenStore";
 import { useMessage } from "naive-ui";
 import NightmarePreset from "./NightmarePreset.vue";
 import { NightmareAutoBattleService, getNightmareFailRetryLimit, isConnectionError } from "@/utils/nightmareAutoBattle";
+import {
+  nightmareScheduleEnabled,
+  nightmareScheduleStartCron,
+  nightmareScheduleCloseCron,
+  nightmareStartCronValidation,
+  nightmareCloseCronValidation,
+  nightmareNextStartText,
+  nightmareNextCloseText,
+  nightmareScheduleState,
+  resetNightmareScheduleSettings,
+} from "@/composables/useNightmareSchedule";
 
 // 模块级变量：跨组件 remount 持久化后台战斗实例
 if (!window.__nightmareActiveBattles) {
@@ -473,12 +566,45 @@ const tokenStore = useTokenStore();
 const router = useRouter();
 const message = useMessage();
 
+// 恢复定时（Cron）启动/关闭时间为默认值
+const onResetScheduleDefaults = () => {
+  resetNightmareScheduleSettings();
+  message.success("定时设置已恢复为默认（启动/关闭时间）");
+};
+
 // ====== 后台战斗状态 ======
 const activeBattles = ref([]); // { preset, battle, status, currentLevel, startedAt, bossHp }
 
 // 🆕 预设完成情况记录
+const COMPLETED_PRESETS_KEY = 'nightmare-completed-presets'; // 改 localStorage 持久化（刷新/重启不丢）
+const COMPLETED_RETENTION_DAYS_KEY = 'nightmare-completed-retention-days'; // 记录保留天数
 const completedPresets = ref([]); // { id, name, status, completedAt, finalLevel, duration }
 const showCompletedPresets = ref(true); // 默认展开显示完成记录
+const completedRetentionDays = ref(2); // 默认保留 2 天，超过则自动清理；0 = 永不自动清理
+
+// 保存完成记录到 localStorage
+const persistCompletedPresets = () => {
+  try {
+    localStorage.setItem(COMPLETED_PRESETS_KEY, JSON.stringify(completedPresets.value));
+  } catch (e) {
+    console.warn('保存预设完成记录失败:', e);
+  }
+};
+
+// 按保留天数清理过期记录（completedAt 早于 N 天前的记录移除）
+const cleanExpiredCompletedPresets = () => {
+  const days = Number(completedRetentionDays.value);
+  if (!Number.isFinite(days) || days <= 0) return; // 0 = 不自动清理
+  const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
+  const kept = completedPresets.value.filter((p) => {
+    const t = new Date(p?.completedAt).getTime();
+    return Number.isFinite(t) && t >= cutoff;
+  });
+  if (kept.length !== completedPresets.value.length) {
+    completedPresets.value = kept;
+    persistCompletedPresets();
+  }
+};
 
 // 添加预设完成记录
 const addCompletedPreset = (preset, status, finalLevel = 8, startTime = null) => {
@@ -495,35 +621,47 @@ const addCompletedPreset = (preset, status, finalLevel = 8, startTime = null) =>
   if (completedPresets.value.length > 20) {
     completedPresets.value = completedPresets.value.slice(0, 20);
   }
-  // 持久化到 sessionStorage
-  try {
-    sessionStorage.setItem('nightmare-completed-presets', JSON.stringify(completedPresets.value));
-  } catch (e) {
-    console.warn('保存预设完成记录失败:', e);
-  }
+  cleanExpiredCompletedPresets(); // 顺带清理过期项（页面长期开着也能清掉）
+  persistCompletedPresets();
 };
 
 // 清空完成记录
 const clearCompletedPresets = () => {
   completedPresets.value = [];
   try {
-    sessionStorage.removeItem('nightmare-completed-presets');
+    localStorage.removeItem(COMPLETED_PRESETS_KEY);
   } catch (e) {
     console.warn('清空预设完成记录失败:', e);
   }
 };
 
-// 从 sessionStorage 加载完成记录
+// 从 localStorage 加载完成记录，并在加载时清理过期项
 const loadCompletedPresets = () => {
   try {
-    const saved = sessionStorage.getItem('nightmare-completed-presets');
+    const savedDays = localStorage.getItem(COMPLETED_RETENTION_DAYS_KEY);
+    if (savedDays != null && Number.isFinite(Number(savedDays))) {
+      completedRetentionDays.value = Math.max(0, Math.floor(Number(savedDays)));
+    }
+    const saved = localStorage.getItem(COMPLETED_PRESETS_KEY);
     if (saved) {
-      completedPresets.value = JSON.parse(saved);
+      const parsed = JSON.parse(saved);
+      if (Array.isArray(parsed)) completedPresets.value = parsed;
+      cleanExpiredCompletedPresets();
     }
   } catch (e) {
     console.warn('加载预设完成记录失败:', e);
   }
 };
+
+// 修改保留天数：立即清理并持久化设置
+watch(completedRetentionDays, (days) => {
+  try {
+    localStorage.setItem(COMPLETED_RETENTION_DAYS_KEY, String(days));
+  } catch (e) {
+    console.warn('保存完成记录保留天数失败:', e);
+  }
+  cleanExpiredCompletedPresets();
+});
 
 // 成员明细展开状态（默认收起，点击汇总行切换）
 const expandedBattleMembers = ref({});
@@ -3662,6 +3800,48 @@ const onPresetExecuteAll = async (presets) => {
   }
 };
 
+// ====== 定时（Cron）调度：供批量日常页 / 游戏状态页的常驻调度器调用 ======
+/** 卡片是否初始化完成（调度器等它就绪后再执行预设） */
+const isReady = () => !isInitializing.value;
+
+/** 从 localStorage 直接读预设：定时触发时「一键挑战预设」弹窗可能没打开过 */
+const loadPresetsFromStorage = () => {
+  try {
+    const raw = localStorage.getItem("nightmare-presets");
+    const list = raw ? JSON.parse(raw) : [];
+    return Array.isArray(list) ? list : [];
+  } catch (_e) {
+    return [];
+  }
+};
+
+/** 执行「一键挑战预设」里所有已启用（队伍开关打开）的预设 */
+const executeEnabledPresets = async () => {
+  const active = loadPresetsFromStorage().filter((p) => p && p.id && p.usePresetTeam !== false);
+  if (active.length === 0) {
+    addLog("⏰ 定时启动：一键挑战预设里没有已启用的预设队伍，跳过", "warning");
+    return { ok: false, count: 0, message: "无已启用预设" };
+  }
+  addLog(`⏰ 定时启动：检测到 ${active.length} 个已启用预设，开始按顺序执行`, "info");
+  await onPresetExecuteAll(active);
+  return { ok: true, count: active.length };
+};
+
+// 仍在挑战中的预设状态（与后台战斗一致）
+const ACTIVE_BATTLE_STATUS = ["running", "cooling", "waiting_midnight"];
+
+/** 当前仍在挑战中的预设数量（组件内为准，未挂载时回退到模块级全局列表） */
+const getRunningPresetCount = () => {
+  const localCount = activeBattles.value.filter((b) =>
+    ACTIVE_BATTLE_STATUS.includes(b.status),
+  ).length;
+  const globalList = Array.isArray(window.__nightmareActiveBattles) ? window.__nightmareActiveBattles : [];
+  const globalCount = globalList.filter((b) => ACTIVE_BATTLE_STATUS.includes(b?.status)).length;
+  return Math.max(localCount, globalCount);
+};
+
+defineExpose({ isReady, executeEnabledPresets, getRunningPresetCount });
+
 // 从 sessionStorage 获取剩余队列
 const getPresetQueue = () => {
   try {
@@ -3809,6 +3989,46 @@ const getTokenName = (tokenId) => {
     font-size: 11px;
     color: var(--text-secondary, #888);
     white-space: nowrap;
+  }
+}
+
+.schedule-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px;
+  background: var(--bg-secondary, #f5f5f5);
+  border-radius: 6px;
+  border: 1px dashed var(--border-color, #e0e0e0);
+
+  .schedule-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .schedule-item {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .ctrl-label {
+    font-size: 11px;
+    color: var(--text-secondary, #888);
+    white-space: nowrap;
+  }
+
+  .schedule-hint {
+    font-size: 11px;
+    line-height: 1.6;
+    color: var(--text-tertiary, #999);
+  }
+
+  .schedule-error {
+    font-size: 11px;
+    color: #d03050;
   }
 }
 

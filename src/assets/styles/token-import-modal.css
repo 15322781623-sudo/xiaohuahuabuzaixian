@@ -1,0 +1,257 @@
+/* ===== 添加 Token 弹窗统一布局 =====
+ * Token 管理页(src/views/TokenImport/index.vue) / 批量日常页 / 游戏登录页 三处共用，
+ * 保证「标题 + 吸顶导入方式 + 导入设置卡片 + 表单区」的结构和自适应完全一致。
+ * 该文件为全局样式（弹窗会被 teleport 到 body，scoped 样式无法命中）。
+ */
+
+.n-modal.token-import-modal {
+  width: 920px !important;
+  max-width: calc(100vw - 32px) !important;
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  overflow: hidden;
+  z-index: 9999;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* 内容区内滚动，避免表单超高时底部按钮不可见 */
+.n-modal.token-import-modal .n-card__content {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.import-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+}
+
+.import-modal-title {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.import-modal-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+/* 导入方式：吸顶，桌面居中换行；窄屏横向滚动（不撑高弹窗） */
+.import-method-bar {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  margin: 0 -16px 12px;
+  padding: 2px 16px 10px;
+  background: var(--n-card-color, var(--bg-primary));
+  border-bottom: 1px solid var(--n-divider-color, rgba(128, 128, 128, 0.16));
+}
+
+.import-method-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px;
+}
+
+.import-method-tabs .n-radio-button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  font-size: 13px;
+  padding: 0 10px;
+}
+
+/* 导入设置：分组 / 定时任务 / BIN 缓存归到同一张浅底卡片 */
+.import-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  margin-bottom: 14px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--n-divider-color, rgba(128, 128, 128, 0.14));
+  border-radius: 10px;
+}
+
+.import-settings-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.import-settings-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.import-settings-sub {
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+
+/* 导入时选择分组 */
+.import-group-row {
+  display: flex;
+  align-items: center;
+  gap: 8px 10px;
+  flex-wrap: wrap;
+  padding: 0;
+  margin: 0;
+  background: transparent;
+  border-radius: 0;
+}
+
+.import-group-label {
+  font-size: var(--font-size-sm);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.import-group-select {
+  flex: 1 1 240px;
+  min-width: 180px;
+}
+
+/* 导入后加入定时任务 */
+.import-task-row {
+  padding: 0;
+  margin: 0;
+  background: transparent;
+  border-radius: 0;
+}
+
+.import-task-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px var(--spacing-md);
+  margin-bottom: 6px;
+}
+
+.import-task-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  max-height: 132px;
+  overflow-y: auto;
+  padding: 2px 0;
+}
+
+.import-task-hint {
+  display: block;
+  margin-top: 6px;
+  font-size: var(--font-size-sm);
+  color: #c9a25a;
+}
+
+.import-task-head-right {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  margin-left: auto;
+}
+
+.import-task-summary {
+  font-size: var(--font-size-sm);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.import-task-summary.is-empty {
+  color: #c9a25a;
+}
+
+.import-task-toggle {
+  flex: none;
+}
+
+.import-task-toggle .n-icon {
+  transition: transform 0.2s ease;
+  transform: rotate(-90deg);
+}
+
+.import-task-toggle .n-icon.expanded {
+  transform: rotate(0deg);
+}
+
+.import-form-area {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* BIN 缓存提示块自带橙色底，嵌进设置卡片后去掉多余外边距即可
+ * 选择器特意加长，用于压过组件内 scoped 的 .clear-bin-cache[data-v-x] */
+.n-modal.token-import-modal .import-settings .clear-bin-cache {
+  margin-bottom: 0;
+}
+
+@media (max-width: 768px) {
+  .n-modal.token-import-modal {
+    width: calc(100vw - 24px) !important;
+    max-width: 100% !important;
+  }
+}
+
+@media (max-width: 640px) {
+  .import-modal-actions .n-button {
+    font-size: 12px;
+  }
+
+  .import-task-head-right {
+    margin-left: 0;
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .import-task-list {
+    max-height: 104px;
+  }
+}
+
+@media (max-width: 600px) {
+  .n-modal.token-import-modal {
+    width: calc(100vw - 12px) !important;
+  }
+}
+
+@media (max-width: 480px) {
+  .import-method-tabs {
+    justify-content: flex-start;
+    overflow-x: auto;
+    flex-wrap: nowrap;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    padding-bottom: 2px;
+  }
+
+  .import-method-tabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .import-method-tabs .n-radio-button {
+    flex: 0 0 auto;
+    font-size: 12px;
+    padding: 0 8px;
+  }
+}
+
+/* 深色主题：与 Token 管理页弹窗保持同一底色 */
+[data-theme="dark"] .n-modal.token-import-modal {
+  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%) !important;
+}

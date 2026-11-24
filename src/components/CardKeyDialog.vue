@@ -92,44 +92,15 @@
     </template>
   </n-modal>
 
-  <!-- 赞助弹窗 -->
-  <n-modal
-    v-model:show="showSponsor"
-    preset="card"
-    title="赞助支持"
-    style="width: 90%; max-width: 400px;"
-    :bordered="false"
-  >
-    <div style="text-align: center; padding: 16px 0;">
-      <p style="margin-bottom: 12px; color: #666; font-size: 14px;">感谢您的支持！扫码赞助作者 ❤️</p>
-      <div style="background: #fff8f0; border-radius: 8px; padding: 12px 16px; margin-bottom: 16px; text-align: left;">
-        <p style="margin-bottom: 8px; color: #e67e22; font-size: 14px; font-weight: bold;">📌 激活码赞助方案</p>
-        <p style="margin-bottom: 4px; color: #333; font-size: 13px;">💰 赞助 <b style="color:#e74c3c;">10元</b> = 1个激活码</p>
-        <p style="margin-bottom: 4px; color: #333; font-size: 13px;">💰 赞助 <b style="color:#e74c3c;">20元</b> = 3个激活码</p>
-        <p style="margin-bottom: 4px; color: #333; font-size: 13px;">💰 赞助 <b style="color:#e74c3c;">30元</b> = 5个激活码</p>
-        <p style="margin-bottom: 8px; color: #999; font-size: 12px;">（每人最高5个激活码，避免倒卖）</p>
-        <p style="margin-bottom: 8px; color: #e67e22; font-size: 13px; font-weight: bold;">📌 续费收费标准</p>
-        <p style="margin-bottom: 4px; color: #333; font-size: 13px;">💰 续费 <b style="color:#e74c3c;">包月 2 元</b></p>
-        <p style="margin-bottom: 8px; color: #333; font-size: 13px;">💰 续费 <b style="color:#e74c3c;">包年 20 元</b></p>
-        <p style="margin-bottom: 8px; color: #e67e22; font-size: 13px; font-weight: bold;">📥 获取方式</p>
-        <p style="margin-bottom: 4px; color: #333; font-size: 13px;">① 可赞助后发送截图兑换兑换码</p>
-        <p style="margin-bottom: 8px; color: #333; font-size: 13px;">② 也可扫码支付，发送订单号 + 微信支付截图进行兑换</p>
-        <p style="margin-bottom: 8px; color: #e67e22; font-size: 13px; font-weight: bold;">✅ 本次调整说明</p>
-        <p style="margin-bottom: 4px; color: #333; font-size: 13px;">· 本次调整<strong>不影响所有旧版本</strong>，旧版本可正常继续使用，原有激活码保持不变</p>
-        <p style="margin-bottom: 4px; color: #333; font-size: 13px;">· 激活码上新增了 <b style="color:#e74c3c;">有效期至</b> 字段，可继续使用新版</p>
-        <p style="color: #333; font-size: 13px;">· 到期后才会无法使用新版本，可续费延长有效期</p>
-      </div>
-      <p style="margin-bottom: 12px; color: #e67e22; font-size: 13px; font-weight: 500;">赞助后请在QQ联系我领取激活码<br/>联系方式：<span style="font-weight: bold; color: #c0392b; letter-spacing: 1px;">1607863356</span></p>
-      <img :src="sponsorQrcode" alt="赞助二维码" style="max-width: 280px; width: 100%; border-radius: 8px; box-shadow: 0 2px 12px rgba(0,0,0,0.1);" />
-    </div>
-  </n-modal>
+  <!-- 赞助弹窗（统一组件） -->
+  <SponsorModal v-model:show="showSponsor" />
 </template>
 
 <script setup>
 import { ref, watch } from 'vue';
 import { NModal, NInput, NButton, NAlert } from 'naive-ui';
 import { getDeviceId, saveActivation, resetActivationSessionCache, isDnsHijackError, redeemUpdateService } from '@/utils/deviceFingerprint';
-import sponsorQrcode from '@/assets/sponsor-qrcode.png';
+import SponsorModal from '@/components/Common/SponsorModal.vue';
 
 const props = defineProps({
   visible: {

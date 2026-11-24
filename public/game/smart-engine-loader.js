@@ -170,11 +170,13 @@
   // ── 步骤 1: 尝试从 localStorage 读取引擎缓存 ──
   var LOCAL_FILE = 'cocos2d-js-min.a5841.js';
   var CACHE_KEY = '__cocos_engine__' + LOCAL_FILE;
+  var CACHE_MIN_CHARS = 100000;          // 小于此长度视为半截脚本，不缓存也不使用
+  var CACHE_MAX_BYTES = 5 * 1024 * 1024; // 引擎缓存上限 5MB
 
   function loadFromCache() {
     try {
       var cached = localStorage.getItem(CACHE_KEY);
-      if (cached && cached.length > 100000) {
+      if (cached && cached.length > CACHE_MIN_CHARS) {
         console.log('[SmartEngineLoader] ⚡ 引擎缓存命中 (' + (cached.length/1024).toFixed(0) + 'KB), 跳过网络下载');
         document.write('<script>' + cached + '<\/script>');
         return true;
@@ -183,18 +185,53 @@
     return false;
   }
 
+  // ── 引擎缓存写入: 仅在脚本下载/解析执行成功后调用 ──
+  function saveEngineCache(code) {
+    if (!code || code.length <= CACHE_MIN_CHARS) return;
+    if (code.length > CACHE_MAX_BYTES) {
+      console.log('[SmartEngineLoader] 📦 引擎体积 ' + (code.length / 1024 / 1024).toFixed(2) + 'MB 超过 5MB 上限, 跳过缓存');
+      return;
+    }
+    try {
+      localStorage.setItem(CACHE_KEY, code);
+      console.log('[SmartEngineLoader] 💾 引擎已写入缓存 (' + (code.length/1024).toFixed(0) + 'KB)');
+    } catch(e) {
+      var isQuota = e && (e.name === 'QuotaExceededError' ||
+                          e.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+                          e.code === 22 || e.code === 1014);
+      if (isQuota) {
+        // 空间不足: 清掉旧缓存后静默降级，绝不影响本次启动
+        try { localStorage.removeItem(CACHE_KEY); } catch(_e) {}
+        console.warn('[SmartEngineLoader] ⚠ localStorage 空间不足, 已跳过引擎缓存');
+      } else {
+        console.warn('[SmartEngineLoader] ⚠ 引擎缓存写入失败:', e && e.message);
+      }
+    }
+  }
+
   // ── 步骤 2: 兜底 - 直接用本地文件加载 ──
   function loadFromLocal(callback) {
     console.log('[SmartEngineLoader] 🔄 使用本地引擎文件:', LOCAL_FILE);
-    document.write('<script src="' + LOCAL_FILE + '" charset="utf-8"/><\/script>');
-    callback && callback();
+
+    // 脚本 onload(解析执行成功) 后才回填缓存:
+    // 重新拉取源码走 HTTP 缓存，避免把半截/损坏的脚本写进 localStorage
+    window.__smartEngineCacheFill = function() {
+      try {
+        fetch(LOCAL_FILE, { cache: 'force-cache' })
+          .then(function(res) { return res.ok ? res.text() : null; })
+          .then(function(code) { if (code) saveEngineCache(code); })
+          .catch(function() {});
+      } catch(e) {}
+      console.log('[SmartEngineLoader] 🎯 引擎加载完成');
+      callback && callback();
+    };
+
+    document.write('<script src="' + LOCAL_FILE + '" onload="window.__smartEngineCacheFill&&window.__smartEngineCacheFill()" charset="utf-8"/><\/script>');
   }
 
   // ── 执行加载流程 ──
   if (!loadFromCache()) {
-    loadFromLocal(function() {
-      console.log('[SmartEngineLoader] 🎯 引擎加载完成');
-    });
+    loadFromLocal();
   } else {
     console.log('[SmartEngineLoader] ⚡ 直接从缓存注入，无需网络请求');
   }

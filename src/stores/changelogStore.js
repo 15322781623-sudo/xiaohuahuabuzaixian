@@ -14,11 +14,56 @@ export const useChangelogStore = defineStore("changelog", () => {
    */
   const changelogs = ref([
     {
+      version: "v2.61.8",
+      date: "2026-11-24",
+      type: "minor",
+      title:
+        "十殿阎罗挑战「预设完成记录」改为 localStorage 持久化并支持保留天数自动清理；赞助支持弹窗 UI 重构（二维码恢复、布局归类、自适应手机/电脑端）；修复定时任务单独并发值污染后续任务、连接失败补跑记录单独显示不合并的问题",
+      features: [
+        "**十殿完成记录改为持久化保存**：预设完成情况记录原先用 `sessionStorage`，刷新页面 / 重启应用后记录就丢失；现改为 `localStorage`（key `nightmare-completed-presets`），刷新与重启后记录都保留",
+        "**新增「记录保留天数」自动清理**：新增设置 `nightmare-completed-retention-days`（默认 2 天，范围 0~365），按每条记录的完成时间计算，超过天数的记录自动清理，`0`=不自动清理；在「完成记录」区块头部与空状态提示处都加了天数输入框（有无记录时都能设置）；清理在页面加载、修改天数、每次新增完成记录三个时机执行，页面长期开着也会清掉过期项",
+        "**赞助支持弹窗 UI 重构（抽成统一组件 `SponsorModal.vue`）**：原「激活软件」弹窗与批量日常页各内联一套完全相同、约 400px 宽、约 20 行文字竖排的赞助弹窗（过高且二维码常常看不到）。现统一为一个组件：桌面端左右两栏（左侧「扫码赞助 + QQ 1607863356」粘性卡片，右侧用自适应网格分区展示「激活码赞助方案 10/20/30 元三档并列、续费包月/包年、获取方式、本次调整说明」）；内容区限高 `min(78vh,680px)` 可滚动、弹窗宽度 92%/max 760px，≤720px 自动切单列并居中二维码；二维码改用 `@/assets/sponsor-qrcode.png` 并加 `@error` 兜底文案（图片加载失败时不再空白）；深色主题适配；两处旧模板已替换，消除重复",
+      ],
+      fixes: [
+        "**修复定时任务列表「单独配置并发」污染后续任务**：定时任务执行时把任务级并发 `task.maxActive` 临时写进全局 `batchSettings.maxActive` 并在 finally 恢复，但保存原值的 `originalMaxActive` 在每个子任务循环内被重新赋值——多子任务任务（如设 1 并发）执行完时 finally 恢复成 1 而不是真正的全局值，导致下一个未单独设并发的定时任务也按并发 1 执行、日志同样显示 1。现改为 `originalMaxActive` 只在函数开头捕获一次（const），新增 `didOverrideMaxActive` 标记，finally 中无条件恢复原值并同步恢复连接池 `wsPool.setPoolSize`，杜绝并发值与池大小双残留",
+        "**修复任务完成情况里「连接失败补跑」单独显示 1 条 2 条记录**：连接失败自动补跑复用 `executeScheduledTask`，而该函数每次都会为子任务无条件 `push` 一条新记录（`startTime` 不同、去重键 `startTime-name` 也不同），于是同一批账号首轮 + 第 1/2 轮补跑会各显示一条独立记录。现给定时任务记录增加稳定 `recordKey`（按模块名分槽）并随补跑计划（含跨页面刷新）持久化：补跑时复用首轮原记录，先把本轮补跑账号从原失败明细中剔除作为基线，实时定时器与收尾统计都按「基线 + 本轮结果」合并写回同一条记录，成功/失败数、失败明细、状态与进度统一更新，多轮补跑始终合并回同一条总记录；`saveTaskExecutionRecordsToStorage()` 同步改为按 `recordKey` 更新已存在的记录（此前只追加，合并结果写不回 localStorage），旧记录无 `recordKey` 时自动退回 `id` / `startTime-name`，历史数据照常展示",
+        "**取消赠送功法残卷 200020 的「待重试」**：`batchLegacyGiftSendEnhanced()` 把 `200020`（服务端通用异常，模块未开启 / 状态异常）与 `400340`（限流）一起判为可重试，失败后日志显示「服务器异常(200020)，待重试」、账号标 `retryable`，等 60 秒后又整轮重跑一遍、必然再失败。现仅保留 `400340`（真限流）可重试；`200020` / `400312` / `12400080` 直接按失败处理，不再等待重试",
+        "**注意**：以上改动需重新构建 EXE/APK 或部署网页端后，才会在安装包 / 线上版本中生效",
+      ],
+    },
+    {
+      version: "v2.61.7",
+      date: "2026-11-23",
+      type: "minor",
+      title:
+        "「添加 Token」弹窗全站统一（批量日常 / 游戏登录对齐 Token 管理页并自适应）；逐鹿盐山定时首个账号取不到对阵时自动刷新 Token 重连、仍失败切换其它账号兜底；补齐 HSDK 宿主桥接 API、网页版引擎缓存写入与未捕获 Promise 兜底；新增十殿阎罗挑战定时（Cron）调度",
+      features: [
+        "**「添加 Token」弹窗统一为 Token 管理页样式**：批量日常页与游戏登录页原先各自内联一套弹窗（宽度 680 / 92%、头部换行、分组行浅底块各不相同），现统一为「标题（含图标）→ 吸顶导入方式栏 → 导入设置卡片（BIN 缓存 / 加入分组 / 加入定时任务）→ 表单区」，并抽出公共样式 `src/assets/styles/token-import-modal.css`（由 `main.js` 引入），三处共用同一套类名与规则：桌面 920px 居中卡片、≤768px 为 `100vw-24px`、≤600px 为 `100vw-12px`，内容区自身滚动，窄屏导入方式横向滚动不撑高弹窗，深色主题底色也保持一致",
+        "**导入方式与文案对齐**：批量日常 / 游戏登录的页签顺序统一为「微信扫码、手机号、应用宝扫码、抖音扫码、BIN多角色、BIN单角色、手动输入、URL获取」，`value` 与原有导入逻辑保持不变（如游戏登录页仍用 `yyb`），只调整展示与排版；两页原有的 `.add-token-*`、`.import-method-tabs` 重复样式已删除，后续改样式只改一处",
+        "**补齐 HSDK / 宿主桥接 API（网页版游戏运行层 `public/game/patch.js`）**：宿主页 `game.html` 的内联 HSDK mock 先于 `patch.js` 执行，原来的 `window.HSDK = window.HSDK || {...}` 字面量实际不生效，现改为「缺什么补什么」的回填——`getService(name)` 返回按名称缓存的空实现服务对象（未列出的方法由 Proxy 兜底返回 `Promise.resolve(null)`，排除 `then` 避免被当成 thenable）；`getAccountInfo([opts])` 从宿主登录数据推导 `{ uid, openId, nickname, avatarUrl, platform, platformExt, serverId, isGuest, isNewUser }` 并兼容 `success/complete` 回调；`hideToast()` 优先转发 `wx.hideToast`；`isRunInApp()` 按 `NativeHttpBridge` / `ImmersiveBridge` / `AndroidBridge` 是否存在判断是否运行在 App WebView 内",
+        "**网页版引擎缓存写入（`public/game/smart-engine-loader.js`）**：原先只读缓存、从不写入，每次启动都要重新解析本地引擎。现在在引擎 `<script>` 的 `onload`（解析执行成功）后再 `fetch` 一次源码回填 `localStorage`（走 HTTP 缓存，几乎零成本），写入前校验长度 >100KB 且 ≤5MB；遇到 `QuotaExceededError`（含 `NS_ERROR_DOM_QUOTA_REACHED` / code 22 / 1014）时清理旧缓存并静默降级，其它异常仅告警，绝不影响本次启动",
+        "**新增「十殿阎罗挑战 · 定时」Cron 调度（`useNightmareSchedule`）**：模块级单例调度器，由批量日常页注册主机桥后常驻运行，关掉挑战弹窗不影响定时。到「启动」时间自动打开十殿挑战弹窗、等卡片初始化完成后按顺序执行「一键挑战预设」里已启用（队伍开关打开）的预设（后台模式）；到「关闭」时间自动关闭，若仍有预设队伍在挑战中（含周日凌晨卡点等待）则挂起等待、全部结束后再关。调度每 10 秒 tick、按分钟匹配，刷新页面不会重复触发",
+        "**十殿定时默认值 + 「恢复默认」**：默认启动 `10 22 * * 0`（每周日 22:10）、默认关闭 `25 0 * * 1`（次日凌晨 00:25），与十殿「凌晨卡点」（周日打完第 7 关等周一 00:01 再打第 8 关）衔接；定时设置区新增「恢复默认」按钮，一键把启动/关闭时间恢复为默认值（定时开关保持当前状态不变）",
+        "**十殿定时执行期间，到点的定时任务改为排队等待**：十殿定时会话（弹窗打开、预设后台战斗中）占用账号连接期间，普通定时任务到点不再立即并发启动，而是进入「定时任务队列」等待，等十殿自动关闭界面后再由队列统一消费，避免两者抢同一批账号的 WebSocket；这类排队任务出队时用 12 小时容差校验，不会被十殿 2~4 小时的会话误判过期丢弃；用户手动关掉十殿弹窗时调度器会兜底结束会话、及时唤醒队列",
+        "**十殿定时到点时若定时任务正在执行，改为挂起等待并补跑**：原实现到点即启动，与正在执行的定时任务抢同一批账号连接；现给十殿调度器注入「其它任务占用」判据，到点时若定时任务/日常批量执行中则挂起（不消耗该场次触发权），等占用释放后补跑——定时任务结束的 finally 立即唤醒补跑（不必等下一个 10 秒 tick），tick 每 10 秒也兜底检查；补跑带 6 小时超时保护，避免定时任务长期占用导致几天后突然启动。至此十殿定时与定时任务双向互斥",
+        "**灵贝自动洗练：取消人为「每轮次数」上限，改按活动进度 + 轮数控制**：原实现用 `min(每轮次数, 200-活动进度)` 并在「本次已洗次数达到该值」时提前结束，导致设 99 次就洗到 100 次被「达到洗练次数上限」卡停。现彻底忽略旧的每轮次数设置，每轮额度完全由灵贝进度活动决定（每轮 200 次、每次消耗 1 灵贝）；终止改为按本次会话累计次数计算——开洗前读活动已用进度（如 101），本次只需 `200-101=99` 次即洗满本轮，不再依赖会被活动跨轮归零的活动进度 num，修复「轮数=1 却一路洗进活动第 2 轮进度」的问题；轮数仍控制总轮数（1=只洗当前轮、2=洗满两轮），灵贝不足/达标/手动停止照常提前结束；界面移除「每轮次数」输入框改为「洗练次数：按活动进度」提示",
+      ],
+      fixes: [
+        "**修复「逐鹿盐山 · 定时」到点执行时，第一个账号连接异常就一直取不到对阵列表、整场定时卡住无法执行**：原逻辑固定用参与账号里的第一个账号拉 `apex_getguesslist`，该账号一旦握手失败 / 请求超时 / 返回空列表，竞猜步骤直接失败，而调度器仍把该场标记为「已触发」，这一场就彻底不会执行。现新增账号兜底 `resolveApexGuessFetchAccount()`：首个账号取不到对阵 → 调 `attemptTokenRefresh(tokenId, true)` 刷新 Token → 关闭旧连接重连 → 再取一次；仍失败则按顺序换下一个参与账号，最多尝试 3 个，全部失败才放弃并输出明确原因",
+        "**兜底过程全程有硬超时，不再可能把调度器挂死**：单账号建连最多等 10 秒、单次拉取对阵最多 9 秒、单次刷新 Token 最多 15 秒（`apexFetchWithTimeout`），避免底层 Promise 不 settle 时 `fire()` 的 `busy` 一直不释放、后续场次永远不再触发",
+        "**对阵翻页容错**：分页中途某一页请求失败时不再抛出中断整场，而是保留已获取的场次继续下注，并在日志标注「第 N 页对阵获取失败，使用已获取 X 场继续」；兜底阶段拿到的第一页会直接复用，不重复请求",
+        "**定时任务条目「逐鹿盐山竞猜」同步接入**：`batchApexGuess` 执行分支同样改用兜底账号取数，分页请求加超时与失败保留；「自动预测」探测赛程改为先找第一个能连上的账号，探测账号不可用时沿用配置期次并输出提示，不再因为第一个账号连不上而整场跳过",
+        "**补齐未捕获 Promise 兜底（`public/game/patch.js`）**：新增 `unhandledrejection` 单行监听并 `preventDefault()`，避免游戏内大量非致命 rejection 打断流程 / 刷屏，同时不影响 `window.onerror` 现有的临时包装逻辑",
+        "**营地挑战 13000020 不再重试并改为友好提示**：原实现把 `13000020` 当普通请求错误，日志刷「请求失败(1/3)/(2/3)/(3/3): 服务器错误: 13000020 - 未知错误」，还会无意义重试 3 次、换守军继续。现按 `13000030` 模式在两处 `club_attack` catch 的计数/重试之前拦截该码，直接抛「当前还未到时间无法进行挑战（13000020）」终止该账号流程，不计数、不重试；同时在全局 `errorCodeMap` 补 `13000020` 文案，源头错误也不再显示「未知错误」",
+        "**注意**：以上改动需重新构建 EXE/APK 或部署网页端后，才会在安装包 / 线上版本中生效",
+      ],
+    },
+    {
       version: "v2.61.6",
       date: "2026-11-23",
       type: "minor",
       title:
-        "EXE 端抖音登录改造：改用独立 Edge 进程（真实 Chromium + CDP）接管扫码与登录，取代在本机完全不导航的 WebView2 通道；登录 profile 持久化解决「身份验证无限重复」；mgplatform 换 code 回归直连，修复「HTTP 200 空响应」",
+        "EXE 端抖音登录改造：改用独立 Edge 进程（真实 Chromium + CDP）接管扫码与登录，取代在本机完全不导航的 WebView2 通道；登录 profile 持久化解决「身份验证无限重复」；mgplatform 换 code 回归直连，修复「HTTP 200 空响应」；同时修复盐场 / 蟠桃园「客户端数据异常，请使用官方最新客户端」",
       features: [
         "**EXE 端新增「独立 Edge 浏览器通道」（`src-tauri/src/douyin_edge.rs`）**：拉起一个独立 profile 的 Edge 进程，通过 CDP 在真实页面里执行请求。取码/轮询由 Chromium 网络栈发出，TLS、Client Hints、Origin、Referer、Cookie 全部真实，等价于 APK 用系统 BoringSSL 的做法；结果由 CDP 直接回传，不再依赖 `postMessage` 中转。启动参数必须带 `--disable-blink-features=AutomationControlled`（不加会让 `navigator.webdriver = true`），请求窗口固定在屏幕外，应用退出时 `Browser.close` 并清理临时目录",
         "**「浏览器登录」改用 Edge `--app=` 打开，且 profile 持久化**：固定使用 `%APPDATA%\\<identifier>\\edge-dy-login`，不再每次新建目录。此前每次登录都是全新 user-data-dir，对抖音而言永远是一台新设备，验证通过后关窗即丢失，于是「身份验证」无限重复；持久化后只需验证一次",
@@ -31,7 +76,11 @@ export const useChangelogStore = defineStore("changelog", () => {
         "**修复「登录成功但换取小游戏 code 失败（HTTP 200）：」后面空着**：`/api/dy-mg`（mgplatform）与 douyin.com 不同域，从 Edge 页面里发请求没有 CORS 头，只能退回 `no-cors` 拿到 `status=200` 的空 body，`JSON.parse(\"\")` 必然失败。现按原设计分工把 mgplatform 排除出 Edge 通道、改回 Tauri http 直连（它不属于 passport 风控链路），并补 `User-Agent: DOUYIN_UA`（reqwest 默认的 `reqwest/x.y` 会被上游拒）",
         "**修复「抖音限流（error_code=7）时每 4 秒狂刷」**：轮询遇到 `rate_limited` 时提示「稍后自动重试（n/3）」，连续 3 次即停止轮询并提示「请等 1~2 分钟后再获取二维码」，避免越刷限制越久；出码按钮增加 15 秒节流，连点会直接把自己送进频率限制",
         "**轮询诊断增强**：每次轮询日志附带上游响应摘要（如 `#5 new data.error_code=7`），并把「页面未开始导航」与「停在某个地址」区分提示，便于判断是没人扫、被限流还是通道异常",
-        "**注意**：以上改动需重新构建 EXE/APK 或部署网页端后，才会在安装包 / 线上版本中生效",
+        "**修复盐场 / 蟠桃园「客户端数据异常，请使用官方最新客户端」（三端同时命中）**：现役盐场 / 蟠桃服是 `xxz-xyzw-new.hortorgames.com`，客户端此前只登记了它的 **WebSocket** 中继（`/ws-salt`），HTTP 一条改写都没有——活动接口从页面直连跨域发出，`Origin`/`Referer` 是本站域名或 `tauri.localhost`，服务端一律按「非官方客户端」拒绝。现补 `HTTP_PROXY_RULES`（`xxz-xyzw-new` → `/api/new`），并在 `worker.js`、`public/_worker.js`、`vite.config.js` 三处加上同名代理（注入微信 UA / Origin / Referer / `xweb_xhr` 与正确的 `Host`）",
+        "**修复 `/ws-salt` 中继把盐场身份头写成 `servicewechat.com`**：盐场是独立域名，`Origin`/`Referer` 必须与目标域同源（项目内 `tasksSaltField.js` 的 `_openNative()` 一直就是这么做的），而 Worker 与 dev 代理发的是 `Origin: https://servicewechat.com` + `page-frame.html`，服务端据此判「非官方客户端」并向该角色推「客户端数据异常」。现 `worker.js`（两处 `/ws-salt` 分支）、`public/_worker.js`（两处）与 `vite.config.js` 统一改为 `https://xxz-xyzw-new.hortorgames.com`",
+        "**修复 `npm run dev` 下战场域 WebSocket 404**：客户端会把 `service-battle` 域的 WS 改写成 `/ws-battle`，但 dev 代理里只登记了 `/ws-salt`，战斗相关玩法在开发环境直接连不上；现补 `/ws-battle` 代理（同源 `Origin`/`Referer`，与 Worker 行为一致）",
+        "**排查结论（已实测线上）**：旧战场域 `xxz-xyzw-service-battle.hortorgames.com` 在 `1.1.1.1` / `8.8.8.8` / `223.5.5.5` 均为 NXDOMAIN，`/api/battle` 必然回 Cloudflare 530，盐场 / 蟠桃不应再依赖该域；`/api/manifest` 正常（`isLast: true`、1324 个 bundle、`codeVersion v2.55.2`），可排除「版本过旧」；另 `platform=wx` 请求 manifest 会回 `-10003 渠道信息错误`，说明官方渠道参数就是 `hortor`（顺带更正 `docs/蟠桃盐场登录器-请求处理修复方案.md` 里「manifest platform 应为 wx」的说法）",
+        "**注意**：以上改动需重新构建 EXE/APK 或部署网页端后，才会在安装包 / 线上版本中生效；网页端站点由 Cloudflare Pages（`xyzw-web-helper`）承载，改了 `public/_worker.js` 必须 `npm run build` 后 `wrangler pages deploy dist`——只跑 `wrangler deploy`（`xyzw-apk-updater`）不会让 `xiaohuaxyzw.top` 的 `/api/*` 路由生效",
       ],
     },
     {

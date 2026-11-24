@@ -798,8 +798,9 @@ export function createTasksLegacy(deps) {
                 });
               } catch (batchError) {
                 const batchErrMsg = batchError.message || "";
-                // 400340/200020 = 限流 / 服务端瞬时异常，重试有意义
-                if (batchErrMsg.includes("400340") || batchErrMsg.includes("200020")) {
+                // 仅 400340（限流）重试有意义；200020 是服务端通用异常（模块未开启/状态异常），
+                // 重跑也改变不了结果，不再标重试
+                if (batchErrMsg.includes("400340")) {
                   addLog({
                     time: new Date().toLocaleTimeString(),
                     message: `${token.name} 第${batchNum}批触发服务器限制(${batchErrMsg.match(/\d{6,}/)?.[0] || ""})，已赠送${totalGifted}个，标记重试`,
@@ -844,10 +845,10 @@ export function createTasksLegacy(deps) {
           let errorType = "error";
 
           // 先判断是否可重试（检查原始错误信息）
-          // ✅ 仅 400340（限流）与 200020（服务端瞬时异常）值得重试；
-          //    400312 / 12400080 是「今日赠送次数已达上限」的业务状态，重试也不会成功，
-          //    旧逻辑把它们一并标成 retryable，导致等 60 秒后又整轮重跑一遍、必然再失败。
-          const isRetryable = errorMsg.includes("400340") || errorMsg.includes("200020");
+          // ✅ 仅 400340（限流）值得重试；
+          //    200020 是服务端通用异常（模块未开启 / 状态异常），400312 / 12400080 是「今日赠送次数已达上限」，
+          //    这些重跑也改变不了结果，标成 retryable 只会白等 60 秒再整轮重跑一遍、必然再失败。
+          const isRetryable = errorMsg.includes("400340");
 
           // 检测特定错误码，优化显示文案
           if (errorMsg.includes("400312") || errorMsg.includes("12400080")) {
@@ -897,7 +898,7 @@ export function createTasksLegacy(deps) {
       type: "info",
     });
 
-    // 重试 400340/400312/200020 的账号（第一轮全部完成后统一重试）
+    // 重试 400340（限流）的账号（第一轮全部完成后统一重试；200020/400312/12400080 不重试）
     const retryMax = retryableIds.length > 0 ? (batchSettings.defaultRetryCount || 2) : 0;
     const retryWait = batchSettings.retryDelay || 60000;
     let currentRetryIds = retryableIds;

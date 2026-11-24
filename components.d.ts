@@ -88,6 +88,7 @@ declare module 'vue' {
     ServerRoleList: typeof import('./src/components/ServerRoleList.vue')['default']
     Signin: typeof import('./src/components/Club/Signin.vue')['default']
     SkinChallengeCard: typeof import('./src/components/cards/SkinChallengeCard.vue')['default']
+    SponsorModal: typeof import('./src/components/Common/SponsorModal.vue')['default']
     StarChallengeCard: typeof import('./src/components/cards/StarChallengeCard.vue')['default']
     StarTeamCard: typeof import('./src/components/cards/StarTeamCard.vue')['default']
     StarUpgradeCard: typeof import('./src/components/cards/StarUpgradeCard.vue')['default']

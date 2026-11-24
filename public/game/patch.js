@@ -328,6 +328,94 @@
         loginFail: function() {}
     };
 
+    // ========== HSDK API 回填 ==========
+    // ★ 宿主页 game.html 的内联 HSDK mock 先于本文件执行，上面 `||` 字面量不会生效，
+    //   因此所有补充 API 统一走「缺什么补什么」，两个 mock 谁先建都能用。
+    (function backfillHsdkApi() {
+        var H = window.HSDK;
+        if (!H) return;
+
+        // getService(name): 返回稳定的空实现服务对象，避免宿主缺少服务实例时调用崩溃
+        if (typeof H.getService !== 'function') {
+            var services = H._services || (H._services = {});
+            var noopAsync = function() { return Promise.resolve(null); };
+            H.getService = function(name) {
+                name = String(name || 'default');
+                if (!services[name]) {
+                    var svc = {
+                        name: name,
+                        init: noopAsync, call: noopAsync, invoke: noopAsync,
+                        request: noopAsync, send: noopAsync, get: noopAsync, set: noopAsync,
+                        on: function() {}, off: function() {}, once: function() {},
+                        emit: function() {}, destroy: function() {}, reset: function() {}
+                    };
+                    // 未知服务方法一律返回 Promise，避免宿主缺少实现时直接 TypeError；
+                    // 排除 then，防止服务对象被 Promise.resolve 当成 thenable
+                    if (typeof Proxy === 'function') {
+                        svc = new Proxy(svc, {
+                            get: function(target, key) {
+                                if (key in target || typeof key === 'symbol' ||
+                                    key === 'then' || key === 'constructor') return target[key];
+                                return noopAsync;
+                            }
+                        });
+                    }
+                    services[name] = svc;
+                }
+                return services[name];
+            };
+        }
+
+        // getAccountInfo([opts]): 从宿主登录数据推导账号信息，同时兼容回调式调用
+        if (typeof H.getAccountInfo !== 'function') {
+            H.getAccountInfo = function(opts) {
+                var d = (typeof window.__saveInfoData === 'object' && window.__saveInfoData) || {};
+                var info = {
+                    uid: d.userId || d.uid || d.openId || '',
+                    openId: d.openId || '',
+                    nickname: d.nickname || d.name || '',
+                    avatarUrl: d.avatar || d.avatarUrl || '',
+                    platform: d.platform || 'wx',
+                    platformExt: d.platformExt || 'mix',
+                    serverId: d.serverId || '0',
+                    isGuest: false,
+                    isNewUser: false
+                };
+                if (opts && typeof opts === 'object') {
+                    setTimeout(function() {
+                        try { opts.success && opts.success(info); } catch (e) {}
+                        try { opts.complete && opts.complete(info); } catch (e) {}
+                    }, 0);
+                }
+                return info;
+            };
+        }
+
+        // hideToast(): 宿主无原生 Toast，优先转发 wx mock，其余空实现
+        if (typeof H.hideToast !== 'function') {
+            H.hideToast = function(opts) {
+                try { if (window.wx && typeof window.wx.hideToast === 'function') window.wx.hideToast(opts); } catch (e) {}
+                if (opts && typeof opts === 'object') {
+                    try { opts.success && opts.success(); } catch (e) {}
+                    try { opts.complete && opts.complete(); } catch (e) {}
+                }
+            };
+        }
+
+        // isRunInApp(): 以原生桥是否存在判定是否运行在 App WebView 内
+        if (typeof H.isRunInApp !== 'function') {
+            H.isRunInApp = function() {
+                try {
+                    return typeof window.NativeHttpBridge !== 'undefined' ||
+                           typeof window.ImmersiveBridge !== 'undefined' ||
+                           typeof window.AndroidBridge !== 'undefined';
+                } catch (e) { return false; }
+            };
+        }
+
+        console.log('[Patch ' + PATCH_VERSION + '] ✅ HSDK API 回填完成 (getService/getAccountInfo/hideToast/isRunInApp)');
+    })();
+
     // ========== Hortor SDK Mock ==========
     window.__HORTOR_SDK__ = window.__HORTOR_SDK__ || {
         tga: { track: function() {}, tga: null }
@@ -1590,4 +1678,7 @@
         }
         execNext();
     };
+
+    // ★ 未捕获 Promise 拒绝兜底: 单行吞掉，避免非致命 rejection 中断游戏流程/刷屏
+    window.addEventListener('unhandledrejection', function (e) { try { e && e.preventDefault(); } catch (_e) {} });
 })();

@@ -1230,8 +1230,11 @@ export default {
         const upstream = new WebSocket(targetUrl, [], {
           headers: {
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36 MicroMessenger/7.0.20.1781(0x6700143B) NetType/WIFI MiniProgramEnv/Windows WindowsWechat/WMPF WindowsWechat(0x63090a13) UnifiedPCWindowsWechat(0xf2541937) XWEB/19823',
-            'Origin': 'https://servicewechat.com',
-            'Referer': 'https://servicewechat.com/wx0840558555a454ed/331/page-frame.html',
+            // ★ 盐场是独立域名：Origin/Referer 必须与之同源（不是 servicewechat.com），
+            //   否则服务端按「非官方客户端」判定并向该角色推「客户端数据异常」。
+            //   与 src/utils/batch/tasksSaltField.js 的 _openNative() 保持同一口径。
+            'Origin': 'https://xxz-xyzw-new.hortorgames.com',
+            'Referer': 'https://xxz-xyzw-new.hortorgames.com/',
           },
         });
         upstream.onopen = () => {};
@@ -1262,8 +1265,9 @@ export default {
         const upstream = new WebSocket(targetUrl, [], {
           headers: {
             'User-Agent': WECHAT_UA,
-            'Origin': 'https://servicewechat.com',
-            'Referer': 'https://servicewechat.com/wx0840558555a454ed/331/page-frame.html',
+            // ★ 盐场独立域名：Origin/Referer 同源（见 tasksSaltField.js _openNative）
+            'Origin': 'https://xxz-xyzw-new.hortorgames.com',
+            'Referer': 'https://xxz-xyzw-new.hortorgames.com/',
           },
         });
         upstream.onopen = () => {};
@@ -2357,6 +2361,18 @@ export default {
         headers: {
           ...WX_BATTLE_HEADERS,
           'Host': 'xxz-xyzw-service-battle.hortorgames.com',
+          'Connection': 'keep-alive'
+        }
+      },
+      {
+        // ★ 盐场/蟠桃新服（xxz-xyzw-new）：客户端 game.html 的 HTTP 改写会打到 /api/new。
+        //   此前只有 WS 中继（/ws-salt），HTTP 链接一条都没改写，盐场/蟠桃的接口请求
+        //   从页面直接跨域发出（Origin 非微信身份）→ 服务端回「客户端数据异常」。
+        prefix: '/api/new',
+        target: 'https://xxz-xyzw-new.hortorgames.com',
+        headers: {
+          ...WX_MINI_HEADERS,
+          'Host': 'xxz-xyzw-new.hortorgames.com',
           'Connection': 'keep-alive'
         }
       },

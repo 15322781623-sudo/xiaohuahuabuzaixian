@@ -486,81 +486,102 @@
       </div>
     </div>
 
-    <!-- 添加Token弹窗 -->
+    <!-- 添加Token弹窗（与 Token 管理页统一的布局与自适应） -->
     <n-modal
       v-model:show="showAddTokenModal"
+      class="token-import-modal"
       preset="card"
+      closable
       :bordered="false"
-      style="width: 92%; max-width: 680px; max-height: 85vh;"
-      content-style="overflow-y: auto; max-height: calc(85vh - 60px); padding: 0 20px 20px;"
-      header-style="padding: 16px 20px 12px; border-bottom: 1px solid rgba(0,0,0,0.06);"
+      style="max-height: 90vh"
+      content-style="flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 0 16px 16px;"
+      header-style="padding: 12px 16px 10px;"
     >
       <template #header>
-        <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
-          <span style="font-weight: 600; font-size: 15px;">添加游戏Token</span>
-          <n-radio-group size="small" v-model:value="addTokenImportMethod">
-            <n-radio-button value="wxQrcode">微信扫码</n-radio-button>
-            <n-radio-button value="yyb">应用宝</n-radio-button>
-            <n-radio-button value="phone">手机号码</n-radio-button>
-            <n-radio-button value="bin">BIN多角色</n-radio-button>
-            <n-radio-button value="singlebin">BIN单角色</n-radio-button>
-            <n-radio-button value="manual">手动输入</n-radio-button>
-            <n-radio-button value="url">URL获取</n-radio-button>
-          </n-radio-group>
+        <div class="import-modal-header">
+          <h2 class="import-modal-title">
+            <n-icon><Add /></n-icon>
+            添加游戏Token
+          </h2>
         </div>
       </template>
-      <ClearBinCacheButton />
-      <div
-        v-if="addTokenGroupOptions.length > 0"
-        style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 12px; margin-bottom: 12px; background: rgba(0,0,0,0.03); border-radius: 8px;"
-      >
-        <span style="font-size: 12px; color: #86909c; white-space: nowrap;">导入后加入分组</span>
-        <n-select
-          v-model:value="addTokenGroupIds"
-          multiple
-          clearable
-          size="small"
-          max-tag-count="responsive"
-          :options="addTokenGroupOptions"
-          placeholder="可选：勾选后，本次导入的账号会自动加入这些分组"
-          style="flex: 1 1 240px; min-width: 200px;"
-        />
+
+      <div class="import-method-bar">
+        <n-radio-group class="import-method-tabs" size="small" v-model:value="addTokenImportMethod">
+          <n-radio-button value="wxQrcode">微信扫码</n-radio-button>
+          <n-radio-button value="phone">手机号</n-radio-button>
+          <n-radio-button value="yyb">应用宝扫码</n-radio-button>
+          <n-radio-button value="douyinQrcode">抖音扫码</n-radio-button>
+          <n-radio-button value="bin">BIN多角色</n-radio-button>
+          <n-radio-button value="singlebin">BIN单角色</n-radio-button>
+          <n-radio-button value="manual">手动输入</n-radio-button>
+          <n-radio-button value="url">URL获取</n-radio-button>
+        </n-radio-group>
       </div>
-      <ManualTokenForm
-        v-if="addTokenImportMethod === 'manual'"
-        @cancel="showAddTokenModal = false"
-        @ok="handleAddTokenOk"
-      />
-      <UrlTokenForm
-        v-if="addTokenImportMethod === 'url'"
-        @cancel="showAddTokenModal = false"
-        @ok="handleAddTokenOk"
-      />
-      <WxQrcodeForm
-        v-if="addTokenImportMethod === 'wxQrcode'"
-        @cancel="showAddTokenModal = false"
-        @ok="handleAddTokenOk"
-      />
-      <YybQrcodeForm
-        v-if="addTokenImportMethod === 'yyb'"
-        @cancel="showAddTokenModal = false"
-        @ok="handleAddTokenOk"
-      />
-      <PhoneTokenForm
-        v-if="addTokenImportMethod === 'phone'"
-        @cancel="showAddTokenModal = false"
-        @ok="handleAddTokenOk"
-      />
-      <BinTokenForm
-        v-if="addTokenImportMethod === 'bin'"
-        @cancel="showAddTokenModal = false"
-        @ok="handleAddTokenOk"
-      />
-      <SingleBinTokenForm
-        v-if="addTokenImportMethod === 'singlebin'"
-        @cancel="showAddTokenModal = false"
-        @ok="handleAddTokenOk"
-      />
+
+      <section class="import-settings">
+        <div class="import-settings-head">
+          <span class="import-settings-title">导入设置</span>
+          <span class="import-settings-sub">对本次导入的所有账号生效</span>
+        </div>
+        <ClearBinCacheButton />
+        <div v-if="addTokenGroupOptions.length > 0" class="import-group-row">
+          <span class="import-group-label">导入后加入分组</span>
+          <n-select
+            v-model:value="addTokenGroupIds"
+            class="import-group-select"
+            multiple
+            clearable
+            size="small"
+            max-tag-count="responsive"
+            :options="addTokenGroupOptions"
+            placeholder="可选：勾选后，本次导入的账号会自动加入这些分组"
+          />
+        </div>
+      </section>
+
+      <section class="import-form-area">
+        <ManualTokenForm
+          v-if="addTokenImportMethod === 'manual'"
+          @cancel="showAddTokenModal = false"
+          @ok="handleAddTokenOk"
+        />
+        <UrlTokenForm
+          v-if="addTokenImportMethod === 'url'"
+          @cancel="showAddTokenModal = false"
+          @ok="handleAddTokenOk"
+        />
+        <WxQrcodeForm
+          v-if="addTokenImportMethod === 'wxQrcode'"
+          @cancel="showAddTokenModal = false"
+          @ok="handleAddTokenOk"
+        />
+        <YybQrcodeForm
+          v-if="addTokenImportMethod === 'yyb'"
+          @cancel="showAddTokenModal = false"
+          @ok="handleAddTokenOk"
+        />
+        <DouyinImportForm
+          v-if="addTokenImportMethod === 'douyinQrcode'"
+          @cancel="showAddTokenModal = false"
+          @ok="handleAddTokenOk"
+        />
+        <PhoneTokenForm
+          v-if="addTokenImportMethod === 'phone'"
+          @cancel="showAddTokenModal = false"
+          @ok="handleAddTokenOk"
+        />
+        <BinTokenForm
+          v-if="addTokenImportMethod === 'bin'"
+          @cancel="showAddTokenModal = false"
+          @ok="handleAddTokenOk"
+        />
+        <SingleBinTokenForm
+          v-if="addTokenImportMethod === 'singlebin'"
+          @cancel="showAddTokenModal = false"
+          @ok="handleAddTokenOk"
+        />
+      </section>
     </n-modal>
   </div>
 </template>
@@ -580,7 +601,9 @@ import SingleBinTokenForm from '@/views/TokenImport/singlebin.vue';
 import WxQrcodeForm from '@/views/TokenImport/wxqrcode.vue';
 import PhoneTokenForm from '@/views/TokenImport/phone.vue';
 import YybQrcodeForm from '@/views/TokenImport/yybqrcode.vue';
+import DouyinImportForm from '@/views/TokenImport/DouyinImportForm.vue';
 import ClearBinCacheButton from '@/components/Common/ClearBinCacheButton.vue';
+import { Add } from '@vicons/ionicons5';
 import { pickAsarFile, restoreAsarFile, requestStoredAsarFile, clearAsarHandle, parseAsarIndex, putCachedEntry, getCachedEntryStats, clearCachedEntries } from '@/utils/localResManager';
 import { ENHANCE_KEY, ENHANCE_CODES_KEY, SCRIPTS_KEY, ENHANCEMENTS, ENHANCE_CODE, DEFAULT_ENABLED, PANEL_ENHANCER_FILE, PANEL_ENHANCER_DEPS, LOCAL_RES_FILE, LOCAL_RES_CONFIG_KEY, loadScriptFile, buildAndCacheEnhanceCodes, migrateEnhancementConfig } from '@/utils/gameEnhanceConfig';
 import { getKV, setKV } from '@/utils/tokenDb';

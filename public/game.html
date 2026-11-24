@@ -12,6 +12,44 @@
   <meta name="screen-orientation" content="portrait" />
   <link rel="stylesheet" type="text/css" href="game/style-mobile.1777a.css" />
   <link rel="icon" href="game/favicon.8de18.ico" />
+
+  <!-- ===== H5-SDK（authUser 登录必需）+ APM + tga 埋点：对齐官方 index.html =====
+       加载/初始化失败时静默降级到下方 SDK Mock 与 patch.js 的 __HORTOR_SDK__，
+       不影响本项目「BIN token 注入 + authUser hook」的登录链路。 -->
+  <script src="https://cdn.hortor.net/sdk/sdk_agent.min.js" onerror="console.warn('[H5-SDK] sdk_agent.min.js 加载失败，降级到 Mock')"></script>
+  <script gameid="xyzwdouyinh5" src="https://cdn.hortor.net/sdk/lib/web-apm-iife.bundle.js" onerror="console.warn('[H5-SDK] web-apm 加载失败')"></script>
+  <script src="https://cdn.hortor.net/sdk/lib/thinkingdata.umd.min.js" onerror="console.warn('[H5-SDK] thinkingdata 加载失败')"></script>
+  <script>
+  (function () {
+    try {
+      var sdk = window.HORTOR_AGENT;
+      if (!sdk) { console.warn('[H5-SDK] HORTOR_AGENT 未定义，使用 Mock'); return; }
+      if (typeof thinkingdata !== 'undefined') {
+        sdk.tga = thinkingdata;
+        sdk.tga.init({
+          appId: 'd2709516c99b4eea878b351ce6b0b0ca',
+          name: '__thinkdata__',
+          serverUrl: 'https://tga.hortorgames.com',
+          send_method: 'ajax',
+          useAppTrack: false,
+          showLog: false
+        });
+        sdk.tga.quick('autoTrack');
+      }
+      window.__HORTOR_SDK__ = sdk;
+      // 兼容游戏内以 __HORTOR_SDK__.tga.tga 取实例的写法（下方 Mock 也会补一次）
+      if (sdk.tga) sdk.tga.tga = sdk.tga;
+      sdk.init(function (status) {
+        console.debug('[H5-SDK] init ' + (status ? 'success' : 'error'));
+        if (status && sdk.tga && typeof sdk.tga.track === 'function') {
+          try { sdk.tga.track('sdk_init'); } catch (e) {}
+        }
+      });
+    } catch (e) {
+      console.warn('[H5-SDK] 初始化异常，降级到 Mock:', e);
+    }
+  })();
+  </script>
 </head>
 <body>
   <!-- ===== -0.75. unload → pagehide 兼容层 ===== -->
@@ -685,6 +723,11 @@
       //   改写为同源 /api/* 后由 Worker / dev server 注入微信 UA/Origin/Referer/xweb_xhr。
       { re: /^https?:\/\/xxz-xyzw-service-battle\.hortorgames\.com/i, prefix: '/api/battle' },
       { re: /^https?:\/\/service-battle\.hortorgames\.com/i, prefix: '/api/battle' },
+      // ★ 盐场/蟠桃新服（xxz-xyzw-new）：此前只有 WS 中继规则，HTTP 请求完全没改写，
+      //   浏览器直连时 Origin 是本页面域名、原生端 Origin 是 tauri.localhost / localhost，
+      //   服务端一律回「客户端数据异常，请使用官方最新客户端」，表现为三端都进不去盐场/蟠桃。
+      //   注意：service-battle 域已 NXDOMAIN（旧战场域下线），现役盐场/蟠桃走 new 域。
+      { re: /^https?:\/\/xxz-xyzw-new\.hortorgames\.com/i, prefix: '/api/new' },
       { re: /^https?:\/\/xxz-xyzw\.hortorgames\.com/i, prefix: '/api/xyzw' },
       { re: /^https?:\/\/comb-platform\.hortorgames\.com/i, prefix: '/api/hortor' },
       { re: /^https?:\/\/ucenter-app-server\.hortorgames\.com/i, prefix: '/api/ucenter' },

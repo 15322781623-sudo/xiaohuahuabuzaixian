@@ -782,6 +782,25 @@ export default defineConfig(async () => {
             "xweb_xhr": "1",
           },
         },
+        // ★ 盐场/蟠桃新服（xxz-xyzw-new）：与 _worker.js /api/new 保持一致。
+        //   客户端 game.html 已把该域 HTTP 请求改写为 /api/new；dev 下若缺这条规则，
+        //   请求会落到本地 404，表现为盐场/蟠桃接口「客户端数据异常」。
+        "/api/new": {
+          target: "https://xxz-xyzw-new.hortorgames.com",
+          changeOrigin: true,
+          rewrite: (path) => path.replace(/^\/api\/new/, ""),
+          secure: true,
+          headers: {
+            "User-Agent": WX_PC_UA,
+            Accept: "*/*",
+            Host: "xxz-xyzw-new.hortorgames.com",
+            Origin: "https://servicewechat.com",
+            Referer:
+              "https://servicewechat.com/wx0840558555a454ed/331/page-frame.html",
+            "X-Requested-With": "XMLHttpRequest",
+            "xweb_xhr": "1",
+          },
+        },
         // 游戏用户中心接口代理（与 _worker.js /api/ucenter 保持一致）
         "/api/ucenter": {
           target: "https://ucenter-app-server.hortorgames.com",
@@ -817,6 +836,8 @@ export default defineConfig(async () => {
         },
         // 盐场 WebSocket 中继（网页版）：同源 wss 转发到 xxz-xyzw-new.hortorgames.com/agent，
         // 重写微信小程序 UA/Origin，使网页版通过服务端「客户端数据异常」身份校验。
+        // ★ 盐场是独立域名：Origin/Referer 必须与目标域名同源（不是 servicewechat.com），
+        //   与 tasksSaltField.js 的 _openNative() 口径一致，否则服务端判「非官方客户端」。
         "/ws-salt": {
           target: "wss://xxz-xyzw-new.hortorgames.com",
           changeOrigin: true,
@@ -826,9 +847,24 @@ export default defineConfig(async () => {
           headers: {
             "User-Agent":
               "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36 MicroMessenger/7.0.20.1781(0x6700143B) NetType/WIFI MiniProgramEnv/Windows WindowsWechat/WMPF WindowsWechat(0x63090a13) UnifiedPCWindowsWechat(0xf2541937) XWEB/19823",
-            Origin: "https://servicewechat.com",
-            Referer:
-              "https://servicewechat.com/wx0840558555a454ed/331/page-frame.html",
+            Origin: "https://xxz-xyzw-new.hortorgames.com",
+            Referer: "https://xxz-xyzw-new.hortorgames.com/",
+          },
+        },
+        // ★ 战场域 WebSocket 中继（蟠桃/盐场战斗）：与 _worker.js /ws-battle 保持一致。
+        //   客户端 game.html 的 WS 规则会把 service-battle 域改写成 /ws-battle，
+        //   dev 下缺这条会 404，战斗相关玩法直接连不上。
+        "/ws-battle": {
+          target: "wss://xxz-xyzw-service-battle.hortorgames.com",
+          changeOrigin: true,
+          ws: true,
+          secure: true,
+          rewrite: (path) => path.replace(/^\/ws-battle/, ""),
+          headers: {
+            "User-Agent":
+              "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36 MicroMessenger/7.0.20.1781(0x6700143B) NetType/WIFI MiniProgramEnv/Windows WindowsWechat/WMPF WindowsWechat(0x63090a13) UnifiedPCWindowsWechat(0xf2541937) XWEB/19823",
+            Origin: "https://xxz-xyzw-service-battle.hortorgames.com",
+            Referer: "https://xxz-xyzw-service-battle.hortorgames.com/",
           },
         },
         // 云端配置同步 / 云端后台接口：dev 下同源代理到 apk.xiaohuaxyzw.top，规避浏览器 CORS
