@@ -591,7 +591,7 @@
                   >
                     <span style="font-size: 11px;">
                       {{ group.name }} ({{
-                        getValidGroupTokenIds(group.id).length
+                        groupTokenIdsMap.get(group.id)?.length || 0
                       }})
                     </span>
                   </div>
@@ -5640,11 +5640,16 @@
             <div style="max-height: 150px; overflow-y: auto;">
               <n-checkbox-group v-model:value="newGroupSelectedTokens">
                 <n-grid :cols="3" :x-gap="12" :y-gap="8">
-                  <n-grid-item v-for="token in filteredGroupTokens" :key="token.id">
+                  <n-grid-item v-for="token in visibleGroupTokens" :key="token.id">
                     <n-checkbox :value="token.id">{{ token.name }}</n-checkbox>
                   </n-grid-item>
                 </n-grid>
               </n-checkbox-group>
+              <div v-if="hasMoreGroupTokens" style="text-align: center; margin-top: 8px;">
+                <n-button size="tiny" text type="primary" @click="loadMoreGroupTokens">
+                  显示更多（剩余 {{ filteredGroupTokens.length - visibleGroupTokens.length }} 个）
+                </n-button>
+              </div>
             </div>
           </div>
         </div>
@@ -5792,7 +5797,7 @@
                       {{ group.name }}
                     </span>
                     <n-tag size="small" type="info">
-                      {{ getValidGroupTokenIds(group.id).length }} 个账号
+                      {{ groupTokenIdsMap.get(group.id)?.length || 0 }} 个账号
                     </n-tag>
                   </div>
                   <div
@@ -5804,7 +5809,7 @@
                     "
                   >
                     <div
-                      v-for="tokenId in getValidGroupTokenIds(group.id)"
+                      v-for="tokenId in (groupTokenIdsMap.get(group.id) || [])"
                       :key="tokenId"
                       style="
                         padding: 2px 8px;
@@ -5834,14 +5839,7 @@
                       placeholder="添加账号到分组"
                       size="small"
                       filterable
-                      :options="
-                        tokens
-                          .filter(
-                            (t) =>
-                              !getValidGroupTokenIds(group.id).includes(t.id),
-                          )
-                          .map((t) => ({ label: t.name, value: t.id }))
-                      "
+                      :options="groupAvailableTokenOptionsMap.get(group.id) || []"
                       @update:value="
                         (tokenId) => {
                           if (tokenId) {
@@ -6624,7 +6622,7 @@
                   }"
                   @click="pushSelectByGroup(group.id)"
                 >
-                  {{ group.name }}({{ getValidGroupTokenIds(group.id).length }})
+                  {{ group.name }}({{ groupTokenIdsMap.get(group.id)?.length || 0 }})
                 </div>
               </div>
             </div>
@@ -6816,9 +6814,9 @@
                   <span class="push-stat push-stat-win">{{ card.wins }}胜</span>
                   <span class="push-stat push-stat-loss">{{ card.losses }}负</span>
                 </span>
-                <span class="push-card-conn" :class="'conn-' + card.wsStatus" :title="card.wsStatus === 'connected' && pushOnlineSince[card.id] ? '已连续在线 ' + fmtDuration(nowTs - pushOnlineSince[card.id]) : wsStatusText(card.wsStatus)">
+                <span class="push-card-conn" :class="'conn-' + card.wsStatus" :title="card.wsStatus === 'connected' && pushOnlineSince[card.id] ? '已连续在线 ' + fmtDuration(Date.now() - pushOnlineSince[card.id]) : wsStatusText(card.wsStatus)">
                   <span class="push-card-conn-text">{{ wsStatusText(card.wsStatus) }}</span>
-                  <span v-if="card.wsStatus === 'connected' && pushOnlineSince[card.id]" class="push-card-conn-dur">{{ fmtDuration(nowTs - pushOnlineSince[card.id]) }}</span>
+                  <span v-if="card.wsStatus === 'connected' && pushOnlineSince[card.id]" class="push-card-conn-dur"><OnlineDuration :since="pushOnlineSince[card.id]" /></span>
                 </span>
                 <n-button v-if="card.running" size="tiny" quaternary type="error" @click="pushToggleOne(card.id)" class="push-card-stop">■</n-button>
                 <n-button v-else size="tiny" quaternary type="success" @click="pushToggleOne(card.id)" class="push-card-stop">▶</n-button>
@@ -6913,6 +6911,7 @@ import { getFirstSaturdayOfMonth, getLastSaturday } from "@/utils/clubBattleUtil
 import TokenCard from "@/components/TokenCard.vue";
 import GameWindowToolbar from "@/components/GameWindowToolbar.vue";
 import PurchaseListSelector from "@/components/batch/PurchaseListSelector.vue";
+import OnlineDuration from "@/components/batch/OnlineDuration.vue";
 import useIndexedDB from "@/hooks/useIndexedDB";
 import { storage } from "@/utils/crossPlatformStorage";
 import SponsorModal from "@/components/Common/SponsorModal.vue";
@@ -7253,11 +7252,11 @@ const sortedTokens = computed(() => {
 // 搜索命中的Token ID集合（主卡片网格 v-show 显隐判断用）
 const searchVisibleTokenIds = computed(() => new Set(sortedTokens.value.map(t => t.id)));
 
-// 分组管理弹窗中账号搜索过滤
+// 分组管理弹窗中账号搜索过滤（用防抖后的关键词，避免每敲一个字就重渲染上百个 checkbox）
 const filteredGroupTokens = computed(() => {
-  if (!groupTokenSearch.value.trim()) return sortedTokens.value;
+  if (!groupTokenSearchDebounced.value.trim()) return sortedTokens.value;
   // 支持多关键词搜索（空格或逗号分隔），精准匹配（完整名称或完整片段匹配）
-  const keywords = groupTokenSearch.value.trim().split(/[,，\s]+/).filter(k => k.length > 0).map(k => k.toLowerCase());
+  const keywords = groupTokenSearchDebounced.value.trim().split(/[,，\s]+/).filter(k => k.length > 0).map(k => k.toLowerCase());
   if (keywords.length === 0) return sortedTokens.value;
   return sortedTokens.value.filter(token => {
     const name = token.name?.toLowerCase() || '';
@@ -7304,6 +7303,39 @@ const getSortIcon = (field) => {
 };
 
 const tokens = computed(() => tokenStore.gameTokens);
+
+// ===== 分组账号索引：避免模板内每个分组重复执行 O(n²) 的 getValidGroupTokenIds =====
+const groupTokenIdsMap = computed(() => {
+  const validIds = new Set((tokens.value || []).map((t) => t.id));
+  const map = new Map();
+  for (const group of tokenGroups.value || []) {
+    map.set(group.id, (group.tokenIds || []).filter((id) => validIds.has(id)));
+  }
+  return map;
+});
+
+const groupTokenIdSetsMap = computed(() => {
+  const map = new Map();
+  for (const [groupId, ids] of groupTokenIdsMap.value) map.set(groupId, new Set(ids));
+  return map;
+});
+
+// 每个分组「可添加账号」的 options 只算一次，模板直接查 Map，避免每次渲染重建
+const groupAvailableTokenOptionsMap = computed(() => {
+  const map = new Map();
+  const all = tokens.value || [];
+  for (const group of tokenGroups.value || []) {
+    const selected = groupTokenIdSetsMap.value.get(group.id) || new Set();
+    map.set(group.id, all.filter((t) => !selected.has(t.id)).map((t) => ({ label: t.name, value: t.id })));
+  }
+  return map;
+});
+
+// 分组账号列表分页渲染：默认只渲染前 30 个，避免一次性创建上百个 checkbox
+const groupTokenDisplayLimit = ref(30);
+const visibleGroupTokens = computed(() => filteredGroupTokens.value.slice(0, groupTokenDisplayLimit.value));
+const hasMoreGroupTokens = computed(() => filteredGroupTokens.value.length > groupTokenDisplayLimit.value);
+const loadMoreGroupTokens = () => { groupTokenDisplayLimit.value += 30; };
 
 // 响应式时间引用，每30秒更新一次，确保computed属性能正确响应时间变化
 const currentTime = ref(new Date());
@@ -7544,6 +7576,21 @@ const groupColors = [
   "#eb2f96", // 粉色
   "#fa8c16", // 赤红色
 ];
+
+// 分组管理账号搜索防抖：输入 250ms 后才触发过滤，避免逐字重渲染上百个 checkbox
+const groupTokenSearchDebounced = ref("");
+let _groupTokenSearchTimer = null;
+watch(groupTokenSearch, (val) => {
+  if (_groupTokenSearchTimer) clearTimeout(_groupTokenSearchTimer);
+  _groupTokenSearchTimer = setTimeout(() => {
+    groupTokenSearchDebounced.value = val;
+  }, 250);
+});
+
+// 搜索条件变化后重置「显示更多」的分页数量
+watch(groupTokenSearchDebounced, () => {
+  groupTokenDisplayLimit.value = 30;
+});
 
 // ======================
 // War Guess Feature
@@ -11447,7 +11494,7 @@ const scheduleGroupOptions = computed(() =>
     id: group.id,
     name: group.name,
     color: group.color || '#1677ff',
-    count: tokenStore.getValidGroupTokenIds(group.id).length,
+    count: (groupTokenIdsMap.value.get(group.id) || []).length,
   })),
 );
 
@@ -11457,7 +11504,7 @@ const filteredTokens = computed(() => {
 
   const validTokenIds = new Set();
   selectedGroupIds.value.forEach((groupId) => {
-    tokenStore.getValidGroupTokenIds(groupId).forEach((id) => validTokenIds.add(id));
+    (groupTokenIdsMap.value.get(groupId) || []).forEach((id) => validTokenIds.add(id));
   });
 
   return allTokens.filter((token) => validTokenIds.has(token.id));
@@ -21003,7 +21050,7 @@ const addTokenEnabledTaskCount = computed(
 );
 const addTokenGroupOptions = computed(() =>
   (tokenGroups.value || []).map((group) => ({
-    label: `${group.name} (${tokenStore.getValidGroupTokenIds(group.id).length})`,
+    label: `${group.name} (${(groupTokenIdsMap.value.get(group.id) || []).length})`,
     value: group.id,
   })),
 );
@@ -23064,8 +23111,7 @@ watch(pushCards, (v) => {
 // ===== 账号连接在线状态 / 在线时长统计 =====
 // pushOnlineSince: { [tokenId]: 连接成功时的时间戳 }，断开即清除
 const pushOnlineSince = reactive({});
-// nowTs 每秒更新，驱动「在线时长」实时跳动（避免只用静态时间戳导致不刷新）
-const nowTs = ref(Date.now());
+// 在线时长由 OnlineDuration 子组件自己按秒更新，主组件不再持有每秒变化的 ref
 
 // WebSocket 状态 -> 中文文案
 const wsStatusText = (ws) => {
@@ -23281,7 +23327,6 @@ const clearAllPushCards = () => {
 const _startPushCheck = () => {
   if (_pushCheckTimer) return;
   _pushCheckTimer = setInterval(() => {
-    nowTs.value = Date.now(); // 驱动在线时长实时跳动
     if (!window._pt) { isAnyPushRunning.value = false; return; }
     // 检查卡片列表中是否有正在运行的账号
     isAnyPushRunning.value = pushCards.value.some(c => window._pt[c.id] && window._pt[c.id].running);

@@ -72,6 +72,7 @@ declare module 'vue' {
     NightmarePreset: typeof import('./src/components/cards/NightmarePreset.vue')['default']
     NightmareTab: typeof import('./src/components/batch/manualTabs/NightmareTab.vue')['default']
     NightmareTeamModal: typeof import('./src/components/NightmareTeamModal.vue')['default']
+    OnlineDuration: typeof import('./src/components/batch/OnlineDuration.vue')['default']
     PeachBattleRecords: typeof import('./src/components/Club/PeachBattleRecords.vue')['default']
     PeachInfo: typeof import('./src/components/Club/PeachInfo.vue')['default']
     PetTab: typeof import('./src/components/batch/manualTabs/PetTab.vue')['default']
