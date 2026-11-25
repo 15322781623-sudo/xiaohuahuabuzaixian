@@ -107,6 +107,7 @@
             <n-button size="small" :loading="redeemLoading" @click="loadRedeemCodes">刷新</n-button>
             <n-button size="small" @click="copyCodesByPlan('month')">复制月付码</n-button>
             <n-button size="small" @click="copyCodesByPlan('year')">复制年付码</n-button>
+            <n-button size="small" @click="copyCodesByPlan('permanent')">复制永久码</n-button>
             <n-popconfirm @positive-click="invalidateAllCodes">
               <template #trigger>
                 <n-button size="small" type="error" quaternary :loading="invalidatingAll">全部作废</n-button>
@@ -118,6 +119,7 @@
         <div class="redeem-generate">
           <n-button size="small" :type="codeGenPlan === 'month' ? 'primary' : 'default'" @click="codeGenPlan = 'month'">月付 ¥2</n-button>
           <n-button size="small" :type="codeGenPlan === 'year' ? 'primary' : 'default'" @click="codeGenPlan = 'year'">年付 ¥20</n-button>
+          <n-button size="small" :type="codeGenPlan === 'permanent' ? 'primary' : 'default'" @click="codeGenPlan = 'permanent'">永久卡</n-button>
           <n-input-number v-model:value="codeGenCount" :min="1" :max="100" size="small" style="width: 110px" />
           <span class="order-time">一次最多 100 个</span>
           <n-button type="primary" size="small" :loading="generatingCodes" @click="generateRedeemCodes">
@@ -179,7 +181,7 @@
             <div v-for="(c, index) in pagedRedeemCodes" :key="c.code" class="rc-row">
               <span class="rc-index text-muted">{{ (redeemPage - 1) * redeemPageSize + index + 1 }}</span>
               <span class="rc-code"><code class="card-key-code">{{ c.code }}</code></span>
-              <span class="rc-plan">{{ c.plan === 'year' ? '年付 ¥20' : '月付 ¥2' }}</span>
+              <span class="rc-plan">{{ planLabel(c.plan) }}</span>
               <span class="rc-status" :class="redeemStatusClass(c)">
                 {{ redeemStatusText(c) }}
               </span>
@@ -216,7 +218,7 @@
       <!-- 卡密列表 -->
       <div class="cards-list-card">
         <div class="list-header">
-          <h3>卡密列表</h3>
+          <h3>卡密列表 <span v-if="syncingList" class="sync-hint">同步历史卡数据中…</span></h3>
           <div class="list-header-actions">
             <n-input
               v-model:value="searchText"
@@ -317,10 +319,11 @@
         <div class="renew-modal">
           <h3>续费更新服务</h3>
           <p class="renew-target">卡密：<code>{{ renewTarget }}</code></p>
-          <p class="renew-price">价格：<b>¥2 / 月</b> 或 <b>¥20 / 年</b>（年付优惠）</p>
+          <p class="renew-price">价格：<b>¥2 / 月</b> 或 <b>¥20 / 年</b>（年付优惠）；永久卡有效期到 <b>2999-12-01</b></p>
           <div class="renew-actions">
             <n-button type="primary" :loading="renewing" @click="confirmRenew('month')">续费 1 个月 (¥2)</n-button>
             <n-button type="primary" :loading="renewing" @click="confirmRenew('year')">续费 1 年 (¥20)</n-button>
+            <n-button type="primary" :loading="renewing" @click="confirmRenew('permanent')">续费永久</n-button>
             <n-button @click="showRenewModal = false">取消</n-button>
           </div>
         </div>
@@ -354,6 +357,7 @@
 
 <script setup>
 import { ref, computed, watch } from 'vue';
+import { useLocalStorage } from '@vueuse/core';
 import { NInput, NButton, NInputNumber, NTag, NPagination, useMessage } from 'naive-ui';
 
 const WORKER_BASE = 'https://apk.xiaohuaxyzw.top';
@@ -370,8 +374,9 @@ const generateCount = ref(1);
 const generating = ref(false);
 const generatedKeys = ref([]);
 
-// 卡密列表
-const cards = ref([]);
+// 卡密列表：本地持久化缓存，进入页面直接用缓存，避免每次重复请求全量数据
+const cards = useLocalStorage('xyzw_card_manager_cards_v1', []);
+const cardsCacheAt = useLocalStorage('xyzw_card_manager_cards_at_v1', '');
 const loading = ref(false);
 const actionLoading = ref('');
 
@@ -460,10 +465,14 @@ const verifyAdmin = async () => {
     }
 
     adminVerified.value = true;
-    message.success('验证成功');
 
-    // 验证成功后再加载卡密列表（不阻塞登录）
-    loadCards();
+    // 优先使用本地缓存：进入页面不再重复拉取全量卡密/订单/兑换码
+    if (cards.value.length > 0) {
+      message.success('验证成功（已加载本地缓存，点「刷新」可获取最新数据）');
+    } else {
+      message.success('验证成功');
+      loadCards();
+    }
   } catch (e) {
     adminError.value = `网络错误：${e.message}`;
   } finally {
@@ -504,29 +513,52 @@ const generateCards = async () => {
 
 /**
  * 加载卡密列表
+ * 旧版卡密没有 KV metadata：服务端每轮最多回填 400 张并返回 metaPending，
+ * 这里循环拉取直到全部补齐，避免只显示一部分卡密、搜索也搜不到。
  */
+const syncingList = ref(false);
 const loadCards = async () => {
   loading.value = true;
+  syncingList.value = false;
+  let pending = 0;
+  let offset = 0;
+  let rounds = 0;
+  // 旧卡按 offset 分页返回，这里按 cardKey 合并多轮结果
+  const merged = new Map();
   try {
-    const resp = await fetch(`${WORKER_BASE}/api/card/list`, {
-      headers: { 'X-Admin-Password': adminPassword.value },
-    });
-    const data = await resp.json();
+    do {
+      const resp = await fetch(`${WORKER_BASE}/api/card/list?offset=${offset}`, {
+        headers: { 'X-Admin-Password': adminPassword.value },
+      });
+      const data = await resp.json();
 
-    if (data.success) {
-      cards.value = data.cards || [];
-      // 删除/刷新后当前页可能越界，回退到第一页避免空页
-      if (currentPage.value > Math.max(1, Math.ceil(cards.value.length / pageSize.value))) {
-        currentPage.value = 1;
+      if (!data.success) {
+        message.error(data.error || '加载失败');
+        return;
       }
-      loadOrders();
-    } else {
-      message.error(data.error || '加载失败');
+      for (const card of data.cards || []) merged.set(card.cardKey, card);
+      cards.value = [...merged.values()];
+      cardsCacheAt.value = new Date().toISOString();
+      pending = data.metaPending || 0;
+      offset = data.nextOffset || 0;
+      rounds++;
+      syncingList.value = pending > 0;
+    } while (pending > 0 && rounds < 40);
+
+    if (pending > 0) {
+      message.warning(`还有 ${pending} 张历史卡待同步，请稍后点击刷新继续`);
     }
+
+    // 删除/刷新后当前页可能越界，回退到第一页避免空页
+    if (currentPage.value > Math.max(1, Math.ceil(cards.value.length / pageSize.value))) {
+      currentPage.value = 1;
+    }
+    loadOrders();
   } catch (e) {
     message.error(`网络错误：${e.message}`);
   } finally {
     loading.value = false;
+    syncingList.value = false;
   }
 };
 
@@ -618,7 +650,8 @@ const deleteCard = async (cardKey) => {
 
     if (data.success) {
       message.success('卡密已删除');
-      await loadCards();
+      // 本地移除即可，无需重新拉取全量列表
+      cards.value = cards.value.filter(c => c.cardKey !== cardKey);
     } else {
       message.error(data.error || '删除失败');
     }
@@ -659,6 +692,8 @@ const renewCard = async (cardKey, plan) => {
       message.success(`续费成功，更新服务到期：${formatDate(data.updateServiceExpireAt)}`);
       showRenewModal.value = false;
       patchCardExpire(renewTarget.value, data.updateServiceExpireAt);
+      // 续费属于数据变更：本地先更新界面，再后台拉取最新列表
+      loadCards();
     } else {
       message.error(data.error || '续费失败');
     }
@@ -710,6 +745,8 @@ const confirmResetExpire = async () => {
       message.success(`已重置，更新服务到期：${formatDate(data.updateServiceExpireAt)}`);
       showResetModal.value = false;
       patchCardExpire(resetTarget.value, data.updateServiceExpireAt);
+      // 重置属于数据变更：本地先更新界面，再后台拉取最新列表
+      loadCards();
     } else {
       message.error(data.error || '重置失败');
     }
@@ -721,7 +758,7 @@ const confirmResetExpire = async () => {
 };
 
 // 支付订单确认（运营核对收款 → 一键确认自动续费）
-const orders = ref([]);
+const orders = useLocalStorage('xyzw_card_manager_orders_v1', []);
 const ordersLoading = ref(false);
 const confirmingOrderId = ref('');
 
@@ -805,11 +842,14 @@ const deleteOrder = async (orderId) => {
 };
 
 // 续费兑换码管理（方案A：运营发码 → 用户凭码自动续期）
-const redeemCodes = ref([]);
+const redeemCodes = useLocalStorage('xyzw_card_manager_redeem_codes_v1', []);
 const redeemLoading = ref(false);
 const generatingCodes = ref(false);
 const deletingCode = ref('');
 const codeGenPlan = ref('month');
+// 档位文案：permanent = 永久卡（兑换后「更新服务到期」固定到 2999-12-01）
+const planLabel = (plan) => plan === 'permanent' ? '永久卡' : plan === 'year' ? '年付 ¥20' : '月付 ¥2';
+const planShortLabel = (plan) => plan === 'permanent' ? '永久' : plan === 'year' ? '年付' : '月付';
 const codeGenCount = ref(1);
 const lastGeneratedCodes = ref([]); // 本批生成的兑换码，供「复制全部」
 
@@ -834,7 +874,7 @@ const filteredRedeemCodes = computed(() => {
   let list = redeemCodes.value;
   if (q) {
     list = list.filter((c) => {
-      const plan = c.plan === 'year' ? '年付 ¥20' : '月付 ¥2';
+      const plan = planLabel(c.plan);
       const status = redeemStatusText(c);
       return [c.code, plan, status, c.usedBy, c.createdAt, c.usedAt, c.invalidatedAt]
         .filter(Boolean)
@@ -900,7 +940,7 @@ const copyAllRedeemCodes = () => {
 
 // 按档位复制「未使用」的兑换码（只复制兑换码本身，一行一个）
 const copyCodesByPlan = (plan) => {
-  const label = plan === 'year' ? '年付' : '月付';
+  const label = planShortLabel(plan);
   const list = filteredRedeemCodes.value.filter((c) => c.plan === plan && !c.used && !c.invalidated);
   if (!list.length) {
     message.warning(`当前列表没有可用的${label}兑换码`);
@@ -1000,7 +1040,7 @@ const generateRedeemCodes = async () => {
       allCodes.push(...data.codes);
     }
     lastGeneratedCodes.value = allCodes;
-    message.success(`已生成 ${allCodes.length} 个${codeGenPlan.value === 'year' ? '年付' : '月付'}兑换码（90 天内有效）`);
+    message.success(`已生成 ${allCodes.length} 个${planShortLabel(codeGenPlan.value)}兑换码（90 天内有效）`);
     await loadRedeemCodes();
   } catch (e) {
     if (allCodes.length) {
@@ -1239,6 +1279,13 @@ const formatDate = (dateStr) => {
 
 .list-header h3 {
   flex-shrink: 0;
+}
+
+.sync-hint {
+  margin-left: 8px;
+  font-size: 12px;
+  font-weight: normal;
+  color: #f0a020;
 }
 
 .list-header-actions {

@@ -1046,6 +1046,7 @@
             </div>
             <div class="tr-item-right">
               <span class="tr-item-time">{{ record.elapsedStr || '执行中...' }}</span>
+              <span class="tr-item-retry" v-if="record.retryCount > 0">补跑 {{ record.retryCount }} 轮</span>
               <span class="tr-item-badge" :class="`tr-badge-${record.status}`">
                 {{ record.status === 'success' ? '已完成' : record.status === 'partial' ? '部分完成' : record.status === 'fail' ? '失败' : '执行中' }}
               </span>
@@ -1090,6 +1091,24 @@
             </div>
           </div>
           
+          <!-- 补跑成功账号（可展开）：补跑恢复后从失败明细里被剔除的账号会记在这里 -->
+          <div class="tr-recovered-accounts" v-if="record.recoveredAccounts && record.recoveredAccounts.length > 0">
+            <div class="tr-recovered-header" @click="record.showRecoveredDetails = !record.showRecoveredDetails">
+              <span class="tr-recovered-toggle">{{ record.showRecoveredDetails ? '▼' : '▶' }}</span>
+              <span class="tr-recovered-count">补跑成功账号 ({{ record.recoveredAccounts.length }})</span>
+            </div>
+            <div class="tr-recovered-list" v-show="record.showRecoveredDetails">
+              <div
+                v-for="(account, idx) in record.recoveredAccounts"
+                :key="idx"
+                class="tr-recovered-item"
+              >
+                <span class="tr-recovered-name">{{ account.name }}</span>
+                <span class="tr-recovered-meta">第 {{ account.round || 1 }} 轮补跑 · {{ formatTime(account.time) }}</span>
+              </div>
+            </div>
+          </div>
+
           <!-- 失败账号详情（可展开） -->
           <div class="tr-failed-accounts" v-if="record.failedAccounts && record.failedAccounts.length > 0">
             <div class="tr-failed-header" @click="record.showFailedDetails = !record.showFailedDetails">
@@ -17464,6 +17483,9 @@ const executeScheduledTask = async (task, options = {}) => {
       let retryBaseSuccessCount = 0;
       let retryBaseFailCount = 0;
       let retryBaseFailedAccounts = [];
+      // ✅ 本轮被补跑的账号名与轮次：收尾时把「补跑成功」的账号写进 recoveredAccounts，便于在完成情况里看到结果
+      let retryWatchNames = null;
+      let retryRoundNo = 0;
       // 定时器 / 收尾统计写的是「本轮补跑账号」的结果，这里叠加原记录中未参与补跑的账号数据
       const mergeRetryStats = (successCount, failCount, failedAccounts) => {
         if (!didReuseRecord) return { successCount, failCount, failedAccounts };
@@ -17499,7 +17521,9 @@ const executeScheduledTask = async (task, options = {}) => {
         rec.failedAccounts = retryBaseFailedAccounts;
         rec.retryCount = (Number(rec.retryCount) || 0) + 1;
         rec.lastRetryAt = Date.now();
-        console.log(`[定时任务] ${taskLabel} 补跑：合并进原记录（成功基线 ${retryBaseSuccessCount}，失败基线 ${retryBaseFailCount}，本轮 ${availableTokens.length} 个）`);
+        retryWatchNames = retryNames;
+        retryRoundNo = rec.retryCount;
+        console.log(`[定时任务] ${taskLabel} 补跑：合并进原记录（第 ${retryRoundNo} 轮，成功基线 ${retryBaseSuccessCount}，失败基线 ${retryBaseFailCount}，本轮 ${availableTokens.length} 个）`);
       } else {
         // 首轮执行，或原记录已被清空/裁剪（兜底）：新建记录
         const newRecordKey = `${task.id || task.name}|${taskName}|${taskStartTime}|${Math.random().toString(36).slice(2, 8)}`;
@@ -17520,6 +17544,8 @@ const executeScheduledTask = async (task, options = {}) => {
           progressPercent: 0,
           // 新增：失败账号详情
           failedAccounts: [],
+          // 新增：补跑成功账号（跨轮累积，[{ name, round, time }]）
+          recoveredAccounts: [],
           // 新增：计划执行时间（如果是定时任务）
           scheduledTime: null,
         }) - 1;
@@ -18603,6 +18629,24 @@ const executeScheduledTask = async (task, options = {}) => {
               } else {
                 // 否则根据实际完成情况计算进度
                 taskExecutionRecords.value[taskRecordIndex].progressPercent = totalAccounts > 0 ? Math.round((totalCompleted / totalAccounts) * 100) : 0;
+              }
+
+              // ✅ 补跑结果可观测：本轮补跑成功（completed）且此前在失败列表里的账号 → 记入 recoveredAccounts
+              const recForRetry = taskExecutionRecords.value[taskRecordIndex];
+              if (recForRetry && retryWatchNames && retryWatchNames.size > 0) {
+                const recovered = Array.isArray(recForRetry.recoveredAccounts) ? recForRetry.recoveredAccounts : [];
+                const recoveredNames = new Set(recovered.map((a) => a?.name));
+                const nowTs = Date.now();
+                availableTokens.forEach((tokenId) => {
+                  if (tokenStatus.value[tokenId] !== 'completed') return;
+                  const tokenName = tokens.value.find((t) => t.id === tokenId)?.name;
+                  if (!tokenName || !retryWatchNames.has(tokenName) || recoveredNames.has(tokenName)) return;
+                  recoveredNames.add(tokenName);
+                  recovered.push({ name: tokenName, round: retryRoundNo || 1, time: nowTs });
+                });
+                recForRetry.recoveredAccounts = recovered;
+                // 首次出现时默认展开，避免用户以为「只有失败账号」
+                recForRetry.showRecoveredDetails = true;
               }
             } else {
               // 十殿挑战：只更新 runningCount 为 0，保留已有的 successCount/failCount
@@ -28088,6 +28132,84 @@ html[data-theme="dark"] .tr-failed-name { color: #ddd; }
 .tr-failed-error {
   color: #F44336;
   word-break: break-word;
+  line-height: 1.4;
+}
+
+/* 已补跑轮数徽标 */
+.tr-item-retry {
+  font-size: 11px;
+  color: #FF9800;
+  background: rgba(255, 152, 0, 0.12);
+  border-radius: 3px;
+  padding: 1px 6px;
+  margin-right: 6px;
+}
+
+/* 补跑成功账号详情 */
+.tr-recovered-accounts {
+  border-top: 1px solid rgba(0, 0, 0, 0.1);
+  padding-top: 10px;
+}
+
+html[data-theme="dark"] .tr-recovered-accounts {
+  border-top-color: rgba(255, 255, 255, 0.1);
+}
+
+.tr-recovered-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  padding: 6px 8px;
+  border-radius: 4px;
+  transition: background 0.2s ease;
+  font-size: 13px;
+  color: #4CAF50;
+  font-weight: 500;
+}
+
+.tr-recovered-header:hover {
+  background: rgba(76, 175, 80, 0.1);
+}
+
+.tr-recovered-toggle {
+  font-size: 10px;
+  transition: transform 0.2s ease;
+}
+
+.tr-recovered-count {
+  flex: 1;
+}
+
+.tr-recovered-list {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+.tr-recovered-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  background: rgba(76, 175, 80, 0.06);
+  border-radius: 6px;
+  border-left: 2px solid #4CAF50;
+  font-size: 12px;
+}
+
+.tr-recovered-name {
+  font-weight: 600;
+  color: #333;
+}
+
+html[data-theme="dark"] .tr-recovered-name { color: #ddd; }
+
+.tr-recovered-meta {
+  color: #4CAF50;
   line-height: 1.4;
 }
 

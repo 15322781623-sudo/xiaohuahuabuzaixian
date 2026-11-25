@@ -816,7 +816,7 @@ const redeem = async () => {
   redeeming.value = true;
   try {
     const data = await redeemUpdateService(boundCardKey.value, redeemCode.value);
-    message.success(`兑换成功，已续费 ${data.plan === 'year' ? '1 年' : '1 个月'}，新到期：${formatExpireShort(data.updateServiceExpireAt)}`);
+    message.success(`兑换成功，已续费 ${data.plan === 'permanent' ? '永久' : (data.plan === 'year' ? '1 年' : '1 个月')}，新到期：${formatExpireShort(data.updateServiceExpireAt)}`);
     redeemCode.value = '';
     loadUsStatus();
   } catch (e) {
@@ -949,7 +949,7 @@ const submitRenew = async () => {
   renewing.value = true;
   try {
     const data = await redeemUpdateService(cardKey, renewCode.value);
-    message.success(`兑换成功，已续费 ${data.plan === 'year' ? '1 年' : '1 个月'}，可以继续使用`);
+    message.success(`兑换成功，已续费 ${data.plan === 'permanent' ? '永久' : (data.plan === 'year' ? '1 年' : '1 个月')}，可以继续使用`);
     renewCode.value = '';
     // 续费成功 → 解除强制拦截
     renewForced.value = false;

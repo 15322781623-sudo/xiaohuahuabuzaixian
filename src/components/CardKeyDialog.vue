@@ -251,7 +251,7 @@ const handleRenew = async () => {
   errorMsg.value = '';
   try {
     const data = await redeemUpdateService(cardKey, renewCode.value);
-    window.$message?.success(`兑换成功，已续费 ${data.plan === 'year' ? '1 年' : '1 个月'}，正在重新激活…`);
+    window.$message?.success(`兑换成功，已续费 ${data.plan === 'permanent' ? '永久' : (data.plan === 'year' ? '1 年' : '1 个月')}，正在重新激活…`);
     renewCode.value = '';
     showRenew.value = false;
     // 续费成功后自动重新激活（激活码不变，此时服务端放行）

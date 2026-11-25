@@ -109,12 +109,29 @@ const syncDevMapOnSave = async (kv, cardKey, prev, next) => {
 };
 
 /**
+ * 卡密摘要（写入 KV metadata）：列表接口直接从 kv.list 读取，避免逐张 get。
+ * 注意：Cloudflare KV metadata 上限 1024 字节，这里只保留列表展示需要的精简字段。
+ */
+function buildCardMeta(data) {
+  const expire = computeUpdateServiceExpire(data);
+  return {
+    status: data.status || 'unused',
+    createdAt: data.createdAt || null,
+    deviceId: data.deviceId || null,
+    activatedAt: data.activatedAt || null,
+    resetCount: data.resetCount || 0,
+    lastResetAt: data.lastResetAt || null,
+    updateServiceExpireAt: expire.getTime() > 0 ? expire.toISOString() : null,
+  };
+}
+
+/**
  * 保存卡密数据到 KV，并同步索引 / 反向索引 / 缓存
  */
 async function saveCard(kv, cardKey, data) {
   if (!kv) throw new Error('CARD_KV 未绑定');
   const prev = await getCard(kv, cardKey);
-  await kv.put(`card:${cardKey}`, JSON.stringify(data));
+  await kv.put(`card:${cardKey}`, JSON.stringify(data), { metadata: buildCardMeta(data) });
   await addCardToIndex(kv, cardKey);
   await syncDevMapOnSave(kv, cardKey, prev, data);
   // 写操作后立即失效所有短时缓存，避免后台/客户端读到旧状态
@@ -123,56 +140,75 @@ async function saveCard(kv, cardKey, data) {
 }
 
 /**
- * 读取卡密列表：命中 60 秒缓存时只消耗 1 次 KV 读；过期才全量扫描一次并回写。
- * ⚠️ 索引非空但一张卡都读不到（KV 限流/429）时绝不写缓存，避免把「假空列表」缓存住。
+ * 读取卡密列表（旧卡只读分页，绝不回写）：
+ * - 有 metadata 的卡：kv.list 一次带出（每页 1000 个 key，2400 张卡 3 次子请求）。
+ * - 早期写入、没有 metadata 的卡：按 offset 分页 get 返回，不回写 metadata。
+ *   ⚠️ Cloudflare KV 免费版每天只有 1000 次写，自动回填 2400 张会瞬间耗尽写额度，
+ *      导致激活/续费/重置全部 500，因此列表保持只读。
+ * - 全部旧卡读完后才写 1 次列表缓存（legacyOffset=-1 表示完整）。
  */
-async function getCachedCardList(kv) {
-  try {
-    const raw = await kv.get(LIST_CACHE_KEY);
-    if (raw) {
-      const cached = JSON.parse(raw);
-      if (cached?.at && Date.now() - cached.at < LIST_CACHE_TTL_MS && Array.isArray(cached.cards)) {
-        return cached.cards;
-      }
-    }
-  } catch { /* 缓存损坏则重新扫描 */ }
+const LIST_META_BATCH = 600;
 
-  const index = await getCardIndex(kv);
-  // ✅ 兜底：用 kv.list 全量扫描真实卡密，补全可能因 KV 限流/并发写入而丢失的索引项，
-  //    直接根治「新生成的卡密不在列表、搜索也搜不到」——无论 card_index 是否漏写，列表都以真实数据为准。
-  try {
-    const realKeys = await listAllCardKeys(kv);
-    if (realKeys.length > index.length) {
-      const set = new Set(index);
-      for (const k of realKeys) if (!set.has(k)) index.push(k);
-      // 顺手把索引修好，避免下次仍残缺
-      try { await kv.put('card_index', JSON.stringify(index)); } catch { /* 修复失败不影响本次列表 */ }
-    }
-  } catch { /* 兜底失败不影响主流程 */ }
-  const results = await Promise.all(index.map(async (cardKey) => {
-    const data = await getCard(kv, cardKey);
-    if (!data) return null;
-    const expire = computeUpdateServiceExpire(data);
-    return {
-      cardKey,
-      status: data.status || 'unused',
-      createdAt: data.createdAt || null,
-      deviceId: data.deviceId || null,
-      activatedAt: data.activatedAt || null,
-      resetCount: data.resetCount || 0,
-      lastResetAt: data.lastResetAt || null,
-      updateServiceExpireAt: expire.getTime() > 0 ? expire.toISOString() : null,
-    };
-  }));
-  const cards = results.filter(Boolean);
-  // 大量读不到 = KV 限流 / 故障，绝不把残缺列表写进缓存（容忍少量孤儿索引项）
-  const missing = index.length - cards.length;
-  if (missing > Math.max(5, Math.floor(index.length * 0.05))) {
-    console.error(`[卡密/list] 仅读到 ${cards.length}/${index.length} 张卡（疑似 KV 限流），本次不写缓存`);
-    return cards;
+async function getCachedCardList(kv, offset = 0) {
+  const start = Math.max(0, Number(offset) || 0);
+
+  // 只有完整列表才命中缓存（offset=0 时）
+  if (start === 0) {
+    try {
+      const raw = await kv.get(LIST_CACHE_KEY);
+      if (raw) {
+        const cached = JSON.parse(raw);
+        if (cached?.at && Date.now() - cached.at < LIST_CACHE_TTL_MS
+            && Array.isArray(cached.cards) && cached.legacyOffset === -1) {
+          return { cards: cached.cards, metaPending: 0, nextOffset: 0 };
+        }
+      }
+    } catch { /* 缓存损坏则重新扫描 */ }
   }
-  try { await kv.put(LIST_CACHE_KEY, JSON.stringify({ at: Date.now(), cards })); } catch { /* ignore */ }
-  return cards;
+
+  const metaCards = [];
+  const legacyKeys = [];
+  let cursor;
+  try {
+    do {
+      const page = await kv.list({ prefix: 'card:', cursor });
+      for (const k of page.keys) {
+        const cardKey = k.name.slice('card:'.length);
+        if (k.metadata && typeof k.metadata === 'object' && k.metadata.status) {
+          metaCards.push({ cardKey, ...k.metadata });
+        } else {
+          legacyKeys.push(cardKey);
+        }
+      }
+      cursor = page.list_complete ? undefined : page.cursor;
+    } while (cursor);
+  } catch (e) {
+    console.error('[卡密/list] 扫描 card: 失败:', e.message);
+  }
+
+  // 每轮都返回 metadata 卡（前端按 cardKey 去重合并）
+  const cards = [...metaCards];
+  const batch = legacyKeys.slice(start, start + LIST_META_BATCH);
+  let failed = 0;
+  if (batch.length) {
+    const filled = await Promise.all(batch.map(async (cardKey) => {
+      const data = await getCard(kv, cardKey);
+      if (!data) return null;
+      return { cardKey, ...buildCardMeta(data) };
+    }));
+    for (const c of filled) {
+      if (c) cards.push(c);
+      else failed++;
+    }
+  }
+
+  const nextOffset = start + batch.length;
+  const metaPending = Math.max(0, legacyKeys.length - nextOffset);
+  if (metaPending === 0 && failed === 0 && cards.length > 0) {
+    // 完整列表：写 1 次缓存（免费版写额度很紧，这里只写一次）
+    try { await kv.put(LIST_CACHE_KEY, JSON.stringify({ at: Date.now(), cards, legacyOffset: -1 })); } catch { /* ignore */ }
+  }
+  return { cards, metaPending, nextOffset };
 }
 
 /**
@@ -273,6 +309,10 @@ const UPDATE_SERVICE_FREE_DAYS = 30;   // 首次激活赠送：1 个月（≈30 
 //    已续费/兑换的卡以其自身 updateServiceExpireAt 为准，不在此调整范围内。
 const FREE_PERIOD_END_ISO = '2026-12-06T15:59:59.000Z';
 
+// 永久卡：兑换后「更新服务到期」固定到 2999-12-01 当天结束（UTC+8 23:59:59 → 15:59:59Z）。
+// 不参与「顺延 / 从今天起算」逻辑，也不受当前时间影响；前端只显示日期，即 2999/12/01。
+const PERMANENT_EXPIRE_ISO = '2999-12-01T15:59:59.000Z';
+
 /**
  * 计算卡密的更新服务到期时间
  * - 已显式设置 updateServiceExpireAt：直接用（运营 grant / 续费 / 兑换写入）——「已续费兑换的不调整」
@@ -333,11 +373,18 @@ function addCalendarMonths(baseMs, months) {
 /**
  * 方案1：为卡密延长更新服务（时长服务端写死，防前端篡改）
  * plan: 'month'→1 个月，'year'→12 个月（均按日历，跨年同月同日）；未到期则顺延，已过期则从今天起算
+ *       'permanent'→直接固定到 2999-12-01（永久卡，不参与顺延）
  * 返回新的到期时间（ISO 字符串）
  */
 async function applyUpdateServiceRenewal(cardKv, cardKey, plan) {
   const card = await getCard(cardKv, cardKey);
   if (!card) throw new Error('卡密不存在');
+  // 永久卡：直接固定到 2999-12-01，不能走日历月顺延（否则会从 2999 再加 1 月/1 年）
+  if (plan === 'permanent') {
+    card.updateServiceExpireAt = PERMANENT_EXPIRE_ISO;
+    await saveCard(cardKv, cardKey, card);
+    return card.updateServiceExpireAt;
+  }
   const addMonths = plan === 'year' ? 12 : 1;
   const base = computeRenewalBaseMs(card);
   card.updateServiceExpireAt = new Date(addCalendarMonths(base, addMonths)).toISOString();
@@ -1665,8 +1712,9 @@ export default {
         }
         // ✅ 直接读取缓存的卡密摘要：命中 60 秒缓存时只消耗 1 次 KV 读，
         //    过期才全量扫描一次并回写；写卡操作会主动删缓存保证即时可见
-        const cards = await getCachedCardList(cardKv);
-        return cardJson({ success: true, cards });
+        const offset = Number(url.searchParams.get('offset')) || 0;
+        const { cards, metaPending, nextOffset } = await getCachedCardList(cardKv, offset);
+        return cardJson({ success: true, cards, metaPending, nextOffset });
       } catch (e) {
         console.error('[卡密/list] 错误:', e.message);
         return cardJson({ success: false, error: '服务器错误: ' + e.message }, 500);
@@ -1695,7 +1743,7 @@ export default {
           if (!card || card.status !== 'activated' || card.updateServiceExpireAt) return;
           // 统一免费期到 2026-12-06（已续费/已兑换的卡有 updateServiceExpireAt，已被上面 return 跳过，不调整）
           card.updateServiceExpireAt = FREE_PERIOD_END_ISO;
-          await cardKv.put(`card:${key}`, JSON.stringify(card));
+          await cardKv.put(`card:${key}`, JSON.stringify(card), { metadata: buildCardMeta(card) });
           fixed++;
         }));
         try { await cardKv.delete(LIST_CACHE_KEY); } catch { /* ignore */ }
@@ -1862,6 +1910,12 @@ export default {
         if (!normalizedTarget) return cardJson({ success: false, error: '缺少卡密' }, 400);
         const card = await getCard(cardKv, normalizedTarget);
         if (!card) return cardJson({ success: false, error: '卡密不存在' }, 404);
+        // 永久卡：运营直接授权到 2999-12-01，不走 months 顺延与 36 个月上限
+        if (plan === 'permanent') {
+          card.updateServiceExpireAt = PERMANENT_EXPIRE_ISO;
+          await saveCard(cardKv, normalizedTarget, card);
+          return cardJson({ success: true, updateServiceExpireAt: card.updateServiceExpireAt, plan: 'permanent', months: null });
+        }
         // 时长：plan=year→12 个日历月，plan=month→1 个日历月；或显式 months（服务端写死，防前端篡改）
         const addMonths = months ? Number(months) : (plan === 'year' ? 12 : 1);
         if (!(addMonths > 0 && addMonths <= 36)) {
@@ -2053,7 +2107,7 @@ export default {
           return cardJson({ success: false, error: '管理员密码错误' }, 403);
         }
         const { plan = 'month', count = 1 } = await request.json();
-        if (!['month', 'year'].includes(plan)) return cardJson({ success: false, error: '无效的续费档位' }, 400);
+        if (!['month', 'year', 'permanent'].includes(plan)) return cardJson({ success: false, error: '无效的续费档位' }, 400);
         // 单次请求上限 50（Cloudflare 免费版子请求限制），前端分批调用以达到一次最多 100 个
         const n = Math.min(Math.max(Number(count) || 1, 1), 50);
         const indexRaw = await cardKv.get('redeem:index');
@@ -2263,7 +2317,8 @@ export default {
           success: true,
           code: normalizedCode,
           plan: rec.plan,
-          months: rec.plan === 'year' ? 12 : 1,
+          months: rec.plan === 'permanent' ? null : (rec.plan === 'year' ? 12 : 1),
+          permanent: rec.plan === 'permanent',
           updateServiceExpireAt: newExpire,
         });
       } catch (e) {

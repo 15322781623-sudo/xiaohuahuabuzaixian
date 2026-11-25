@@ -14,6 +14,19 @@ export const useChangelogStore = defineStore("changelog", () => {
    */
   const changelogs = ref([
     {
+      version: "v2.61.9",
+      date: "2026-11-25",
+      type: "patch",
+      title:
+        "任务完成情况新增「补跑成功账号」记录与补跑轮次显示",
+      features: [
+        "**任务完成情况新增「补跑成功账号」与补跑轮次**：定时任务连接失败补跑恢复时会复用首轮记录并只重跑失败账号，补跑成功的账号会从 `failedAccounts` 里被静默剔除，但记录里没有任何「补跑结果」字段，弹窗因此只剩失败账号，无法判断补跑到底有没有生效。现新增 `recoveredAccounts: [{ name, round, time }]`：每次复用记录补跑时记下本轮待补跑账号集合与轮次（`retryCount`），收尾按 `tokenStatus === 'completed'` 且属于本轮补跑集合判定为「已恢复」，跨轮去重累积；弹窗在进度下方新增绿色「补跑成功账号 (N)」可展开列表（账号 / 第几轮补跑 / 恢复时间，首次出现默认展开），记录标题行在 `retryCount > 0` 时显示「补跑 N 轮」。历史记录没有该字段时不显示，不影响旧数据"
+      ],
+      fixes: [
+
+      ],
+    },
+    {
       version: "v2.61.8",
       date: "2026-11-24",
       type: "minor",
