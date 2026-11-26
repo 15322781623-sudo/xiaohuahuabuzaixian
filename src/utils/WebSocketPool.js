@@ -32,6 +32,16 @@ export class WebSocketPool {
     //    实际并发悄悄超过 poolSize，服务端开始拒连，表现为「后面的账号一批批连不上被跳过」。
     this.activeOwners = []
 
+    // ✅ 槽位获取时间戳（与 activeOwners 同步增删）：用于「僵尸槽位」自愈。
+    //    典型故障：某处调用 ensureConnection 后既没释放也没抛错（漏写 finally），
+    //    该槽位将永久占用，池子被逐步耗尽后所有账号都卡在
+    //    「等待连接槽位超时（60秒）」，且只有刷新页面（内存状态重置）才能恢复。
+    //    这里记录每个槽位的获取时刻，超过 staleSlotMs 未被归还即视为泄漏并自动回收。
+    this.activeSlotTimes = []
+    // 单个槽位最长允许占用时长。批量任务里单账号最长执行 25 分钟（含卡点等待），
+    // 这里给到 40 分钟上限，超过即判定为泄漏，避免误杀正常长任务。
+    this.staleSlotMs = options.staleSlotMs || 40 * 60 * 1000
+
     // 统计信息
     this.stats = {
       totalAcquired: 0,
@@ -45,6 +55,70 @@ export class WebSocketPool {
   }
 
   /**
+   * ✅ 回收「僵尸槽位」：持有时间超过 staleSlotMs 仍未归还的槽位。
+   *
+   * 背景：只要有一处调用 ensureConnection 后既没释放也没抛错（漏写 finally），
+   * 该槽位就永久占用。池子被逐步耗尽后，所有账号都会卡在
+   * 「等待连接槽位超时（60秒）」，而且只有刷新页面才能恢复——
+   * 因为刷新会重建 pool 实例、把内存计数清零。
+   *
+   * 这里在每次 acquire 前做一次惰性检查：把超时的槽位释放掉并唤醒等待者，
+   * 使故障可以自愈，无需用户手动刷新。
+   *
+   * @returns {number} 本次回收的槽位数
+   */
+  reclaimStaleSlots() {
+    if (this.activeOwners.length === 0) return 0
+    const now = Date.now()
+    // 倒序遍历，便于安全 splice
+    for (let i = this.activeOwners.length - 1; i >= 0; i--) {
+      const acquiredAt = this.activeSlotTimes[i]
+      if (typeof acquiredAt !== 'number' || now - acquiredAt <= this.staleSlotMs) continue
+      const owner = this.activeOwners[i]
+      this.activeOwners.splice(i, 1)
+      this.activeSlotTimes.splice(i, 1)
+      if (this.activeCount > 0) this.activeCount--
+      this.stats.totalReleased++
+      this.stats.totalStaleReclaimed = (this.stats.totalStaleReclaimed || 0) + 1
+      console.warn(
+        `[连接池] 回收僵尸槽位 owner=${owner || '(unknown)'}，已占用 ${Math.round((now - acquiredAt) / 60000)} 分钟未释放`,
+      )
+      // 回收一个就唤醒一个等待者
+      this._wakeNextWaiter()
+    }
+    return this.stats.totalStaleReclaimed || 0
+  }
+
+  /**
+   * 唤醒等待队列中的下一个有效等待者（跳过已超时的）
+   * @returns {boolean} 是否成功唤醒
+   */
+  _wakeNextWaiter() {
+    while (this.waitingQueue.length > 0) {
+      const waiting = this.waitingQueue.shift()
+      if (waiting.timerId) clearTimeout(waiting.timerId)
+      if (waiting.heartbeatId) clearInterval(waiting.heartbeatId)
+      // 已超时的等待者直接拒绝，继续试下一个
+      if (Date.now() - waiting.startTime > waiting.timeout) {
+        this.stats.totalFailed++
+        waiting.reject(new Error(`等待连接槽位超时（${waiting.timeout / 1000}秒）`))
+        continue
+      }
+      this.activeCount++
+      this.activeOwners.push(waiting.tokenId ?? null)
+      this.activeSlotTimes.push(Date.now())
+      this.stats.totalAcquired++
+      const waitTime = Date.now() - waiting.startTime
+      this.stats.totalWaitTime += waitTime
+      if (waitTime > this.stats.maxWaitTime) this.stats.maxWaitTime = waitTime
+      this.stats.avgWaitTime = this.stats.totalWaitTime / this.stats.totalAcquired
+      waiting.resolve()
+      return true
+    }
+    return false
+  }
+
+  /**
    * 获取一个可用槽位（信号量 acquire）
    * 如果已达上限则排队等待，直到有槽位释放
    * @param {string} tokenId - Token ID（用于日志追踪）
@@ -55,6 +129,10 @@ export class WebSocketPool {
     if (this.isShuttingDown) {
       throw new Error('连接池正在关闭，无法获取新连接')
     }
+
+    // ✅ 先做一次僵尸槽位回收：若此前有调用方漏还槽位，这里能自动修复，
+    //    不必等用户刷新页面。放在 acquire 入口是为了保证「卡住之后的下一次获取」即可自愈。
+    this.reclaimStaleSlots()
 
     const startTime = Date.now()
 
@@ -78,6 +156,7 @@ export class WebSocketPool {
 
         this.activeCount++
         this.activeOwners.push(tokenId ?? null)
+        this.activeSlotTimes.push(Date.now())
         this.stats.totalAcquired++
 
         const waitTime = Date.now() - startTime
@@ -103,17 +182,32 @@ export class WebSocketPool {
               reject,
               startTime,
               timeout,
-              timerId: null
+              timerId: null,
+              heartbeatId: null,
             }
-            // ✅ 修复：设置超时定时器，防止无 release 时等待者永久挂起
+            // ✅ 超时定时器，防止无 release 时等待者永久挂起
             waiter.timerId = setTimeout(() => {
               const idx = this.waitingQueue.indexOf(waiter)
               if (idx !== -1) {
                 this.waitingQueue.splice(idx, 1)
+                if (waiter.heartbeatId) clearInterval(waiter.heartbeatId)
                 this.stats.totalFailed++
                 reject(new Error(`等待连接槽位超时（${timeout / 1000}秒）`))
               }
             }, timeout)
+
+            // ✅ 自愈心跳：排队期间每 5 秒主动检查一次是否有可回收的僵尸槽位。
+            //    没有这个心跳时，若槽位全部被泄漏（且无人调用 release），
+            //    等待者只能干等到 60 秒超时，用户看到的就是「一直连不上，刷新才好」。
+            //    有它之后，最迟约 40 分钟（staleSlotMs）会自动恢复；正常任务不受影响。
+            waiter.heartbeatId = setInterval(() => {
+              if (this.waitingQueue.indexOf(waiter) === -1) {
+                if (waiter.heartbeatId) clearInterval(waiter.heartbeatId)
+                return
+              }
+              this.reclaimStaleSlots()
+            }, 5000)
+
             this.waitingQueue.push(waiter)
             this.stats.totalWaiting++
           }
@@ -139,42 +233,16 @@ export class WebSocketPool {
       return
     }
     this.activeOwners.splice(idx, 1)
+    // 时间戳与持有者同步移除，保证两个数组一一对应
+    if (this.activeSlotTimes.length > idx) this.activeSlotTimes.splice(idx, 1)
     if (this.activeCount > 0) {
       this.activeCount--
     }
     this.stats.totalReleased++
 
     // 如果有等待的token，唤醒下一个
-    // ✅ 修复：循环跳过已超时的等待者，避免队首过期时释放的槽位被丢失
-    while (this.waitingQueue.length > 0) {
-      const waiting = this.waitingQueue.shift()
-
-      if (waiting.timerId) {
-        clearTimeout(waiting.timerId)
-      }
-
-      // 检查超时（继续尝试唤醒下一个等待者，而不是丢弃槽位）
-      if (Date.now() - waiting.startTime > waiting.timeout) {
-        this.stats.totalFailed++
-        waiting.reject(new Error(`等待连接槽位超时（${waiting.timeout / 1000}秒）`))
-        continue
-      }
-
-      // 尝试唤醒
-      this.activeCount++
-      this.activeOwners.push(waiting.tokenId ?? null)
-      this.stats.totalAcquired++
-
-      const waitTime = Date.now() - waiting.startTime
-      this.stats.totalWaitTime += waitTime
-      if (waitTime > this.stats.maxWaitTime) {
-        this.stats.maxWaitTime = waitTime
-      }
-      this.stats.avgWaitTime = this.stats.totalWaitTime / this.stats.totalAcquired
-
-      waiting.resolve()
-      return
-    }
+    // ✅ 复用 _wakeNextWaiter：它会跳过已超时的等待者，避免队首过期时槽位被丢弃
+    this._wakeNextWaiter()
   }
 
   /**
@@ -186,14 +254,14 @@ export class WebSocketPool {
     // 拒绝所有等待的任务
     while (this.waitingQueue.length > 0) {
       const waiting = this.waitingQueue.shift()
-      if (waiting.timerId) {
-        clearTimeout(waiting.timerId)
-      }
+      if (waiting.timerId) clearTimeout(waiting.timerId)
+      if (waiting.heartbeatId) clearInterval(waiting.heartbeatId)
       waiting.reject(new Error('连接池已清理'))
     }
 
     this.activeCount = 0
     this.activeOwners = []
+    this.activeSlotTimes = []
     this.isShuttingDown = false
   }
 
@@ -208,14 +276,26 @@ export class WebSocketPool {
    * 获取连接池状态
    */
   getStatus() {
+    const now = Date.now()
+    // 当前占用最久的槽位已持有多少毫秒（用于排查「槽位被谁长期占着」）
+    let oldestHeldMs = 0
+    for (const t of this.activeSlotTimes) {
+      if (typeof t === 'number') {
+        const held = now - t
+        if (held > oldestHeldMs) oldestHeldMs = held
+      }
+    }
     return {
       poolSize: this.poolSize,
       activeConnections: this.activeCount,
       waitingTasks: this.waitingQueue.length,
+      oldestHeldMs,
+      activeOwners: [...this.activeOwners],
       stats: {
         ...this.stats,
         maxWaitTime: `${this.stats.maxWaitTime.toFixed(0)}ms`,
-        avgWaitTime: `${this.stats.avgWaitTime.toFixed(0)}ms`
+        avgWaitTime: `${this.stats.avgWaitTime.toFixed(0)}ms`,
+        totalStaleReclaimed: this.stats.totalStaleReclaimed || 0,
       }
     }
   }

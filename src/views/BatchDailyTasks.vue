@@ -18409,10 +18409,16 @@ const checkBoxCount = async () => {
   const boxName = boxTypeOptions.find(o => o.value === boxId)?.label || `宝箱(${boxId})`;
 
   boxCountInfo.value = '查询中...';
+  // ✅ 槽位记账：ensureConnection 非 skipSlot 时会占用一个连接池槽位，
+  //    必须由调用方归还。这里原来只有 try/catch 没有 finally，
+  //    每打开一次「一键开箱」提示框就泄漏一个槽位，反复几次后把 poolSize 占满，
+  //    之后所有账号都卡在「等待连接槽位超时（60秒）」——刷新页面才恢复（内存计数重置）。
+  let slotHeld = false;
   try {
     // 未连接时自动建立连接（已连接则直接复用）
     if (tokenStore.getWebSocketStatus(token.id) !== 'connected') {
       await ensureConnection(token.id);
+      slotHeld = true;
     }
     const roleRes = await tokenStore.sendMessageWithPromise(
       token.id,
@@ -18426,6 +18432,12 @@ const checkBoxCount = async () => {
   } catch (e) {
     console.error('查询宝箱数量失败:', e);
     boxCountInfo.value = null;
+  } finally {
+    // ✅ 无论成败都归还槽位，避免连接池被弹窗查询长期占满
+    if (slotHeld) {
+      try { releaseConnectionSlot(token.id); } catch (err) { /* ignore */ }
+      slotHeld = false;
+    }
   }
 };
 
@@ -18527,6 +18539,11 @@ const queryRecipientInfo = async () => {
     type: "info",
   });
 
+  // ✅ 槽位记账：ensureConnection 非 skipSlot 时会占用连接池槽位，必须归还。
+  //    此处原实现只在 finally 里复位 UI 状态，没有归还槽位，
+  //    每次「查询接收者」都会泄漏一个，几次后池子占满 → 所有账号报
+  //    「等待连接槽位超时（60秒）」，刷新页面才恢复。
+  let recipientSlotHeld = false;
   try {
     // 确保WebSocket连接
     addLog({
@@ -18537,6 +18554,7 @@ const queryRecipientInfo = async () => {
 
     // 使用现有的ensureConnection函数，它已经包含了重连机制
     await ensureConnection(firstTokenId);
+    recipientSlotHeld = true;
 
     addLog({
       time: new Date().toLocaleTimeString(),
@@ -18656,6 +18674,12 @@ const queryRecipientInfo = async () => {
     message.error(errorMsg);
   } finally {
     isQueryingRecipient.value = false;
+
+    // ✅ 归还连接槽位（原先遗漏，导致每次查询泄漏一个槽位直至池子耗尽）
+    if (recipientSlotHeld) {
+      try { releaseConnectionSlot(firstTokenId); } catch (err) { /* ignore */ }
+      recipientSlotHeld = false;
+    }
 
     // 记录查询完成
     addLog({
