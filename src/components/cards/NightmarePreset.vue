@@ -228,7 +228,7 @@
 </template>
 
 <script setup>
-import { ref, computed, watch } from 'vue';
+import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue';
 import { useTokenStore } from '@/stores/tokenStore';
 import { useMessage } from 'naive-ui';
 import { NUpload } from 'naive-ui';
@@ -276,8 +276,16 @@ const reinitAllLevels = () => {
     if (!form.value.levelConfig[lv]) {
       form.value.levelConfig[lv] = { priority: [...currentIds], recovery: {}, fullRage: {} };
     } else {
-      // 更新优先级列表
-      form.value.levelConfig[lv].priority = [...currentIds];
+      // ✅ 更新优先级列表：必须「保留原有顺序 + 追加新成员」，不能整体重置。
+      //    原实现直接 `priority = [...currentIds]`，即使用户只是加/删了一个队员，
+      //    8 关精心排好的出战顺序（toggleAttack / applyLv1ToAll 的成果）也会被静默清空，
+      //    并立刻影响下一次执行。
+      const oldPriority = Array.isArray(form.value.levelConfig[lv].priority)
+        ? form.value.levelConfig[lv].priority
+        : [];
+      const kept = oldPriority.filter((id) => currentIds.includes(id));
+      const appended = currentIds.filter((id) => !kept.includes(id));
+      form.value.levelConfig[lv].priority = [...kept, ...appended];
       // 清理已移除成员的恢复/满怒配置
       const rec = form.value.levelConfig[lv].recovery || {};
       const rage = form.value.levelConfig[lv].fullRage || {};
@@ -311,8 +319,23 @@ const getRoleName = (id) => {
 const loadPresets = () => {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    presets.value = raw ? JSON.parse(raw) : [];
-  } catch { presets.value = []; }
+    if (!raw) { presets.value = []; return; }
+    const parsed = JSON.parse(raw);
+    // ✅ 必须校验是数组：localStorage 被写成对象/字符串（跨版本迁移、手工修改、导入异常）时，
+    //    presets.value 会变成非数组，模板里的 presets.filter(...) 与 v-for 立刻抛错，
+    //    整个预设弹窗打不开且无任何提示。卡片侧的 loadPresetsFromStorage 已有此校验，
+    //    两处口径统一。
+    if (!Array.isArray(parsed)) {
+      console.warn('[十殿预设] localStorage nightmare-presets 数据格式异常（非数组），已重置为空列表');
+      presets.value = [];
+      return;
+    }
+    // 过滤掉结构明显损坏的条目（无 id / 非对象），避免后续 find/save 时踩空
+    presets.value = parsed.filter((p) => p && typeof p === 'object' && p.id);
+  } catch (e) {
+    console.warn('[十殿预设] 读取预设失败，已重置为空列表:', e?.message || e);
+    presets.value = [];
+  }
 };
 
 const savePresets = () => {
@@ -401,15 +424,32 @@ const setTeamSlot = (tokenId, val) => {
 const pillowCache = ref({});
 const loadPillowCache = () => {
   try {
-    pillowCache.value = JSON.parse(localStorage.getItem('nightmare-pillow-cache') || '{}');
+    const raw = JSON.parse(localStorage.getItem('nightmare-pillow-cache') || '{}');
+    pillowCache.value = raw && typeof raw === 'object' ? raw : {};
   } catch { pillowCache.value = {}; }
 };
 
+/**
+ * ✅ 读取枕头数量的统一入口，兼容新旧两种缓存格式：
+ *   · v1（旧）：{ [tokenId]: 数字 }
+ *   · v2（新，见 NightmareChallengeCard 迁移逻辑）：{ [tokenId]: { cnt, ts } }
+ * 原实现直接 `Number(raw) - 1`，v2 格式下 `Number({cnt:5,ts:...})` 得到 NaN，
+ * 而 `NaN != null` 为 true → 界面渲染出「🛏NaN」，用户据此判断能否参战时会被误导。
+ *
+ * @param {string} tokenId
+ * @returns {number|null} 可用数量（已扣掉当前本次消耗），无法判定返回 null
+ */
 const getPillowCnt = (tokenId) => {
   const raw = pillowCache.value[tokenId];
   if (raw == null) return null;
-  return Math.max(0, Number(raw) - 1);
+  const cnt = (raw && typeof raw === 'object') ? raw.cnt : raw;
+  const n = Number(cnt);
+  if (!Number.isFinite(n)) return null;
+  return Math.max(0, n - 1);
 };
+
+// ✅ 卡片侧更新枕头缓存后会派发该事件，此处同步刷新，避免两边数据长期不一致
+const onPillowCacheUpdated = () => { loadPillowCache(); };
 
 // 检查成员是否在其他预设中
 const isInOtherPreset = (tokenId) => {
@@ -441,8 +481,8 @@ const addMemberOptions = computed(() => {
   return (tokenStore.gameTokens || [])
     .filter(t => !currentUsedIds.has(t.id))
     .map(t => {
-      const pillow = pillowCache.value[t.id];
-      const realPillow = pillow != null ? Math.max(0, Number(pillow) - 1) : null;
+      // ✅ 复用统一解析函数，兼容 v1（数字）与 v2（{cnt,ts}）缓存格式，避免出现「🛏NaN」
+      const realPillow = getPillowCnt(t.id);
       const pillowStr = realPillow != null ? ` 🛏${realPillow}` : '';
       const inOther = otherPresetUsedIds.has(t.id);
       const otherStr = inOther ? ' [已在其他预设]' : '';
@@ -546,6 +586,20 @@ const editPreset = (preset) => {
   if (!form.value.teamSlots) form.value.teamSlots = {};
   if (form.value.waitLevel8 === undefined) form.value.waitLevel8 = false;
   if (form.value.usePresetTeam === undefined) form.value.usePresetTeam = true;
+  // ✅ 必须兜底 levelConfig 本身：老版本 / 手工编辑 / 第三方导入的数据可能整体缺少该字段，
+  //    下面 `form.value.levelConfig[lv]` 会直接抛
+  //    "Cannot read properties of undefined (reading '1')"，编辑弹窗白屏且用户无法自救。
+  if (!form.value.levelConfig || typeof form.value.levelConfig !== 'object') {
+    form.value.levelConfig = {};
+  }
+  // ✅ 队员去重并剔除队长（导入/旧数据可能把队长重复写进成员列表，
+  //    会导致模板 :key 重复、批量侧把队长重复计一次成员）
+  if (form.value.captainTokenId) {
+    form.value.memberTokenIds = [...new Set(form.value.memberTokenIds)]
+      .filter((tid) => tid && tid !== form.value.captainTokenId);
+  } else {
+    form.value.memberTokenIds = [...new Set(form.value.memberTokenIds)].filter(Boolean);
+  }
   const currentIds = [
     ...(form.value.memberTokenIds || []),
     ...(form.value.captainTokenId ? [form.value.captainTokenId] : []),
@@ -581,16 +635,58 @@ const savePreset = () => {
   message.success('预设已保存');
 };
 
+/**
+ * ✅ 删除预设后清理外部引用。
+ * 定时任务的 task.nightmarePresetIds 会保存预设 id，删除预设后不会自动清理，
+ * 表现为：任务照常保存成功，到点执行时过滤出空数组，只打一条「选中的预设不存在，跳过」，
+ * 而 UI 勾选框里已没有该预设，用户无法取消这个脏 id → 任务被静默跳过。
+ */
+const cleanupPresetRefs = (removedIds) => {
+  if (!removedIds || removedIds.length === 0) return;
+  const removed = new Set(removedIds);
+  // 1) 清理跨标签页运行标记，避免残留 nightmare-running-* 最长 3 小时
+  removed.forEach((id) => {
+    try { localStorage.removeItem(`nightmare-running-${id}`); } catch (e) { /* ignore */ }
+  });
+  // 2) 清理定时任务里的预设 id 引用
+  try {
+    const raw = localStorage.getItem('scheduledTasks');
+    if (!raw) return;
+    const tasks = JSON.parse(raw);
+    if (!Array.isArray(tasks)) return;
+    let changed = false;
+    tasks.forEach((task) => {
+      if (task && Array.isArray(task.nightmarePresetIds)) {
+        const kept = task.nightmarePresetIds.filter((pid) => !removed.has(pid));
+        if (kept.length !== task.nightmarePresetIds.length) {
+          task.nightmarePresetIds = kept;
+          changed = true;
+        }
+      }
+    });
+    if (changed) {
+      localStorage.setItem('scheduledTasks', JSON.stringify(tasks));
+      // 通知已打开的批量日常页刷新其预设勾选列表（否则内存里仍是旧数组）
+      try { window.dispatchEvent(new CustomEvent('nightmare-presets-changed')); } catch (e) { /* ignore */ }
+    }
+  } catch (e) {
+    console.warn('[十殿预设] 清理定时任务预设引用失败:', e?.message || e);
+  }
+};
+
 const deletePreset = (id) => {
   presets.value = presets.value.filter((p) => p.id !== id);
   savePresets();
+  cleanupPresetRefs([id]);
   message.success('预设已删除');
 };
 
 const deleteAllPresets = () => {
   const count = presets.value.length;
+  const removedIds = presets.value.map((p) => p.id).filter(Boolean);
   presets.value = [];
   savePresets();
+  cleanupPresetRefs(removedIds);
   message.success(`已删除全部 ${count} 个预设`);
 };
 
@@ -601,6 +697,8 @@ const executePreset = (preset) => {
 
 const executeAllPresets = () => {
   if (presets.value.length === 0) { message.warning('暂无预设可执行'); return; }
+  // ✅ 按「队伍」开关过滤：该开关（✅队伍 / ❎队伍）是用户控制
+  //    「此预设是否参与自动执行」的启用开关，关闭的预设不参与批量执行。
   const activePresets = presets.value.filter(p => p.usePresetTeam !== false);
   const skippedCount = presets.value.length - activePresets.length;
   if (activePresets.length === 0) { message.warning('所有预设队伍已关闭，无可执行的预设'); return; }
@@ -649,15 +747,25 @@ const handleImportPresets = async ({ file }) => {
     const existingIds = new Set(presets.value.map((p) => p.id));
     let added = 0;
     imported.forEach((p) => {
-      if (!p.id || !p.name) return;
-      if (existingIds.has(p.id)) return; // 跳过重复
+      if (!p || typeof p !== 'object' || !p.id || !p.name) return;
+      if (existingIds.has(p.id)) return; // 跳过与已有预设重复的
+      // ✅ 重要：push 之后必须把 id 记入 existingIds。
+      //    原实现只在初始化时构建集合，同一份 JSON 里若含两条相同 id（手工拼接/导出合并），
+      //    会全部被 push，导致 presets 出现重复 id → 列表 :key 重复、
+      //    editPreset 按 id findIndex 只命中第一条、deletePreset 一次删两条。
       // 补充缺失的卡点/队伍默认值
       if (p.waitLevel8 === undefined) p.waitLevel8 = false;
       if (p.usePresetTeam === undefined) p.usePresetTeam = true;
       if (!p.teamSlots) p.teamSlots = {};
-      if (!p.levelConfig) p.levelConfig = {};
+      if (!p.levelConfig || typeof p.levelConfig !== 'object') p.levelConfig = {};
       if (!p.memberTokenIds) p.memberTokenIds = [];
+      // 队员去重并剔除队长（避免队长重复出现在成员列表里）
+      const memberIds = [...new Set(p.memberTokenIds)].filter(Boolean);
+      p.memberTokenIds = p.captainTokenId
+        ? memberIds.filter((tid) => tid !== p.captainTokenId)
+        : memberIds;
       presets.value.push(p);
+      existingIds.add(p.id);
       added++;
     });
     savePresets();
@@ -678,6 +786,17 @@ const close = () => {
   showPresetList.value = false;
   showEditor.value = false;
 };
+
+// ✅ 监听卡片侧的「枕头缓存已更新」事件，保持两边数据一致
+//    （卡片会在 fetchBagPillow / decrementPillowCacheForTeam 后派发该事件）
+onMounted(() => {
+  window.addEventListener('nightmare-pillow-cache-updated', onPillowCacheUpdated);
+  // 初始化时也读一次，避免首次打开列表时显示旧的/空数据
+  loadPillowCache();
+});
+onBeforeUnmount(() => {
+  window.removeEventListener('nightmare-pillow-cache-updated', onPillowCacheUpdated);
+});
 
 defineExpose({ open, close });
 </script>

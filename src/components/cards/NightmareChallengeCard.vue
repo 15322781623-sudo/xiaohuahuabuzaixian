@@ -436,7 +436,7 @@
         </div>
         <!-- 控制行：时间 + 状态 + 操作按钮 -->
         <div class="battle-control-row">
-          <span class="battle-time">{{ b.startedAt }}</span>
+          <span class="battle-time">{{ b.startedAtText || b.startedAt }}</span>
           <n-tag v-if="b.status === 'waiting_midnight'" size="small" type="warning">
             等待 00:01<template v-if="typeof b.remainMinutes === 'number'">（还剩 {{ b.remainMinutes }} 分钟）</template>
           </n-tag>
@@ -608,12 +608,20 @@ const cleanExpiredCompletedPresets = () => {
 
 // 添加预设完成记录
 const addCompletedPreset = (preset, status, finalLevel = 8, startTime = null) => {
-  const duration = startTime ? Math.round((Date.now() - startTime) / 1000) : 0;
+  // ✅ startTime 可能为 null（解析失败/无记录）——不要把 null 当 0 或 NaN 用
+  const duration = Number.isFinite(startTime) && startTime > 0
+    ? Math.max(0, Math.round((Date.now() - startTime) / 1000))
+    : 0;
+  const completedAt = new Date().toISOString();
   completedPresets.value.unshift({
-    id: preset.id,
+    // ✅ 记录唯一 id：模板用 :key="preset.id" 渲染完成记录，
+    //    若直接用预设 id，同一预设第 2 次完成会产生重复 key，
+    //    Vue 复用错节点导致状态标签/耗时串行错位。
+    id: `${preset.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    presetId: preset.id,
     name: preset.name,
     status, // 'completed' | 'failed' | 'stopped'
-    completedAt: new Date().toISOString(),
+    completedAt,
     finalLevel,
     duration,
   });
@@ -699,6 +707,42 @@ const formatDuration = (seconds) => {
   return `${mins}m ${secs}s`;
 };
 
+/**
+ * ✅ 把 activeBattles 里的 startedAt 解析成毫秒时间戳。
+ *
+ * 背景：startedAt 有两套格式——
+ *   · onPresetExecute 里存的是 `new Date().toLocaleTimeString()`（如 "21:40:45"，仅供界面显示）
+ *   · 另一处存的是 `new Date().toISOString()`（可被 Date 解析）
+ * 而计算耗时处却统一用 `new Date(startedAt).getTime()`：
+ *   `new Date("21:40:45")` → Invalid Date → NaN → 被 `|| Date.now() - 60000` 兜底，
+ *   导致「预设完成记录」的耗时永远显示成固定 60 秒。
+ * 这里统一做兼容解析，无法解析时返回 null，由调用方决定兜底。
+ *
+ * @param {string|number|undefined} startedAt
+ * @returns {number|null} 毫秒时间戳，无法解析返回 null
+ */
+const parseStartedAt = (startedAt) => {
+  if (startedAt == null || startedAt === '') return null;
+  // 已经是时间戳（number 或纯数字字符串）
+  if (typeof startedAt === 'number' && Number.isFinite(startedAt)) return startedAt;
+  // ISO / 可被 Date 解析的字符串
+  const direct = new Date(startedAt).getTime();
+  if (Number.isFinite(direct)) return direct;
+  // 形如 "21:40:45" 的本地时间字符串：补上今天的日期再解析
+  const m = String(startedAt).match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+  if (m) {
+    const now = new Date();
+    const d = new Date(
+      now.getFullYear(), now.getMonth(), now.getDate(),
+      Number(m[1]), Number(m[2]), Number(m[3] || 0), 0,
+    );
+    const t = d.getTime();
+    // 若解析出的时刻晚于当前时间，说明这条记录是「昨天」开始的，回溯一天
+    return Number.isFinite(t) ? (t > Date.now() ? t - 24 * 60 * 60 * 1000 : t) : null;
+  }
+  return null;
+};
+
 // 已处理的残留队伍 ID 缓存，避免同一会话重复检测
 const _dismissedStaleTeams = new Set();
 
@@ -752,6 +796,12 @@ const restoreActiveBattles = () => {
         });
       }
     });
+    // ✅ 关键：上面 map 生成了**全新对象**，而 window.__nightmareActiveBattles 仍指向旧对象。
+    //    此后所有状态变更（status/currentLevel）只作用于新对象，全局列表永远停在 running，
+    //    于是 getRunningPresetCount() 恒 >0 → tryCloseIfIdle 永远判定「仍有预设挑战中」
+    //    → 定时关闭永不执行 → nightmareScheduleActive 残留 → 所有定时任务被阻塞。
+    //    这里把新数组写回全局，保证两边引用同一批对象。
+    window.__nightmareActiveBattles = activeBattles.value;
   }
 };
 
@@ -860,6 +910,11 @@ const cleanupStalePresetMarkers = () => {
 };
 
 // 监听 localStorage 变化，同步其他标签页的状态
+// ✅ 返回清理函数，调用方必须保存并在卸载时执行：
+//    本组件由 n-modal 承载（默认 display-directive="if"），每次开关弹窗都会重新挂载/卸载，
+//    不清理会导致每开关一次就多一个永不释放的 storage 监听，
+//    闭包还持有已销毁实例的 activeBattles/addLog，长会话下内存持续增长。
+let _offCrossTabSync = null;
 const setupCrossTabSync = () => {
   const handleStorage = (e) => {
     if (e.key?.startsWith('nightmare-running-')) {
@@ -1674,7 +1729,7 @@ onMounted(async () => {
   restoreActiveBattles();
 
   // 启动跨标签页同步监听
-  setupCrossTabSync();
+  _offCrossTabSync = setupCrossTabSync();
 
   // 优先从 sessionStorage 恢复上次后台战斗的预设队长
   const lastBattlePresetStr = sessionStorage.getItem('nightmare-last-battle-preset');
@@ -1889,6 +1944,11 @@ onMounted(async () => {
 // 组件卸载前持久化后台战斗实例（跨导航保留）
 onBeforeUnmount(() => {
   window.removeEventListener('nightmare-pillow-cache-updated', onPillowCacheExternalUpdate);
+  // ✅ 释放跨标签页 storage 监听，避免每次开关弹窗累积一个僵尸监听
+  if (typeof _offCrossTabSync === 'function') {
+    try { _offCrossTabSync(); } catch (e) { /* ignore */ }
+    _offCrossTabSync = null;
+  }
   persistActiveBattles();
 });
 
@@ -2683,7 +2743,7 @@ const handleBattleComplete = async (preset, result) => {
   teamMembers.value = [];
   captainRoleId.value = '';
   // 🆕 添加完成记录
-  const startTime = activeBattles.value[idx]?.startedAt ? new Date(activeBattles.value[idx].startedAt).getTime() : Date.now() - 60000;
+  const startTime = activeBattles.value[idx]?.startedAt ? parseStartedAt(activeBattles.value[idx].startedAt) : Date.now() - 60000;
   addCompletedPreset(preset, 'completed', result.level || 8, startTime);
   
   // 自动恢复预设组队到UI
@@ -2758,8 +2818,8 @@ const handleBattleError = async (preset, err) => {
       // 清除跨标签页运行标记
       clearPresetRunning(preset.id);
       // 🆕 添加失败记录（仅最终失败时记录，重试中不记录）
-      const startTime = activeBattles.value[idx]?.startedAt ? new Date(activeBattles.value[idx].startedAt).getTime() : Date.now() - 60000;
-      addCompletedPreset(preset, 'failed', activeBattles.value[idx]?.currentLevel || 8, startTime);
+      const startTime = activeBattles.value[idx]?.startedAt ? parseStartedAt(activeBattles.value[idx].startedAt) : Date.now() - 60000;
+      addCompletedPreset(preset, 'failed', activeBattles.value[idx]?.currentLevel || 0, startTime);
     }
   } else {
     // 其他失败：先区分「连接/网络不稳定」与「真实战斗失败」
@@ -2769,8 +2829,8 @@ const handleBattleError = async (preset, err) => {
       addLog(`🔌 预设「${preset.name}」因连接问题中断（${err.message || err}），不触发重挑战，保留以便恢复后继续`, 'warning');
       if (presetRetryCount[preset.id]) delete presetRetryCount[preset.id];
       clearPresetRunning(preset.id);
-      const startTime = activeBattles.value[idx]?.startedAt ? new Date(activeBattles.value[idx].startedAt).getTime() : Date.now() - 60000;
-      addCompletedPreset(preset, 'failed', activeBattles.value[idx]?.currentLevel || 8, startTime);
+      const startTime = activeBattles.value[idx]?.startedAt ? parseStartedAt(activeBattles.value[idx].startedAt) : Date.now() - 60000;
+      addCompletedPreset(preset, 'failed', activeBattles.value[idx]?.currentLevel || 0, startTime);
     } else {
       // 真实战斗失败：按「失败重试次数」自动重新挑战（默认1次，0=不重试）
       const otherRetries = presetRetryCount[preset.id] || 0;
@@ -2784,8 +2844,8 @@ const handleBattleError = async (preset, err) => {
       } else {
         if (presetRetryCount[preset.id]) delete presetRetryCount[preset.id];
         clearPresetRunning(preset.id);
-        const startTime = activeBattles.value[idx]?.startedAt ? new Date(activeBattles.value[idx].startedAt).getTime() : Date.now() - 60000;
-        addCompletedPreset(preset, 'failed', activeBattles.value[idx]?.currentLevel || 8, startTime);
+        const startTime = activeBattles.value[idx]?.startedAt ? parseStartedAt(activeBattles.value[idx].startedAt) : Date.now() - 60000;
+        addCompletedPreset(preset, 'failed', activeBattles.value[idx]?.currentLevel || 0, startTime);
       }
     }
   }
@@ -2810,6 +2870,9 @@ const handleBattleStatusChange = (preset, info) => {
       activeBattles.value[idx].attackRecords = activeBattles.value[idx].battle.getAttackRecords?.() || [];
       activeBattles.value[idx].recoverInfo = activeBattles.value[idx].battle.getRecoverInfo?.() || null;
     }
+    // ✅ 每次状态变化都同步全局列表：getRunningPresetCount() 会取本地与全局的较大值，
+    //    若全局列表滞后（例如条目已完成但全局仍是 running），定时关闭会永远等不到空闲。
+    try { persistActiveBattles(); } catch (e) { /* 同步失败不影响战斗主流程 */ }
   }
   // 心跳更新：战斗运行或卡点等待期间，持续刷新跨标签页时间戳，防止其他标签页误判过期
   if (info.status === 'running' || info.status === 'waiting_midnight') {
@@ -2821,11 +2884,19 @@ const stopAllBattles = () => {
   activeBattles.value.forEach(b => {
     if (b.battle && (b.status === 'running' || b.status === 'cooling' || b.status === 'waiting_midnight')) {
       b.battle.stop();
+      // ✅ 必须把状态改为 stopped：
+      //    persistActiveBattles 只保留 running/cooling/waiting_midnight 的条目写入全局列表，
+      //    若此处不改状态，停止后全局列表里仍是「运行中」，
+      //    getRunningPresetCount() 会一直 > 0，导致定时关闭永远等不到空闲（关闭卡死链）。
+      b.status = 'stopped';
+      clearPresetRunning(b.preset.id);
       // 🆕 添加停止记录
-      const startTime = b.startedAt ? new Date(b.startedAt).getTime() : Date.now() - 60000;
-      addCompletedPreset(b.preset, 'stopped', b.currentLevel || 8, startTime);
+      const startTime = b.startedAt ? parseStartedAt(b.startedAt) : Date.now() - 60000;
+      addCompletedPreset(b.preset, 'stopped', b.currentLevel || 0, Number.isFinite(startTime) ? startTime : null);
     }
   });
+  // ✅ 立即同步全局列表，不要等组件卸载
+  persistActiveBattles();
   addLog('已停止所有后台战斗', 'warning');
 };
 
@@ -3290,7 +3361,7 @@ const onPresetExecute = async (preset) => {
   if (existing) {
     message.warning(`预设「${preset.name}」已在运行中，请勿重复启动`);
     addLog(`预设「${preset.name}」已在运行中，跳过本次执行`, 'warning');
-    return;
+    return false;
   }
 
   // 跨标签页检查已移除：isPresetRunningInOtherTab 会因 localStorage 残留导致误判，
@@ -3363,7 +3434,7 @@ const onPresetExecute = async (preset) => {
       captainRoleId.value = savedCaptainRoleId;
       _skipFormationSwitch.value = false;
       clearPresetRunning(preset.id);
-      return;
+      return false;
     }
     addLog("队长连接成功", "success");
 
@@ -3403,7 +3474,7 @@ const onPresetExecute = async (preset) => {
       captainRoleId.value = savedCaptainRoleId;
       _skipFormationSwitch.value = false;
       clearPresetRunning(preset.id);
-      return;
+      return false;
     }
 
     // 3. 检查是否已有队伍/战斗房间，或创建新房间
@@ -3467,7 +3538,7 @@ const onPresetExecute = async (preset) => {
             captainRoleId.value = savedCaptainRoleId;
             _skipFormationSwitch.value = false;
             clearPresetRunning(preset.id);
-            return;
+            return false;
           }
           addLog(`✅ 发现进行中的战斗房间 RoomId: ${existingRoomId}，接管继续挑战`, 'success');
           teamId.value = String(existingTeamId);
@@ -3538,7 +3609,7 @@ const onPresetExecute = async (preset) => {
             captainRoleId.value = savedCaptainRoleId;
             _skipFormationSwitch.value = false;
             clearPresetRunning(preset.id);
-            return;
+            return false;
           }
           await delay(1000);
           addLog('预设执行：创建房间...', 'info');
@@ -3596,7 +3667,7 @@ const onPresetExecute = async (preset) => {
           captainRoleId.value = savedCaptainRoleId;
           _skipFormationSwitch.value = false;
           clearPresetRunning(preset.id);
-          return;
+          return false;
         }
       } else {
         addLog('预设未配置队员，将仅以队长开始战斗', 'warning');
@@ -3623,7 +3694,7 @@ const onPresetExecute = async (preset) => {
         captainRoleId.value = savedCaptainRoleId;
         _skipFormationSwitch.value = false;
         clearPresetRunning(preset.id);
-        return;
+        return false;
       }
       addLog('队长重新连接成功', 'success');
     }
@@ -3645,7 +3716,7 @@ const onPresetExecute = async (preset) => {
         captainRoleId.value = savedCaptainRoleId;
         _skipFormationSwitch.value = false;
         clearPresetRunning(preset.id);
-        return;
+        return false;
       }
 
       const battle = new NightmareAutoBattleService({
@@ -3673,7 +3744,12 @@ const onPresetExecute = async (preset) => {
         status: 'running',
         currentLevel: 0,
         recoverInfo: battle.getRecoverInfo?.() || null,
-        startedAt: new Date().toLocaleTimeString(),
+        // ✅ 改用 ISO 存开始时间：模板 {{ b.startedAt }} 直接显示会带上秒级时间（可读性可接受），
+        //    而计算耗时处能可靠解析。原先是 toLocaleTimeString()，返回 "21:40:45"，
+        //    new Date("21:40:45") 得到 Invalid Date，耗时永远兜底成固定 60 秒。
+        startedAt: new Date().toISOString(),
+        // 保留一份便于阅读的展示文本，模板可优先用它
+        startedAtText: new Date().toLocaleTimeString(),
       });
 
       battle.start(); // 异步启动，不等待
@@ -3707,6 +3783,11 @@ const onPresetExecute = async (preset) => {
       battleStarted = true; // 前台同样已用预设队长开战，避免 finally 把旧队长重连回来
       await startBattle(preset.id);
     }
+    // ✅ 返回值语义：true = 本次预设确实开起来了（后台已启动 / 前台已跳转），
+    //    false = 在某个前置校验处中止（连接失败、roleId 取不到、房间创建失败等）。
+    //    调用方（onPresetExecuteAll / executeEnabledPresets）据此统计真实成功数，
+    //    否则「全部预设都失败」也会对外报「已开始执行 N 个预设」。
+    return true;
   } catch (err) {
     addLog(`预设执行失败: ${err.message || err}`, "error");
     message.error(`预设执行失败: ${err.message || err}`);
@@ -3731,8 +3812,16 @@ const onPresetExecute = async (preset) => {
 // ====== 预设队列执行 ======
 const PRESET_QUEUE_KEY = 'nightmare-preset-queue';
 
+/** 最近一次「一键挑战/定时启动」的真实结果：{ total, started, failed } */
+let lastExecuteResult = null;
+
 const onPresetExecuteAll = async (presets) => {
   if (!presets || presets.length === 0) return;
+  // ✅ 统计真实启动结果：原实现无论成功失败都对外报「已启动 N 个」，
+  //    用户只看日志会误以为调度正常，实际一个都没跑起来。
+  let _startedCount = 0;
+  let _failedCount = 0;
+  lastExecuteResult = null;
 
   if (isBackgroundMode.value) {
     // === 后台模式：逐个启动，有成员冲突时等待完成 ===
@@ -3761,13 +3850,16 @@ const onPresetExecuteAll = async (presets) => {
           // 轮询等待冲突预设完成（最多等待30分钟）
           const maxWait = 30 * 60 * 1000;
           const startTime = Date.now();
+          // ✅ 记录需要等待的预设 id（快照），避免直接持有 activeBattles 里的对象引用。
+          //    原实现 `conflicting.some(b => activeBattles.value.find(...))` 用 find 取出**新对象**，
+          //    再拿它去和旧引用 `b.preset.id` 比 —— 比较能拿到 id 但语义绕且极易在数组被替换后失效；
+          //    这里改为按 id 集合判断，逻辑直白且不受数组重建影响。
+          const waitPresetIds = new Set(conflicting.map(b => b.preset.id));
           while (Date.now() - startTime < maxWait) {
             await delay(5000);
-            const stillRunning = conflicting.some(b =>
-              activeBattles.value.find(ab =>
-                ab.preset.id === b.preset.id &&
-                (ab.status === 'running' || ab.status === 'cooling' || ab.status === 'waiting_midnight')
-              )
+            const stillRunning = activeBattles.value.some(ab =>
+              waitPresetIds.has(ab.preset?.id) &&
+              (ab.status === 'running' || ab.status === 'cooling' || ab.status === 'waiting_midnight')
             );
             if (!stillRunning) {
               addLog(`✅ 冲突预设已完成，继续执行「${current.name}」`, 'success');
@@ -3786,17 +3878,33 @@ const onPresetExecuteAll = async (presets) => {
       }
 
       addLog(`▶️ 启动预设「${current.name}」(${i+1}/${presets.length})`, "info");
-      await onPresetExecute(current);
+      const started = await onPresetExecute(current);
+      if (started) {
+        _startedCount += 1;
+      } else {
+        _failedCount += 1;
+        addLog(`❌ 预设「${current.name}」未能启动（前置校验未通过，详见上方日志）`, "error");
+      }
     }
-    addLog(`✅ 所有 ${presets.length} 个预设已启动后台战斗`, "success");
+    addLog(
+      `✅ 预设启动完成：成功 ${_startedCount} 个${_failedCount ? `，失败 ${_failedCount} 个` : ''}`,
+      _failedCount > 0 ? "warning" : "success",
+    );
+    lastExecuteResult = { total: presets.length, started: _startedCount, failed: _failedCount };
   } else {
     // === 前台模式：原有串行逻辑 ===
     const queue = presets.map(p => ({ ...p }));
+    // ✅ 队列首项写入入队时间戳：消费方（BatchDailyTasks 的 nextPreset 分支）
+    //    据此判断队列是否已陈旧（>2 小时直接丢弃），避免异常中断后队列永久残留、
+    //    每次进页面都自动重跑这批预设。
+    if (queue.length > 0) queue[0].__queuedAt = Date.now();
     sessionStorage.setItem(PRESET_QUEUE_KEY, JSON.stringify(queue));
     const first = queue.shift();
     sessionStorage.setItem(PRESET_QUEUE_KEY, JSON.stringify(queue));
     addLog(`📝 预设队列已建立，共 ${presets.length} 个预设，当前执行: 「${first.name}」`, "info");
     onPresetExecute(first);
+    // 前台模式由队列驱动，此处无法同步得知后续结果
+    lastExecuteResult = { total: presets.length, started: 1, failed: 0, queued: true };
   }
 };
 
@@ -3817,14 +3925,31 @@ const loadPresetsFromStorage = () => {
 
 /** 执行「一键挑战预设」里所有已启用（队伍开关打开）的预设 */
 const executeEnabledPresets = async () => {
+  // ✅ 恢复按「队伍」开关过滤：UI 上的「队伍」开关（✅队伍 / ❎队伍）
+  //    是用户控制「该预设是否参与自动执行」的启用开关，
+  //    定时启动与「按顺序执行全部」都必须尊重它。
+  //    注：上一版曾误把它当成「仅控制是否切换阵容」而移除过滤，
+  //    导致未勾选（❎队伍）的预设也会被执行 —— 此处回滚。
   const active = loadPresetsFromStorage().filter((p) => p && p.id && p.usePresetTeam !== false);
   if (active.length === 0) {
-    addLog("⏰ 定时启动：一键挑战预设里没有已启用的预设队伍，跳过", "warning");
+    addLog("⏰ 定时启动：一键挑战预设里没有已启用（队伍开关打开）的预设，跳过", "warning");
     return { ok: false, count: 0, message: "无已启用预设" };
   }
   addLog(`⏰ 定时启动：检测到 ${active.length} 个已启用预设，开始按顺序执行`, "info");
   await onPresetExecuteAll(active);
-  return { ok: true, count: active.length };
+  // ✅ 按真实启动数返回：只有确实启动了至少一个预设才 ok
+  const started = Number(lastExecuteResult?.started) || 0;
+  const failed = Number(lastExecuteResult?.failed) || 0;
+  if (started === 0) {
+    return { ok: false, count: 0, message: `全部 ${active.length} 个预设均未能启动` };
+  }
+  return {
+    ok: true,
+    count: started,
+    total: active.length,
+    failed,
+    message: failed > 0 ? `成功 ${started} 个，失败 ${failed} 个` : undefined,
+  };
 };
 
 // 仍在挑战中的预设状态（与后台战斗一致）
@@ -3835,9 +3960,14 @@ const getRunningPresetCount = () => {
   const localCount = activeBattles.value.filter((b) =>
     ACTIVE_BATTLE_STATUS.includes(b.status),
   ).length;
+  // ✅ 回退逻辑要谨慎：卡片已挂载时必须以本地列表为准。
+  //    全局列表 window.__nightmareActiveBattles 只在特定时机同步，一旦滞后（例如
+  //    restoreActiveBattles 生成了新对象而全局仍指旧对象），取 Math.max 会让计数恒 >0，
+  //    导致定时关闭永远等不到空闲。现在仅在「本地完全没有条目」时才参考全局，
+  //    且全局条目必须同时满足「有 battle 实例」才算有效，避免把陈旧快照当活跃战斗。
+  if (localCount > 0 || activeBattles.value.length > 0) return localCount;
   const globalList = Array.isArray(window.__nightmareActiveBattles) ? window.__nightmareActiveBattles : [];
-  const globalCount = globalList.filter((b) => ACTIVE_BATTLE_STATUS.includes(b?.status)).length;
-  return Math.max(localCount, globalCount);
+  return globalList.filter((b) => ACTIVE_BATTLE_STATUS.includes(b?.status) && b?.battle).length;
 };
 
 defineExpose({ isReady, executeEnabledPresets, getRunningPresetCount });

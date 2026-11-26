@@ -54,6 +54,7 @@
                 <n-button
                   size="small"
                   type="info"
+                  :disabled="isRunning"
                   @click="showStarTeamModal = true"
                 >
                   星级队伍

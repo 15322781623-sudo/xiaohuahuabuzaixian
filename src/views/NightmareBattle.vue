@@ -436,6 +436,13 @@ const startAttack = async (member) => {
       } catch (dismissErr) {
         addBattleLog(`遣散房间失败: ${dismissErr.message || dismissErr}`, 'warning');
       }
+      // ✅ 先置完成/停止标志，再改 battlePhase：
+      //    watch(battlePhase) 在 idle 时会排一次 autoAttack，若标志没先置位，
+      //    会在 router.replace 前后再次出战，形成「失败→重试→跳转」竞争，
+      //    并与 NightmareChallengeCard 的 level8_all_dead 重试逻辑叠加成双份重试。
+      isCompleted.value = true;
+      autoStopped.value = true;
+      clearAutoAttackTimer();
       battlePhase.value = 'idle';
 
       // 检查队列是否有下一个预设
@@ -633,9 +640,30 @@ const autoAttack = async () => {
   await startAttack(attacker);
 };
 
+// ✅ 自动出战的定时器句柄统一管理：
+//    裸 setTimeout 不受组件生命周期管理，用户点「返回组队 / 结束战斗 / 返回后台战斗」
+//    时回调仍会执行 autoAttack → startAttack，对一个已离开（甚至已解散）的 roomId 继续发协议，
+//    产生 6100070/7100040 一类错误，并可能与新页面的预设流程抢连接。
+let _autoAttackTimer = null;
+let _unmounted = false;
+const clearAutoAttackTimer = () => {
+  if (_autoAttackTimer) {
+    clearTimeout(_autoAttackTimer);
+    _autoAttackTimer = null;
+  }
+};
+const scheduleAutoAttack = (delayMs) => {
+  clearAutoAttackTimer();
+  _autoAttackTimer = setTimeout(() => {
+    _autoAttackTimer = null;
+    if (_unmounted) return; // 组件已卸载：不再发任何协议
+    autoAttack();
+  }, delayMs);
+};
+
 watch(battlePhase, (newPhase) => {
   if (newPhase === 'idle' && isAutoMode.value && !isCompleted.value && !autoStopped.value) {
-    setTimeout(() => { autoAttack(); }, 1000);
+    scheduleAutoAttack(1000);
   }
 });
 
@@ -708,18 +736,22 @@ const loadPresetData = () => {
 
 // ====== 生命周期 ======
 onMounted(async () => {
+  _unmounted = false;
   loadPresetData();
   if (roomId.value) {
     await fetchRoomInfo();
   }
   // 自动模式：3秒后首轮自动出战
   if (isAutoMode.value && presetData.value) {
-    setTimeout(() => { autoAttack(); }, 3000);
+    scheduleAutoAttack(3000);
   }
 });
 
 onUnmounted(() => {
+  _unmounted = true;
   if (countdownTimer) clearInterval(countdownTimer);
+  // ✅ 一并清理自动出战定时器，避免卸载后仍对已失效的 roomId 发协议
+  clearAutoAttackTimer();
 });
 </script>
 

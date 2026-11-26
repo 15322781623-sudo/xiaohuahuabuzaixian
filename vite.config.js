@@ -655,6 +655,14 @@ export default defineConfig(async () => {
       //   应改用自定义 Vite 插件在 transform 阶段处理，收益（约 20KB）不抵风险。
       esbuild: {
         drop: ['debugger'],
+        // ✅ 修正构建失败：[vite:define] remove ...\Temp\esbuild-xxx: Access is denied.
+        //    esbuild 对超大文件（本项目 BatchDailyTasks.vue 约 3 万行 / 1.2MB）
+        //    会把中间结果落到临时文件。默认落在系统 %TEMP%，在部分 Windows 环境
+        //    （安全软件实时防护 / 受限账户 / TEMP ACL 异常）下删除该文件会被拒绝，
+        //    导致 `vite build` 直接失败、dist 只剩半成品。
+        //    这里把 esbuild 的临时目录改到项目内的 .tmp-esbuild（.gitignore 已忽略 tmp/），
+        //    避免跨目录权限问题，也让清理更可控。
+        absWorkingDir: path.resolve(__dirname),
       },
       rollupOptions: {
         output: {

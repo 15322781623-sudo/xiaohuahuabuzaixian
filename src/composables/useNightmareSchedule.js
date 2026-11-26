@@ -250,6 +250,14 @@ const runScheduledStart = async () => {
     const ready = await waitForCardReady();
     if (!ready) {
       log("⏰ 十殿定时启动：界面初始化超时，本次未执行（可稍后手动打开检查队伍状态）", "error");
+      // ✅ 关键：失败时必须结束会话并关闭界面。
+      //    原实现只 return，nightmareScheduleActive 残留为 true；
+      //    而 tick() 的兜底条件是「弹窗未打开」，此时弹窗恰恰是开着的，兜底也不会触发，
+      //    于是所有到点定时任务只入队不执行，直到用户手动关窗或到下个关闭 cron。
+      try { host?.close?.(); } catch (_e) { /* ignore */ }
+      nightmareScheduleActive.value = false;
+      nightmareScheduleState.closePending = false;
+      nightmareScheduleState.closeWaitingLogged = false;
       return;
     }
     const ret = await host.executeEnabledPresets?.();
@@ -261,6 +269,11 @@ const runScheduledStart = async () => {
     }
   } catch (e) {
     log(`⏰ 十殿定时启动：执行异常（${e?.message || e}）`, "error");
+    // ✅ 异常同样要结束会话，否则会话标志永久残留（后果同上）
+    try { host?.close?.(); } catch (_e) { /* ignore */ }
+    nightmareScheduleActive.value = false;
+    nightmareScheduleState.closePending = false;
+    nightmareScheduleState.closeWaitingLogged = false;
   } finally {
     nightmareScheduleState.executing = false;
   }

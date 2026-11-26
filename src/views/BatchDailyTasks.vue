@@ -6226,15 +6226,32 @@ const route = useRoute();
 const { storeArrayBuffer: storeArrayBufferToDB, getArrayBuffer: getArrayBufferFromDB } = useIndexedDB();
 
 // 排序配置（从localStorage读取，与TokenImport共享）
-const savedSortConfig = localStorage.getItem("tokenSortConfig");
-const sortConfig = ref(
-  savedSortConfig
-    ? JSON.parse(savedSortConfig)
-    : {
-        field: "createdAt", // 排序字段：name, server, createdAt, lastUsed
-        direction: "asc", // 排序方向：asc, desc
-      },
-);
+// ✅ 必须包 try-catch：本段位于 <script setup> 顶层（不在任何 try 内），
+//    tokenSortConfig 一旦是脏数据（跨标签页并发写截断、旧版本写入非 JSON、
+//    配额写满被截断），JSON.parse 会抛 SyntaxError 直接终止组件 setup → 整页白屏，
+//    且用户在界面上无法自救（只能手动清 localStorage）。
+//    解析失败时清掉坏键并回退默认值，保证页面始终可用。
+const DEFAULT_SORT_CONFIG = {
+  field: "createdAt", // 排序字段：name, server, createdAt, lastUsed
+  direction: "asc", // 排序方向：asc, desc
+};
+let _initialSortConfig = DEFAULT_SORT_CONFIG;
+try {
+  const savedSortConfig = localStorage.getItem("tokenSortConfig");
+  if (savedSortConfig) {
+    const parsed = JSON.parse(savedSortConfig);
+    // 只接受形如 {field, direction} 的对象，数组/标量一律视为脏数据
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      _initialSortConfig = { ...DEFAULT_SORT_CONFIG, ...parsed };
+    } else {
+      localStorage.removeItem("tokenSortConfig");
+    }
+  }
+} catch (e) {
+  console.warn("[排序配置] tokenSortConfig 解析失败，已重置为默认值:", e?.message || e);
+  try { localStorage.removeItem("tokenSortConfig"); } catch (err) { /* ignore */ }
+}
+const sortConfig = ref(_initialSortConfig);
 
 // 自定义Token排序
 const tokenOrder = ref([]);
@@ -6503,9 +6520,8 @@ const groupAvailableTokenOptionsMap = computed(() => {
 
 // 分组账号列表分页渲染：默认只渲染前 30 个，避免一次性创建上百个 checkbox
 const groupTokenDisplayLimit = ref(30);
-const visibleGroupTokens = computed(() => filteredGroupTokens.value.slice(0, groupTokenDisplayLimit.value));
-const hasMoreGroupTokens = computed(() => filteredGroupTokens.value.length > groupTokenDisplayLimit.value);
-const loadMoreGroupTokens = () => { groupTokenDisplayLimit.value += 30; };
+// 注：visibleGroupTokens / hasMoreGroupTokens / loadMoreGroupTokens 已移除——
+// 分组账号列表的分页渲染已下沉到 GroupManageModal.vue，这三个包装在父组件里从未被引用。
 
 // 响应式时间引用，每30秒更新一次，确保computed属性能正确响应时间变化
 const currentTime = ref(new Date());
@@ -6529,7 +6545,12 @@ const checkArenaActivityOpen = () => {
 };
 
 // 保留computed用于UI显示，但任务执行时使用函数
+// ✅ 必须引用 currentTime（每 30 秒刷新）建立响应式依赖：
+//    否则 computed 零依赖只会求值一次，而本页被 DefaultLayout 的 keep-alive 缓存，
+//    页面开一整天时跨过 6:00 / 22:00 边界后按钮禁用态不会刷新
+//    （22 点后仍可点、早上 6 点后仍显示禁用）。与上方 ismengjingActivityOpen 保持一致。
 const isarenaActivityOpen = computed(() => {
+  void currentTime.value; // 触发响应式依赖，跨时段边界时重新计算
   return checkArenaActivityOpen();
 });
 const getCurrentActivityWeek = computed(() => {
@@ -6727,9 +6748,8 @@ const shouldRefreshAfterTask = ref(false); // 标记是否需要在任务完成�
 const showGroupManageModal = ref(false);
 const showGroupSelectModal = ref(false);
 const selectedGroups = ref([]); // 选中的分组ID列表
-const newGroupName = ref("");
-const newGroupColor = ref("#1677ff");
-const newGroupSelectedTokens = ref([]); // 新建分组时选中的Token ID列表
+// 注：newGroupName / newGroupColor / newGroupSelectedTokens 已移除——
+// 新建分组的表单状态归属 GroupManageModal.vue，父组件这三个 ref 已无任何引用。
 const groupTokenSearch = ref(""); // 分组管理账号搜索关键词
 const editingGroupId = ref(null);
 const editingGroupName = ref("");
@@ -10279,10 +10299,13 @@ const loadBatchSettings = () => {
         batchSettings.delayGroups = { fast: 2000, normal: 3000, battle: 3000, heavy: 5000 };
       }
       Object.assign(batchSettings, parsed);
-      // 迁移：旧版默认 5000ms 在并发批量时偏紧，老用户配置一次性升到 8000ms
-      if (batchSettings.defaultCommandTimeout === 5000) {
+      // 迁移：旧版默认 5000ms 在并发批量时偏紧，老用户配置一次性升到 8000ms。
+      // ✅ 必须用一次性标记收敛，否则用户主动把超时设回 5000ms 后，每次刷新都会被再次改成 8000，
+      //    表现为「设置不生效/被悄悄篡改」。
+      if (!parsed.__timeoutMigrated && batchSettings.defaultCommandTimeout === 5000) {
         batchSettings.defaultCommandTimeout = 8000;
       }
+      batchSettings.__timeoutMigrated = true; // 标记已完成迁移，后续以用户选择为准
       // 确保运行时标志不被持久化
       batchSettings.singleAccountMode = false;
       
@@ -10977,6 +11000,12 @@ const taskForm = reactive({
   filmConcurrency: 0, // 胶卷领取：并发数，0=跟随全局「最大并发数」
   filmShopItems: {}, // 胶卷商店勾选商品（key=商品序号 seq，条目按需创建，见 updateFilmShopItem）
   maxActive: 0, // 任务级并发控制：0=使用全局设置，>0=使用此任务的并发数
+  // ✅ 消耗活动兑换：是否执行里程碑逻辑 + 商品勾选（key=商品 suffix）
+  //    这两个字段原先只在模板里懒创建（taskForm.activityExchangeItems = {}），
+  //    既不在 reactive 声明里，也没写进 saveTask 的 taskData，
+  //    导致勾选结果每次保存后丢失、定时任务执行时读不到配置。
+  activityExchangeRunMilestone: false,
+  activityExchangeItems: {},
 });
 
 // 定时任务配置 - 天宫助威对阵列表获取
@@ -11379,7 +11408,16 @@ window.testOfflineTime = testOfflineTime;
 // Save scheduled tasks to localStorage
 const saveScheduledTasks = () => {
   try {
-    const dataToSave = JSON.stringify(scheduledTasks.value);
+    // ✅ 剥离运行时字段再持久化：connectedTokens 是 verifyTaskDependencies 每次执行时
+    //    写进任务对象的派生字段（源自 selectedTokens）。若跟着存进 localStorage，
+    //    用户在账号卡片上点「全选账号」只改 selectedTokens 而不清 connectedTokens，
+    //    下一次执行仍会优先用旧的 connectedTokens —— 表现为「点了全选却只跑上次那几个账号」，
+    //    且因为弹窗里保存会整体替换对象，出现「弹窗里改有用、卡片按钮没用」的诡异现象。
+    const serializable = scheduledTasks.value.map((task) => {
+      const { connectedTokens, ...rest } = task || {};
+      return rest;
+    });
+    const dataToSave = JSON.stringify(serializable);
 
     localStorage.setItem("scheduledTasks", dataToSave);
     // Verify save was successful
@@ -11439,6 +11477,8 @@ const cancelTaskEdit = () => {
     taskForm.pushStartTime = null;
     taskForm.pushStopTime = null;
     taskForm.activityExchangeRunMilestone = false;
+  // ✅ 重置消耗活动兑换勾选（否则新建/切换任务时残留上一个任务的商品勾选）
+  taskForm.activityExchangeItems = {};
     
     taskForm.legionStoreItems = {
       7: { selected: false, count: 1, label: "随机红将碎片", min: 1, max: 1 },
@@ -11519,6 +11559,8 @@ const openTaskModal = () => {
   taskForm.pushStartTime = null;
   taskForm.pushStopTime = null;
   taskForm.activityExchangeRunMilestone = false;
+  // ✅ 重置消耗活动兑换勾选（否则新建/切换任务时残留上一个任务的商品勾选）
+  taskForm.activityExchangeItems = {};
   
   // 直接赋值助威商店配置
   taskForm.legionStoreItems = {
@@ -11808,6 +11850,10 @@ const editTask = (task) => {
   const taskData = { 
     ...task,
     taskType: task.taskType || 'normal',
+    // ✅ 消耗活动兑换商品勾选：老任务没有该字段，兜底为空对象，
+    //    否则编辑弹窗里的勾选状态读不到历史值、保存时深拷贝也会拿到 undefined。
+    activityExchangeItems: task.activityExchangeItems || {},
+    activityExchangeRunMilestone: task.activityExchangeRunMilestone === true,
     legionStoreItems: mergedLegionStoreItems,
     weeklyMarketItems: mergedWeeklyMarketItems,
     saltCrystalShopItems: mergedSaltCrystalShopItems,
@@ -12267,6 +12313,11 @@ const saveTask = () => {
     activityItemId: Number(taskForm.activityItemId) || 0, // 消耗活动道具ID（定时任务级）
     cheerItemId: Number(taskForm.cheerItemId) || 0, // 消耗助威道具ID（定时任务级）
     activityExchangeRunMilestone: !!taskForm.activityExchangeRunMilestone, // 消耗活动兑换：是否执行里程碑逻辑
+  // ✅ 消耗活动兑换的商品勾选与数量（key=商品 suffix）
+  //    原先模板里读写的 taskForm.activityExchangeItems 从未写入 taskData，
+  //    导致用户勾选的商品每次保存后丢失，定时任务执行到 batchActivityExchange 时
+  //    恒走「未配置商品，跳过」分支（src/views/BatchDailyTasks.vue 执行期读 task.activityExchangeItems）。
+  activityExchangeItems: JSON.parse(JSON.stringify(taskForm.activityExchangeItems || {})),
     maxActive: taskForm.maxActive || 0, // 任务级并发控制：0=使用全局设置
     // 灯神挑战任务级配置
     genieChallenge: {
@@ -12469,6 +12520,7 @@ const selectAllTokensForAllTasks = () => {
   scheduledTasks.value.forEach(task => {
     // 将任务的选中账号设置为所有账号
     task.selectedTokens = [...allTokenIds];
+    delete task.connectedTokens; // ✅ 清掉运行时派生字段，保证新选择立即生效
     updatedCount++;
   });
   
@@ -12490,6 +12542,7 @@ const clearAllTokensForAllTasks = () => {
   scheduledTasks.value.forEach(task => {
     // 清空任务的选中账号
     task.selectedTokens = [];
+    delete task.connectedTokens; // ✅ 清掉运行时派生字段，保证新选择立即生效
     updatedCount++;
   });
   
@@ -12507,6 +12560,7 @@ const selectAllTokensForTask = (task) => {
   if (!tokens.value || tokens.value.length === 0) { message.warning("暂无可用账号"); return; }
   const allTokenIds = tokens.value.map(t => t.id);
   task.selectedTokens = [...allTokenIds];
+  delete task.connectedTokens; // ✅ 清掉运行时派生字段，保证新选择立即生效
   saveScheduledTasks();
   message.success(`已为任务「${task.name}」选中全部 ${allTokenIds.length} 个账号`);
 };
@@ -12514,6 +12568,7 @@ const selectAllTokensForTask = (task) => {
 // ✅ 单个任务取消账号
 const clearAllTokensForTask = (task) => {
   task.selectedTokens = [];
+  delete task.connectedTokens; // ✅ 清掉运行时派生字段，保证新选择立即生效
   saveScheduledTasks();
   message.success(`已清空任务「${task.name}」的选中账号`);
 };
@@ -13052,6 +13107,18 @@ const getFullBatchSettings = () => ({
   batchTaskTimeout: batchSettings.batchTaskTimeout,
   cdkCode: batchSettings.cdkCode || '',
   skinChallengeMaxFail: batchSettings.skinChallengeMaxFail,
+  // ---- ✅ 以下为原先遗漏、但在设置面板中可修改的项 ----
+  // 漏导出会导致「换机/云端恢复后这些配置悄悄回默认」，其中 pushMapMode 与
+  // retryConnectionFailures 直接影响任务互斥与补跑行为，用户很难察觉。
+  connectionPriorityMode: batchSettings.connectionPriorityMode,
+  accountReconnectWaitMinutes: batchSettings.accountReconnectWaitMinutes,
+  retryConnectionFailures: batchSettings.retryConnectionFailures,
+  connectionRetryDelayMinutes: batchSettings.connectionRetryDelayMinutes,
+  connectionRetryRounds: batchSettings.connectionRetryRounds,
+  pushMapMode: batchSettings.pushMapMode,
+  pushKickReconnectWaitSeconds: batchSettings.pushKickReconnectWaitSeconds,
+  enableCronRefresh: batchSettings.enableCronRefresh,
+  cronRefreshExpression: batchSettings.cronRefreshExpression,
 });
 
 // 加密配置数据
@@ -13991,6 +14058,10 @@ const SCHEDULED_LOCK_RESIDUE_AUTO_MS = 6 * 60 * 1000;
  * 确保同一时刻只有一个任务从队列中启动
  */
 const processPendingQueue = (source = '') => {
+  // ✅ 组件已卸载则直接返回：全页有 10 余处 setTimeout(() => processPendingQueue(...), 500~1000)，
+  //    用户点「停止」或刷新前一刻切走页面时，这些延迟回调仍会触发 executeScheduledTask
+  //    ——连 WebSocket、改响应式状态、写 localStorage，而新实例已不再负责收尾。
+  if (_componentUnmounted) return;
   // 互斥：已有消费者在执行，直接返回
   if (_isProcessingQueue) return;
   // 已有定时任务在运行，不消费
@@ -14297,9 +14368,14 @@ const saveStarChallengePreset = () => {
 const executeManualTaskWithRecord = async (taskName, taskLabel, taskFunction) => {
   // ✅ 十殿阎罗挑战预设自带账号（队长 + 队员），无需额外选择账号
   const isNightmareChallenge = taskName === 'batchNightmareChallenge';
-  
-  // 十殿阎罗挑战：如果没有选择账号，直接打开弹窗（不创建任务记录）
-  if (isNightmareChallenge && selectedTokens.value.length === 0) {
+
+  // ✅ batchNightmareChallenge 只是一个「打开组队弹窗 + 切阵容」的入口动作，
+  //    真正的战斗由弹窗内的预设驱动（且为后台异步）。
+  //    原先只有「未选账号」时才跳过创建记录；一旦勾选了 1 个账号就会创建记录，
+  //    而该函数执行完（=弹窗刚打开）后 failCount=0 直接判 status='success'、
+  //    progressPercent=100，于是「任务完成情况」里凭空出现一条成功记录，
+  //    但用户其实只是打开了弹窗。这里改为一律不建记录，直接执行。
+  if (isNightmareChallenge) {
     await taskFunction();
     return;
   }
@@ -14351,7 +14427,13 @@ const executeManualTaskWithRecord = async (taskName, taskLabel, taskFunction) =>
   });
   
   // 添加任务记录
-  const taskRecordIndex = taskExecutionRecords.value.push({
+  // ✅ 关键修复：不能用「数组下标」持久引用这条记录。
+  //    taskExecutionRecords 是全局共享的 ref，其它模块（ConsumeActivityCard / addTaskRecord
+  //    见 src/utils/taskRecords.js:60）会用 unshift 往头部插入记录；一旦插入，
+  //    此前算好的下标立即整体 +1 指向别的记录，本任务的进度/收尾就会写到别人的记录上，
+  //    表现为「A 任务的进度显示成 B 任务的数据」「记录永远停在执行中」。
+  //    这里改为持有「记录对象本身」的引用，数组怎么增删都不影响。
+  const taskRecord = {
     name: taskLabel,
     startTime: taskStartTime,
     endTime: null,
@@ -14365,7 +14447,11 @@ const executeManualTaskWithRecord = async (taskName, taskLabel, taskFunction) =>
     failedAccounts: [],
     scheduledTime: null,
     isManual: true, // 标记为手动执行
-  }) - 1;
+  };
+  taskExecutionRecords.value.push(taskRecord);
+  // 保留同名变量以兼容下游（batchNightmareChallengePresets 传参等处仍按下标语义使用）
+  // 这里给出的是「当前时刻的下标」，仅在同步调用链内有效，异步写入一律走 taskRecord。
+  const taskRecordIndex = taskExecutionRecords.value.indexOf(taskRecord);
   
   // 监听 tokenStatus 变化，实时更新成功/失败计数
   let lastProgressSignature = '';
@@ -14397,17 +14483,17 @@ const executeManualTaskWithRecord = async (taskName, taskLabel, taskFunction) =>
     if (signature === lastProgressSignature) return;
     lastProgressSignature = signature;
 
-    // 更新任务记录
-    if (taskExecutionRecords.value[taskRecordIndex]) {
-      taskExecutionRecords.value[taskRecordIndex].successCount = successCount;
-      taskExecutionRecords.value[taskRecordIndex].failCount = failCount;
-      taskExecutionRecords.value[taskRecordIndex].runningCount = runningCount;
-      taskExecutionRecords.value[taskRecordIndex].failedAccounts = failedAccounts;
-      
+    // 更新任务记录（直接用对象引用，不受数组增删影响）
+    if (taskExecutionRecords.value.includes(taskRecord)) {
+      taskRecord.successCount = successCount;
+      taskRecord.failCount = failCount;
+      taskRecord.runningCount = runningCount;
+      taskRecord.failedAccounts = failedAccounts;
+
       // 更新进度百分比
       const completed = successCount + failCount;
-      const total = taskExecutionRecords.value[taskRecordIndex].totalAccounts;
-      taskExecutionRecords.value[taskRecordIndex].progressPercent = total > 0 ? Math.round((completed / total) * 100) : 0;
+      const total = taskRecord.totalAccounts;
+      taskRecord.progressPercent = total > 0 ? Math.round((completed / total) * 100) : 0;
     }
   };
   
@@ -14427,13 +14513,13 @@ const executeManualTaskWithRecord = async (taskName, taskLabel, taskFunction) =>
       ? `${Math.floor(taskElapsed / 60000)}分${Math.floor((taskElapsed % 60000) / 1000)}秒`
       : `${(taskElapsed / 1000).toFixed(1)}秒`;
     
-    taskExecutionRecords.value[taskRecordIndex].endTime = Date.now();
-    taskExecutionRecords.value[taskRecordIndex].elapsedStr = taskElapsedStr;
-    taskExecutionRecords.value[taskRecordIndex].runningCount = 0;
-    taskExecutionRecords.value[taskRecordIndex].progressPercent = 100;
-    
+    taskRecord.endTime = Date.now();
+    taskRecord.elapsedStr = taskElapsedStr;
+    taskRecord.runningCount = 0;
+    taskRecord.progressPercent = 100;
+
     // ✅ 根据实际完成情况设置状态（而不是直接设置为 success）
-    const record = taskExecutionRecords.value[taskRecordIndex];
+    const record = taskRecord;
     if (record.failCount === 0) {
       record.status = 'success'; // 全部成功
     } else if (record.successCount > 0 && record.failCount > 0) {
@@ -14447,7 +14533,7 @@ const executeManualTaskWithRecord = async (taskName, taskLabel, taskFunction) =>
     
     addLog({
       time: new Date().toLocaleTimeString(),
-      message: `✅ ${taskLabel} 手动执行完成，用时：${taskElapsedStr}，成功：${taskExecutionRecords.value[taskRecordIndex].successCount}，失败：${taskExecutionRecords.value[taskRecordIndex].failCount}`,
+      message: `✅ ${taskLabel} 手动执行完成，用时：${taskElapsedStr}，成功：${taskRecord.successCount}，失败：${taskRecord.failCount}`,
       type: "success",
     });
   } catch (error) {
@@ -14469,12 +14555,12 @@ const executeManualTaskWithRecord = async (taskName, taskLabel, taskFunction) =>
       ? `${Math.floor(taskElapsed / 60000)}分${Math.floor((taskElapsed % 60000) / 1000)}秒`
       : `${(taskElapsed / 1000).toFixed(1)}秒`;
     
-    taskExecutionRecords.value[taskRecordIndex].endTime = Date.now();
-    taskExecutionRecords.value[taskRecordIndex].elapsedStr = taskElapsedStr;
-    taskExecutionRecords.value[taskRecordIndex].runningCount = 0;
-    
+    taskRecord.endTime = Date.now();
+    taskRecord.elapsedStr = taskElapsedStr;
+    taskRecord.runningCount = 0;
+
     // ✅ 根据实际完成情况设置状态（即使抛异常，也可能有部分账号成功）
-    const record = taskExecutionRecords.value[taskRecordIndex];
+    const record = taskRecord;
     if (record.failCount === 0 && record.successCount === 0) {
       record.status = 'fail'; // 全部失败（无成功）
     } else if (record.successCount > 0 && record.failCount > 0) {
@@ -14490,7 +14576,7 @@ const executeManualTaskWithRecord = async (taskName, taskLabel, taskFunction) =>
     
     addLog({
       time: new Date().toLocaleTimeString(),
-      message: `❌ ${taskLabel} 手动执行失败：${error.message}，成功：${taskExecutionRecords.value[taskRecordIndex].successCount}，失败：${taskExecutionRecords.value[taskRecordIndex].failCount}`,
+      message: `❌ ${taskLabel} 手动执行失败：${error.message}，成功：${taskRecord.successCount}，失败：${taskRecord.failCount}`,
       type: "error",
     });
   } finally {
@@ -14516,18 +14602,33 @@ const executeManualTaskWithRecord = async (taskName, taskLabel, taskFunction) =>
 };
 
 // 注册每天凌晨 00:00:00 自动清空的任务完成情况
+// ✅ 句柄必须持久化并在 onBeforeUnmount 清理：
+//    原实现用的是匿名 setTimeout 且递归自调度，句柄无处保存，卸载后无法清除。
+//    后果是①离开页面后到点仍会执行 clearTaskExecutionRecords() 并弹 message；
+//    ②每次进出本页都会新增一条独立的定时链，进 N 次后每天 00:00 会连续清空 N 次。
+let _midnightClearTimer = null;
 const scheduleMidnightClear = () => {
+  // 先清掉上一条链路，保证全页只有一条午夜定时器
+  if (_midnightClearTimer) {
+    clearTimeout(_midnightClearTimer);
+    _midnightClearTimer = null;
+  }
   const clearAtMidnight = () => {
+    // 组件已卸载则不再续期
+    if (_componentUnmounted) return;
     const now = new Date();
     const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
     tomorrow.setHours(0, 0, 0, 0);
-    
+
     // 计算距离明天凌晨的毫秒数
     const delay = tomorrow.getTime() - now.getTime();
-    
+
     console.log(`[定时任务] 已调度任务完成情况自动清空，将在 ${Math.floor(delay / 1000 / 60 / 60)} 小时后执行`);
-    
-    setTimeout(() => {
+
+    _midnightClearTimer = setTimeout(() => {
+      _midnightClearTimer = null;
+      // 卸载后不执行清空，也不再续期
+      if (_componentUnmounted) return;
       // 在午夜执行清空
       clearTaskExecutionRecords();
       addLog({
@@ -14535,12 +14636,12 @@ const scheduleMidnightClear = () => {
         message: '🌙 每日任务完成记录已自动清空（00:00:00）',
         type: 'info'
       });
-      
+
       // 重新调度下一次自动清空
-      scheduleMidnightClear();
+      clearAtMidnight();
     }, delay);
   };
-  
+
   clearAtMidnight();
 };
 
@@ -14730,6 +14831,12 @@ const healthCheck = () => {
         // ✅ 定时任务超 2 小时仍运行 → 直接终止并清理 (Bug #2)
         console.error(`[${new Date().toISOString()}] 定时任务卡住超过 2 小时，强制结束`);
         shouldStop.value = true;
+        // ✅ 递增代数：让旧任务实例迟到的 finally 不再覆盖新任务状态
+        //    （与 forceReleaseScheduledLock / clearScheduledLockResidue 保持同一契约）
+_scheduledTaskGeneration++;
+        // ✅ 一并清掉进度定时器：本路径服务的正是「异步链断裂」，
+        //    模块自己的 finally 永远不会执行，不清就会永久存活并改写记录统计
+ if (_scheduledProgressTimer) { clearInterval(_scheduledProgressTimer); _scheduledProgressTimer = null; }
         isScheduledTaskRunning.value = false;
         currentScheduledTask = null;
         scheduledTaskStartTime = null;
@@ -14773,6 +14880,12 @@ const healthCheck = () => {
           orphanCount++;
         }
       });
+      // ✅ 递增代数：让旧任务实例迟到的 finally 不再覆盖新任务状态
+      //    （与 forceReleaseScheduledLock / clearScheduledLockResidue 保持同一契约）
+_scheduledTaskGeneration++;
+      // ✅ 一并清掉进度定时器：本路径服务的正是「异步链断裂」，
+      //    模块自己的 finally 永远不会执行，不清就会永久存活并改写记录统计
+ if (_scheduledProgressTimer) { clearInterval(_scheduledProgressTimer); _scheduledProgressTimer = null; }
       isScheduledTaskRunning.value = false;
       currentScheduledTask = null;
       scheduledTaskStartTime = null;
@@ -14849,6 +14962,12 @@ const healthCheck = () => {
           orphanCount++;
         }
       });
+      // ✅ 递增代数：让旧任务实例迟到的 finally 不再覆盖新任务状态
+      //    （与 forceReleaseScheduledLock / clearScheduledLockResidue 保持同一契约）
+_scheduledTaskGeneration++;
+      // ✅ 一并清掉进度定时器：本路径服务的正是「异步链断裂」，
+      //    模块自己的 finally 永远不会执行，不清就会永久存活并改写记录统计
+ if (_scheduledProgressTimer) { clearInterval(_scheduledProgressTimer); _scheduledProgressTimer = null; }
       isScheduledTaskRunning.value = false;
       currentScheduledTask = null;
       scheduledTaskStartTime = null;
@@ -14900,6 +15019,12 @@ const healthCheck = () => {
         `[${new Date().toISOString()}] 手动执行任务[${taskName}]无账号在执行且已${idleMinutes}分钟无进度推进，判定异步链断裂，强制释放`,
       );
       shouldStop.value = true;
+      // ✅ 递增代数：让旧任务实例迟到的 finally 不再覆盖新任务状态
+      //    （与 forceReleaseScheduledLock / clearScheduledLockResidue 保持同一契约）
+_scheduledTaskGeneration++;
+      // ✅ 一并清掉进度定时器：本路径服务的正是「异步链断裂」，
+      //    模块自己的 finally 永远不会执行，不清就会永久存活并改写记录统计
+ if (_scheduledProgressTimer) { clearInterval(_scheduledProgressTimer); _scheduledProgressTimer = null; }
       isScheduledTaskRunning.value = false;
       currentScheduledTask = null;
       _manualExecuteStartTime = 0;
@@ -15556,19 +15681,39 @@ onMounted(() => {
   // 检查是否需要自动打开十殿预设队列
   if (route.query.nextPreset === 'true') {
     try {
+      // ✅ 读取后立刻移除路由参数：原先 nextPreset 会永久留在 URL 上，
+      //    之后每次刷新/重进本页都会重新弹窗并再次拉起队列。
+      const { nextPreset, ...restQuery } = route.query;
+      router.replace({ name: route.name, params: route.params, query: restQuery, hash: route.hash });
+
       const queue = JSON.parse(sessionStorage.getItem('nightmare-preset-queue') || '[]');
-      if (queue.length > 0) {
-        showNightmareChallengeModal.value = true;
-        message.info(`预设队列剩余 ${queue.length} 个，正在继续执行...`);
+      if (Array.isArray(queue) && queue.length > 0) {
+        // ✅ 队列过期保护：队列只在「全部跑完」时才被清空，若某次执行异常中断，
+        //    队列会永久残留 → 每次进页面都自动重跑这批预设（重复开房、重复消耗）。
+        //    这里用入队时间判断，超过 2 小时视为陈旧队列并丢弃。
+        const QUEUE_TTL = 2 * 60 * 60 * 1000;
+        const createdAt = Number(queue[0]?.__queuedAt) || 0;
+        const fresh = queue.filter((p) => p && p.id);
+        if (createdAt && Date.now() - createdAt > QUEUE_TTL) {
+          sessionStorage.removeItem('nightmare-preset-queue');
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `🧹 检测到超过 2 小时的陈旧十殿预设队列（${fresh.length} 个），已丢弃`,
+            type: 'warning',
+          });
+        } else if (fresh.length > 0) {
+          showNightmareChallengeModal.value = true;
+          message.info(`预设队列剩余 ${fresh.length} 个，正在继续执行...`);
+        }
       }
-    } catch { /* ignore */ }
+    } catch (e) { /* ignore */ }
   }
 
   // 从战斗页面返回时自动打开十殿弹窗（读取后立即移除参数，防止刷新重复触发）
   if (route.query.openNightmare === '1') {
     showNightmareChallengeModal.value = true;
     const { openNightmare, ...restQuery } = route.query;
-    router.replace({ ...route, query: restQuery });
+    router.replace({ name: route.name, params: route.params, query: restQuery, hash: route.hash });
   }
 
   // 启动响应式时间更新（每30秒更新一次，让活动开放时间computed属性正确响应）
@@ -15586,7 +15731,7 @@ watch(() => route.query.openNightmare, (val) => {
   if (val === '1') {
     showNightmareChallengeModal.value = true;
     const { openNightmare, ...restQuery } = route.query;
-    router.replace({ ...route, query: restQuery });
+    router.replace({ name: route.name, params: route.params, query: restQuery, hash: route.hash });
   }
 });
 
@@ -15594,6 +15739,8 @@ watch(() => route.query.openNightmare, (val) => {
 onBeforeUnmount(() => {
   _componentUnmounted = true; // 标记组件已卸载，阻止 interval 回调继续执行
   window.removeEventListener('resize', handleApexCheerResize);
+  // ✅ 移除推图横向布局的 resize 监听（先前是匿名函数，无法移除）
+  window.removeEventListener('resize', handlePushIsMobileResize);
 
   // ✅ 移除 visibilitychange 监听器（否则每次进出本页都会叠加一个，切前后台时日志重复刷屏）
   if (visibilityChangeHandler) {
@@ -15647,6 +15794,33 @@ onBeforeUnmount(() => {
   if (currentTimeTimer) {
     clearInterval(currentTimeTimer);
     currentTimeTimer = null;
+  }
+  
+  // ✅ 清理午夜自动清空定时器（原实现句柄未保存，卸载后仍会触发并递归续期，
+  //    导致每次进出页面叠加一条独立的定时链，午夜重复清空 N 次）
+  if (_midnightClearTimer) {
+    clearTimeout(_midnightClearTimer);
+    _midnightClearTimer = null;
+  }
+
+  // ✅ 清理日志批量冲刷定时器（卸载后仍会写 logs.value）
+  if (_logFlushTimer) {
+    clearTimeout(_logFlushTimer);
+    _logFlushTimer = null;
+  }
+
+  // ✅ 清理各搜索防抖定时器，避免卸载后回调仍改搜索状态
+  if (tokenSearchDebounceTimer) {
+    clearTimeout(tokenSearchDebounceTimer);
+    tokenSearchDebounceTimer = null;
+  }
+  if (_groupTokenSearchTimer) {
+    clearTimeout(_groupTokenSearchTimer);
+    _groupTokenSearchTimer = null;
+  }
+  if (apexSearchTimer) {
+    clearTimeout(apexSearchTimer);
+    apexSearchTimer = null;
   }
   
   // 清理响应式列数监听
@@ -15885,10 +16059,15 @@ const isTaskTimeStillValid = (task, toleranceMinutes = 2) => {
     const [taskH, taskM] = task.runTime.split(":").map(Number);
     const taskMinutes = taskH * 60 + taskM;
     const nowMinutes = now.getHours() * 60 + now.getMinutes();
-    const diffMinutes = nowMinutes - taskMinutes;
+    // ✅ 跨天修正：直接相减在跨过午夜后会得到很大的负数。
+    //    例如 23:55 的任务因前序任务占用而入队，等到 00:05 再校验时
+    //    nowMinutes(5) - taskMinutes(1435) = -1430，被误判为「已过期」直接从队列丢弃，
+    //    而它其实只晚了 10 分钟。加 1440 取模即可得到正确的环形差值。
+    const rawDiff = nowMinutes - taskMinutes;
+    const diffMinutes = ((rawDiff % 1440) + 1440) % 1440;
 
     // 在容差窗口内（0~toleranceMinutes分钟）仍有效
-    if (diffMinutes >= 0 && diffMinutes <= toleranceMinutes) {
+    if (diffMinutes <= toleranceMinutes) {
       return { valid: true };
     }
 
@@ -16271,7 +16450,19 @@ const executeScheduledTask = async (task, options = {}) => {
             type: "warning",
           });
           skipDueToNegativeCache = true;
-          return false; // ✅ 直接短路，不建立连接
+          // ✅ 只剔除换皮任务，其余任务继续执行。
+          //    原实现 `return false` 会直接结束整个定时任务——只要任务里勾了换皮闯关，
+          //    活动未开启时日常/竞技场/领取挂机等全部模块都会被一并跳过，
+          //    而日志还谎报「包含的任务都需要换皮闯关活动」，与用户配置不符。
+          {
+            const _restAfterSkinSkip = activeTasks.filter(t => !skinChallengeTasks.includes(t));
+            if (_restAfterSkinSkip.length === 0) {
+              addLog({ time: new Date().toLocaleTimeString(), message: `=== 定时任务 ${task.name} 只包含换皮闯关任务，且活动未开启，取消执行 ===`, type: 'warning' });
+              return;
+            }
+            addLog({ time: new Date().toLocaleTimeString(), message: `跳过换皮闯关任务，继续执行其余 ${_restAfterSkinSkip.length} 个任务`, type: 'warning' });
+            activeTasks = _restAfterSkinSkip;
+          }
         }
       } catch {}
       
@@ -16363,14 +16554,23 @@ const executeScheduledTask = async (task, options = {}) => {
             type: "warning",
           });
           tokenStore.closeWebSocketConnection(testTokenId);
-          releaseConnectionSlot(); // ✅ 修复：预检测获取的连接槽位必须释放，否则并发 1 时后续任务永久卡死
+          releaseConnectionSlot(testTokenId); // ✅ 修复：预检测获取的连接槽位必须释放，否则并发 1 时后续任务永久卡死
           precheckSlotHeld = false;
-          return false; // ✅ 修改：返回 false 而不是直接 return，让调用者知道是验证失败
+          // ✅ 剔除当前活动未开启的任务组，其余任务继续执行（原为 return false 直接中止整个定时任务）
+          {
+            const _excluded = skinChallengeTasks;
+            const _rest = activeTasks.filter(t => !_excluded.includes(t));
+            if (_rest.length === 0) {
+              addLog({ time: new Date().toLocaleTimeString(), message: '=== 定时任务 ' + task.name + ' 只包含该活动任务，当前未开启，取消执行 ===', type: 'warning' });
+              return;
+            }
+            activeTasks = _rest;
+          }
         }
         
         // 关闭测试连接，后续任务会按需连接
         tokenStore.closeWebSocketConnection(testTokenId);
-        releaseConnectionSlot(); // ✅ 修复：释放连接槽位
+        releaseConnectionSlot(testTokenId); // ✅ 修复：释放连接槽位
         precheckSlotHeld = false;
       } catch (err) {
         console.error('[换皮闯关检测] 检测失败:', err);
@@ -16412,13 +16612,22 @@ const executeScheduledTask = async (task, options = {}) => {
           });
           try { tokenStore.closeWebSocketConnection(testTokenId); } catch {}
           // ✅ 修复：仅在持有槽位时释放（ensureConnection 失败时其内部已释放，重复释放会破坏连接池计数导致超并发）
-          if (precheckSlotHeld) { try { releaseConnectionSlot(); } catch {} precheckSlotHeld = false; }
-          return false; // ✅ 修改：返回 false 而不是直接 return，让调用者知道是验证失败
+          if (precheckSlotHeld) { try { releaseConnectionSlot(testTokenId); } catch {} precheckSlotHeld = false; }
+          // ✅ 剔除当前活动未开启的任务组，其余任务继续执行（原为 return false 直接中止整个定时任务）
+          {
+            const _excluded = skinChallengeTasks;
+            const _rest = activeTasks.filter(t => !_excluded.includes(t));
+            if (_rest.length === 0) {
+              addLog({ time: new Date().toLocaleTimeString(), message: '=== 定时任务 ' + task.name + ' 只包含该活动任务，当前未开启，取消执行 ===', type: 'warning' });
+              return;
+            }
+            activeTasks = _rest;
+          }
         }
         // 关闭测试连接
         try { tokenStore.closeWebSocketConnection(testTokenId); } catch {}
         // ✅ 修复：仅在持有槽位时释放，防止重复释放
-        if (precheckSlotHeld) { try { releaseConnectionSlot(); } catch {} precheckSlotHeld = false; }
+        if (precheckSlotHeld) { try { releaseConnectionSlot(testTokenId); } catch {} precheckSlotHeld = false; }
       }
       } // end of if (!skipDueToNegativeCache)
     }
@@ -16440,7 +16649,16 @@ const executeScheduledTask = async (task, options = {}) => {
             type: "warning",
           });
           newSkinSkipDueToNegativeCache = true;
-          return false; // ✅ 直接短路，不建立连接
+          // ✅ 剔除当前活动未开启的任务组，其余任务继续执行（原为 return false 直接中止整个定时任务）
+          {
+            const _excluded = newSkinTasks;
+            const _rest = activeTasks.filter(t => !_excluded.includes(t));
+            if (_rest.length === 0) {
+              addLog({ time: new Date().toLocaleTimeString(), message: '=== 定时任务 ' + task.name + ' 只包含该活动任务，当前未开启，取消执行 ===', type: 'warning' });
+              return;
+            }
+            activeTasks = _rest;
+          }
         }
       } catch {}
 
@@ -16478,8 +16696,17 @@ const executeScheduledTask = async (task, options = {}) => {
                 type: "warning",
               });
               try { tokenStore.closeWebSocketConnection(newSkinTestTokenId); } catch {}
-              if (newSkinSlotHeld) { try { releaseConnectionSlot(); } catch {} newSkinSlotHeld = false; }
-              return false;
+              if (newSkinSlotHeld) { try { releaseConnectionSlot(newSkinTestTokenId); } catch {} newSkinSlotHeld = false; }
+              // ✅ 剔除当前活动未开启的任务组，其余任务继续执行（原为 return false 直接中止整个定时任务）
+              {
+                const _excluded = newSkinTasks;
+                const _rest = activeTasks.filter(t => !_excluded.includes(t));
+                if (_rest.length === 0) {
+                  addLog({ time: new Date().toLocaleTimeString(), message: '=== 定时任务 ' + task.name + ' 只包含该活动任务，当前未开启，取消执行 ===', type: 'warning' });
+                  return;
+                }
+                activeTasks = _rest;
+              }
             }
           } catch (deriveErr) {
             // ✅ activity_get 失败不阻断，回退抓包种子交由 towers_getinfo 判定
@@ -16504,7 +16731,7 @@ const executeScheduledTask = async (task, options = {}) => {
             type: "success",
           });
           tokenStore.closeWebSocketConnection(newSkinTestTokenId);
-          releaseConnectionSlot();
+          releaseConnectionSlot(newSkinTestTokenId);
           newSkinSlotHeld = false;
         } catch (err) {
           const errMsg = err?.message || '';
@@ -16522,8 +16749,17 @@ const executeScheduledTask = async (task, options = {}) => {
               type: "warning",
             });
             try { tokenStore.closeWebSocketConnection(newSkinTestTokenId); } catch {}
-            if (newSkinSlotHeld) { try { releaseConnectionSlot(); } catch {} newSkinSlotHeld = false; }
-            return false;
+            if (newSkinSlotHeld) { try { releaseConnectionSlot(newSkinTestTokenId); } catch {} newSkinSlotHeld = false; }
+            // ✅ 剔除当前活动未开启的任务组，其余任务继续执行（原为 return false 直接中止整个定时任务）
+            {
+              const _excluded = newSkinTasks;
+              const _rest = activeTasks.filter(t => !_excluded.includes(t));
+              if (_rest.length === 0) {
+                addLog({ time: new Date().toLocaleTimeString(), message: '=== 定时任务 ' + task.name + ' 只包含该活动任务，当前未开启，取消执行 ===', type: 'warning' });
+                return;
+              }
+              activeTasks = _rest;
+            }
           }
           // ✅ 其他错误（超时/限流等）不阻断，交由任务函数内部重试验证
           addLog({
@@ -16532,7 +16768,7 @@ const executeScheduledTask = async (task, options = {}) => {
             type: "warning",
           });
           try { tokenStore.closeWebSocketConnection(newSkinTestTokenId); } catch {}
-          if (newSkinSlotHeld) { try { releaseConnectionSlot(); } catch {} newSkinSlotHeld = false; }
+          if (newSkinSlotHeld) { try { releaseConnectionSlot(newSkinTestTokenId); } catch {} newSkinSlotHeld = false; }
         }
       }
     }
@@ -16780,9 +17016,25 @@ const executeScheduledTask = async (task, options = {}) => {
           scheduledTime: null,
         }) - 1;
       }
+      // ✅ 关键修复：解析出「记录对象本身」并全程持有引用。
+      //    原实现用 taskRecordIndex（数组下标）在 80+ 处异步写入，一旦其它模块
+      //    （ConsumeActivityCard → addTaskRecord，见 src/utils/taskRecords.js:60）
+      //    用 unshift 往头部插入记录，下标立即整体 +1 并指向别人的记录，
+      //    造成「A 任务进度显示成 B 任务数据」「记录永远停在执行中」。
+      //    另外 MAX_EXECUTION_RECORDS 裁剪、用户手动清空记录也会让下标失效。
+      //    改为持有对象引用后，数组怎么增删都不受影响。
+      const taskRecord = taskExecutionRecords.value[taskRecordIndex];
+      /** 取当前记录；若记录已被清空/裁剪则返回 null（所有写入点都必须容忍 null） */
+      const getTaskRecord = () => (taskRecord && taskExecutionRecords.value.includes(taskRecord) ? taskRecord : null);
+      /** 安全批量写入记录字段：记录不存在时静默跳过，避免异步收尾抛异常 */
+      const patchTaskRecord = (patch) => {
+        const rec = getTaskRecord();
+        if (!rec || !patch) return;
+        Object.assign(rec, patch);
+      };
       // ✅ 把本模块对应的记录 key 写回上下文，供 handleRunRetryAfterFinish 写入补跑计划
       if (currentRetryContext?.recordKeys) {
-        currentRetryContext.recordKeys[taskName] = getTaskRecordKey(taskExecutionRecords.value[taskRecordIndex]);
+        currentRetryContext.recordKeys[taskName] = getTaskRecordKey(taskRecord);
       }
 
       // ✅ 添加实时进度更新定时器（1 秒一次；数值没变化时跳过写入，减少整页重渲染）
@@ -16825,17 +17077,17 @@ const executeScheduledTask = async (task, options = {}) => {
         _scheduledTaskLastActivityAt = Date.now();
 
         // 更新任务记录（补跑时叠加原记录基线，展示上仍是一条总记录）
-        if (taskExecutionRecords.value[taskRecordIndex]) {
+        if (getTaskRecord()) {
           const merged = mergeRetryStats(successCount, failCount, failedAccounts);
-          taskExecutionRecords.value[taskRecordIndex].successCount = merged.successCount;
-          taskExecutionRecords.value[taskRecordIndex].failCount = merged.failCount;
-          taskExecutionRecords.value[taskRecordIndex].runningCount = runningCount;
-          taskExecutionRecords.value[taskRecordIndex].failedAccounts = merged.failedAccounts;
+           patchTaskRecord({ successCount : merged.successCount });
+           patchTaskRecord({ failCount : merged.failCount });
+           patchTaskRecord({ runningCount : runningCount });
+           patchTaskRecord({ failedAccounts : merged.failedAccounts });
           
           // 更新进度百分比
           const completed = merged.successCount + merged.failCount;
-          const total = taskExecutionRecords.value[taskRecordIndex].totalAccounts;
-          taskExecutionRecords.value[taskRecordIndex].progressPercent = total > 0 ? Math.round((completed / total) * 100) : 0;
+          const total = getTaskRecord()?.totalAccounts;
+           patchTaskRecord({ progressPercent : total > 0 ? Math.round((completed / total) * 100) : 0 });
         }
       }, 1000);
 
@@ -16920,7 +17172,7 @@ const executeScheduledTask = async (task, options = {}) => {
             try {
             // 未配置道具ID时跳过本任务（不是循环体内，用 return 而非 continue）
             const markTaskSkipped = () => {
-              const rec = taskExecutionRecords.value[taskRecordIndex];
+              const rec = getTaskRecord();
               if (rec) {
                 rec.endTime = Date.now();
                 rec.elapsedStr = "0秒";
@@ -17205,7 +17457,7 @@ const executeScheduledTask = async (task, options = {}) => {
                   message: `⚔️ 十殿阎罗挑战：执行 ${presetIds.length} 个预设`,
                   type: "info",
                 });
-                await batchNightmareChallengePresets(true, taskRecordIndex);
+                await batchNightmareChallengePresets(true, taskRecordIndex, taskRecord);
               } else {
                 addLog({
                   time: new Date().toLocaleTimeString(),
@@ -17653,7 +17905,7 @@ const executeScheduledTask = async (task, options = {}) => {
             const _timeoutPromise = new Promise((_, reject) => {
               _raceTimeoutId = setTimeout(() => {
                 console.error(`[定时任务] 检测到 ${taskName} 执行超时 (${BATCH_TASK_TIMEOUT / 60000}分钟)，记录当前正在执行的账号数量:`,
-                  taskExecutionRecords.value[taskRecordIndex]?.runningCount || 0);
+                  getTaskRecord()?.runningCount || 0);
                 reject(new Error(`批量任务执行超时（${BATCH_TASK_TIMEOUT / 60000}分钟）`));
               }, BATCH_TASK_TIMEOUT);
             });
@@ -17670,12 +17922,12 @@ const executeScheduledTask = async (task, options = {}) => {
 
           
             // ✅ 任务执行成功，更新成功统计（由实时进度定时器负责计算，这里不再累加）
-            if (taskExecutionRecords.value[taskRecordIndex]) {
-              console.log(`[定时任务] ${taskName} 执行成功，当前 successCount = ${taskExecutionRecords.value[taskRecordIndex].successCount}`);
+            if (getTaskRecord()) {
+              console.log(`[定时任务] ${taskName} 执行成功，当前 successCount = ${getTaskRecord()?.successCount}`);
               // 更新进度（由实时定时器负责，这里确保最终状态正确）
-              const total = taskExecutionRecords.value[taskRecordIndex].totalAccounts;
-              const completed = taskExecutionRecords.value[taskRecordIndex].successCount + taskExecutionRecords.value[taskRecordIndex].failCount;
-              taskExecutionRecords.value[taskRecordIndex].progressPercent = total > 0 ? Math.round((completed / total) * 100) : 0;
+              const total = getTaskRecord()?.totalAccounts;
+              const completed = getTaskRecord()?.successCount + getTaskRecord()?.failCount;
+               patchTaskRecord({ progressPercent : total > 0 ? Math.round((completed / total) * 100) : 0 });
             }
           } catch (error) {
             console.error(`执行任务 ${taskName} 失败:`, error);
@@ -17689,14 +17941,14 @@ const executeScheduledTask = async (task, options = {}) => {
             const isTimeoutError = error.message && error.message.includes('批量任务执行超时');
                       
             // ✅ 标记子任务执行记录
-            if (taskExecutionRecords.value[taskRecordIndex]) {
-              const currentRunningCount = taskExecutionRecords.value[taskRecordIndex].runningCount;
-              const currentSuccessCount = taskExecutionRecords.value[taskRecordIndex].successCount;
-              const currentFailCount = taskExecutionRecords.value[taskRecordIndex].failCount;
+            if (getTaskRecord()) {
+              const currentRunningCount = getTaskRecord()?.runningCount;
+              const currentSuccessCount = getTaskRecord()?.successCount;
+              const currentFailCount = getTaskRecord()?.failCount;
               
               console.log(`[定时任务] ${taskName} 进入 catch 块，当前状态:`, {
                 batchStartCount,
-                totalAccounts: taskExecutionRecords.value[taskRecordIndex].totalAccounts,
+                totalAccounts: getTaskRecord()?.totalAccounts,
                 currentSuccessCount,
                 currentFailCount,
                 currentRunningCount,
@@ -17720,17 +17972,17 @@ const executeScheduledTask = async (task, options = {}) => {
                 
                 // ✅ 关键修复：虽然是误报，但仍需正常结束任务
                 // 防止因为超时误报导致任务状态不正确
-                if (taskExecutionRecords.value[taskRecordIndex]) {
+                if (getTaskRecord()) {
                   const taskElapsed = Date.now() - taskStartTime;
                   const taskElapsedStr = taskElapsed >= 60000
                     ? `${Math.floor(taskElapsed / 60000)}分${Math.floor((taskElapsed % 60000) / 1000)}秒`
                     : `${(taskElapsed / 1000).toFixed(1)}秒`;
                   
-                  taskExecutionRecords.value[taskRecordIndex].endTime = Date.now();
-                  taskExecutionRecords.value[taskRecordIndex].elapsedStr = taskElapsedStr;
-                  taskExecutionRecords.value[taskRecordIndex].runningCount = 0;
-                  taskExecutionRecords.value[taskRecordIndex].progressPercent = 100;
-                  taskExecutionRecords.value[taskRecordIndex].status = 'success'; // ✅ 明确设置为 success
+                   patchTaskRecord({ endTime : Date.now() });
+                   patchTaskRecord({ elapsedStr : taskElapsedStr });
+                   patchTaskRecord({ runningCount : 0 });
+                   patchTaskRecord({ progressPercent : 100 });
+                   patchTaskRecord({ status : 'success' }); // ✅ 明确设置为 success// ✅ 明确设置为 success
                   
                   addLog({
                     time: new Date().toLocaleTimeString(),
@@ -17748,8 +18000,8 @@ const executeScheduledTask = async (task, options = {}) => {
               // ✅ 只有当存在仍在运行的账号时，才将其标记为失败（避免重复累加已失败的账号）
               if (currentRunningCount > 0) {
                 // 只将仍在 running/waiting 的账号追加到失败
-                taskExecutionRecords.value[taskRecordIndex].failCount += currentRunningCount;
-                taskExecutionRecords.value[taskRecordIndex].runningCount = 0;
+                 patchTaskRecord({ failCount : (getTaskRecord()?.failCount || 0) + (currentRunningCount) });
+                 patchTaskRecord({ runningCount : 0 });
                           
                 // ✅ 修复：使用 tokenStatus 准确判断哪些账号尚未完成（原逻辑条件反转，会将已成功/已失败的账号重复记录）
                 availableTokens.forEach(tokenId => {
@@ -17757,7 +18009,7 @@ const executeScheduledTask = async (task, options = {}) => {
                   // 只处理尚未完成的账号（running/waiting/waiting_retry 状态）
                   if (status === 'running' || status === 'waiting' || status === 'waiting_retry') {
                     const token = tokens.value.find(t => t.id === tokenId);
-                    taskExecutionRecords.value[taskRecordIndex].failedAccounts.push({
+                    getTaskRecord()?.failedAccounts.push({
                       name: token?.name || '未知账号',
                       error: tokenFailReasons.value[tokenId] || error.message || '执行超时',
                       time: new Date().toLocaleTimeString(),
@@ -17766,9 +18018,9 @@ const executeScheduledTask = async (task, options = {}) => {
                 });
                           
                 // 更新进度
-                const total = taskExecutionRecords.value[taskRecordIndex].totalAccounts;
-                const completed = taskExecutionRecords.value[taskRecordIndex].successCount + taskExecutionRecords.value[taskRecordIndex].failCount;
-                taskExecutionRecords.value[taskRecordIndex].progressPercent = total > 0 ? Math.round((completed / total) * 100) : 0;
+                const total = getTaskRecord()?.totalAccounts;
+                const completed = getTaskRecord()?.successCount + getTaskRecord()?.failCount;
+                 patchTaskRecord({ progressPercent : total > 0 ? Math.round((completed / total) * 100) : 0 });
                           
                 // 保存任务完成情况到本地存储（失败时也保存）
                 saveTaskExecutionRecordsToStorage();
@@ -17809,9 +18061,9 @@ const executeScheduledTask = async (task, options = {}) => {
           });
           
           // ✅ 更新子任务执行记录
-          if (taskExecutionRecords.value[taskRecordIndex]) {
-            taskExecutionRecords.value[taskRecordIndex].endTime = Date.now();
-            taskExecutionRecords.value[taskRecordIndex].elapsedStr = taskElapsedStr;
+          if (getTaskRecord()) {
+             patchTaskRecord({ endTime : Date.now() });
+             patchTaskRecord({ elapsedStr : taskElapsedStr });
             
             // ✅ 十殿挑战任务使用独立的进度统计逻辑（由 onComplete/onError 回调更新）
             // 其他任务：任务完成后重新计算统计（确保所有账号都被正确统计）
@@ -17846,23 +18098,23 @@ const executeScheduledTask = async (task, options = {}) => {
               
               // ✅ 补跑时叠加原记录基线：只更新这一条总记录，不再新增独立补跑记录
               const mergedFinal = mergeRetryStats(finalSuccessCount, finalFailCount, finalFailedAccounts);
-              taskExecutionRecords.value[taskRecordIndex].successCount = mergedFinal.successCount;
-              taskExecutionRecords.value[taskRecordIndex].failCount = mergedFinal.failCount;
-              taskExecutionRecords.value[taskRecordIndex].runningCount = 0;
-              taskExecutionRecords.value[taskRecordIndex].failedAccounts = mergedFinal.failedAccounts;
+               patchTaskRecord({ successCount : mergedFinal.successCount });
+               patchTaskRecord({ failCount : mergedFinal.failCount });
+               patchTaskRecord({ runningCount : 0 });
+               patchTaskRecord({ failedAccounts : mergedFinal.failedAccounts });
               
               // ✅ 如果所有账号都已完成，设置进度为 100%
               const totalCompleted = mergedFinal.successCount + mergedFinal.failCount;
-              const totalAccounts = taskExecutionRecords.value[taskRecordIndex].totalAccounts;
+              const totalAccounts = getTaskRecord()?.totalAccounts;
               if (totalCompleted >= totalAccounts) {
-                taskExecutionRecords.value[taskRecordIndex].progressPercent = 100;
+                 patchTaskRecord({ progressPercent : 100 });
               } else {
                 // 否则根据实际完成情况计算进度
-                taskExecutionRecords.value[taskRecordIndex].progressPercent = totalAccounts > 0 ? Math.round((totalCompleted / totalAccounts) * 100) : 0;
+                 patchTaskRecord({ progressPercent : totalAccounts > 0 ? Math.round((totalCompleted / totalAccounts) * 100) : 0 });
               }
 
               // ✅ 补跑结果可观测：本轮补跑成功（completed）且此前在失败列表里的账号 → 记入 recoveredAccounts
-              const recForRetry = taskExecutionRecords.value[taskRecordIndex];
+              const recForRetry = getTaskRecord();
               if (recForRetry && retryWatchNames && retryWatchNames.size > 0) {
                 const recovered = Array.isArray(recForRetry.recoveredAccounts) ? recForRetry.recoveredAccounts : [];
                 const recoveredNames = new Set(recovered.map((a) => a?.name));
@@ -17880,24 +18132,24 @@ const executeScheduledTask = async (task, options = {}) => {
               }
             } else {
               // 十殿挑战：只更新 runningCount 为 0，保留已有的 successCount/failCount
-              taskExecutionRecords.value[taskRecordIndex].runningCount = 0;
+               patchTaskRecord({ runningCount : 0 });
               // 确保进度百分比正确
-              const total = taskExecutionRecords.value[taskRecordIndex].totalAccounts;
-              const completed = taskExecutionRecords.value[taskRecordIndex].successCount + taskExecutionRecords.value[taskRecordIndex].failCount;
-              taskExecutionRecords.value[taskRecordIndex].progressPercent = total > 0 ? Math.round((completed / total) * 100) : 0;
+              const total = getTaskRecord()?.totalAccounts;
+              const completed = getTaskRecord()?.successCount + getTaskRecord()?.failCount;
+               patchTaskRecord({ progressPercent : total > 0 ? Math.round((completed / total) * 100) : 0 });
             }
                         
             // 🔍 DEBUG: 输出最终的统计信息
             console.log(`[定时任务] ${taskName} 最终结果:`, {
-              successCount: taskExecutionRecords.value[taskRecordIndex].successCount,
-              failCount: taskExecutionRecords.value[taskRecordIndex].failCount,
+              successCount: getTaskRecord()?.successCount,
+              failCount: getTaskRecord()?.failCount,
               runningCount: 0,
-              totalAccounts: taskExecutionRecords.value[taskRecordIndex].totalAccounts,
-              failedAccountsLength: taskExecutionRecords.value[taskRecordIndex].failedAccounts.length,
+              totalAccounts: getTaskRecord()?.totalAccounts,
+              failedAccountsLength: getTaskRecord()?.failedAccounts.length,
             });
                         
             // ✅ 根据实际完成情况设置状态（修复：之前只看之前的状态，现在根据 successCount 和 failCount 判断）
-            const record = taskExecutionRecords.value[taskRecordIndex];
+            const record = getTaskRecord();
             if (record.failCount === 0) {
               record.status = 'success'; // 全部成功
             } else if (record.successCount > 0 && record.failCount > 0) {
@@ -17932,9 +18184,9 @@ const executeScheduledTask = async (task, options = {}) => {
           // ✅ 清除实时进度更新定时器
           if (_scheduledProgressTimer) { clearInterval(_scheduledProgressTimer); _scheduledProgressTimer = null; }
           // ✅ 更新子任务执行记录为失败
-          if (taskExecutionRecords.value[taskRecordIndex]) {
-            taskExecutionRecords.value[taskRecordIndex].status = 'fail';
-            taskExecutionRecords.value[taskRecordIndex].elapsedStr = '函数不存在';
+          if (getTaskRecord()) {
+             patchTaskRecord({ status : 'fail' });
+             patchTaskRecord({ elapsedStr : '函数不存在' });
           }
         }
       }
@@ -18653,8 +18905,17 @@ const openSettings = (token) => {
   // 自动获取黑市采购清单（需WebSocket已连接）
   const wsStatus = tokenStore.getWebSocketStatus(token.id);
   if (wsStatus === 'connected') {
+    // ✅ 记录发起请求时的账号，回调里校验是否还是同一个账号。
+    //    原实现没有校验：A 账号发起请求（8 秒超时窗口）→ 用户关掉 A 打开 B
+    //    → A 的响应回来写入当前面板（此时是 B）→ 用户点保存，
+    //    就把 A 的采购清单/折扣/次数写进了 B 的 daily-settings（跨账号数据污染）。
+    const requestedTokenId = token.id;
     tokenStore.sendMessageWithPromise(token.id, 'store_getpurchase', {}, 8000)
       .then((result) => {
+        // 账号已切换 / 弹窗已关闭 → 丢弃这次过期响应
+        if (currentSettingsTokenId.value !== requestedTokenId || !showSettingsModal.value) {
+          return;
+        }
         console.log('[采购清单] 响应:', JSON.stringify(result).substring(0, 500));
         // 兼容多种响应结构
         const purchaseItems = result?.purchaseItemList
@@ -18695,41 +18956,31 @@ const saveSettings = () => {
 };
 
 // Task Template Functions
-const openTaskTemplateModal = () => {
-  // 加载模板列表
-  loadTaskTemplates();
-  // 重置当前模板
-  Object.assign(currentTemplate, {
-    arenaFormation: 1,
-    towerFormation: 1,
-    bossFormation: 1,
-    nightmareFormation: 1,
-    saltFieldPeachFormation: 0, // 盐场阵容：0=跟随当前出战阵容
-    deepSeaFormation: 1, // 深海挑战阵容（1-6 指定预设队）
-    bossTimes: 2,
-    dailyBossTimes: 3,
-    starChallengeAttempts: 3, // ✅ 星级挑战每关强制挑战次数（0=不启用强制）
-    claimBottle: true,
-    payRecruit: true,
-    openBox: true,
-    arenaEnable: true,
-    claimHangUp: true,
-    claimEmail: true,
-    clubSignin: true, // 每日俱乐部签到（可在「功能开关」关闭）
-    blackMarketPurchase: true,
-  purchaseList: [],
-  purchaseDiscounts: {},
-  purchaseCnt: 15,
-    legacyGiftPassword: '',
-  });
-  currentTemplateName.value = "";
-  currentTemplate.purchaseDiscounts = initPurchaseDiscounts(currentTemplate.purchaseDiscounts);
-  showTaskTemplateModal.value = true;
-};
+// 注：openTaskTemplateModal 原本是「新建模板」的入口，但模板中只引用了
+// openNewTemplateModal（新建）与 openEditTemplateModal（编辑），该函数从未被调用。
+// 且它承担的「重置 currentTemplate」职责缺失会导致编辑模板时残留上一次的字段
+// （已由 openEditTemplateModal 用 Object.assign(默认值, template.settings) 修正）。
+// 此处移除死函数，避免后续维护者误以为它在生效。
 
 const loadTaskTemplates = () => {
-  const templates = localStorage.getItem("task-templates");
-  const parsed = templates ? JSON.parse(templates) : [];
+  // ✅ 必须容错：本函数在 onMounted（约 15560 行）被无条件调用，且另有 11 处调用点。
+  //    task-templates 一旦是脏数据，抛出的 SyntaxError 会中断组件挂载
+  //    （模板已渲染但事件/调度器未初始化 → 页面处于半死状态），
+  //    而 loadScheduledTasks / loadBatchSettings 都有 try-catch，此处是遗漏。
+  //    解析失败时清掉坏键并返回空数组，保证调度器与页面正常初始化。
+  let parsed = [];
+  try {
+    const templates = localStorage.getItem("task-templates");
+    if (templates) {
+      const raw = JSON.parse(templates);
+      // 只接受数组；旧版本若写入对象/标量则视为脏数据
+      parsed = Array.isArray(raw) ? raw.filter((t) => t && typeof t === "object") : [];
+    }
+  } catch (e) {
+    console.warn("[任务模板] task-templates 解析失败，已重置为空列表:", e?.message || e);
+    try { localStorage.removeItem("task-templates"); } catch (err) { /* ignore */ }
+    parsed = [];
+  }
   taskTemplates.value = parsed;
   return parsed;
 };
@@ -18788,9 +19039,23 @@ const applyTemplate = () => {
   let successCount = 0;
   const campPreset = template.settings?.campChallenge;
   selectedTokensForApply.value.forEach((tokenId) => {
-    // 保存账号设置时同时保存模板ID
+    // ✅ 关键修复：改为「合并」而不是「覆盖」。
+    //    原实现是 localStorage.setItem(key, JSON.stringify({ ...template.settings, templateId }))，
+    //    会把账号原有设置整条替换掉。而模板 currentTemplate 只声明了 20 余个字段，
+    //    账号设置里还存在 campChallenge / helperPresets / starChallengeAttempts /
+    //    purchaseList / purchaseDiscounts / saltFieldPeachFormation / legacyGiftPassword 等，
+    //    应用模板后这些未被模板覆盖的字段全部丢失并回退默认值，
+    //    典型症状是「应用模板后星级挑战次数从 5 变回 3」「黑市采购清单被清空」。
+    //    这里先读出现有设置做基线，再用模板里「有定义」的字段覆盖。
+    const existing = loadSettings(tokenId) || {};
+    const patch = {};
+    for (const [k, v] of Object.entries(template.settings || {})) {
+      // 模板字段有实际值才覆盖；undefined/null 保留账号原值，避免把配置清空
+      if (v !== undefined && v !== null) patch[k] = v;
+    }
     const accountSettings = {
-      ...template.settings,
+      ...existing,
+      ...patch,
       templateId: template.id, // 记录模板ID
     };
     localStorage.setItem(
@@ -20465,37 +20730,10 @@ const disconnectSelected = async () => {
 // Token分组管理相关方法
 // =====================
 
-/**
- * 创建新分组
- */
-const createNewGroup = () => {
-  if (!newGroupName.value.trim()) {
-    message.warning("请输入分组名称");
-    return;
-  }
-
-  const newGroup = tokenStore.createTokenGroup(newGroupName.value.trim(), newGroupColor.value);
-  
-  // 添加选中的Token到新分组
-  if (newGroupSelectedTokens.value.length > 0) {
-    newGroupSelectedTokens.value.forEach(tokenId => {
-      tokenStore.addTokenToGroup(newGroup.id, tokenId);
-    });
-  }
-
-  message.success("分组创建成功");
-  newGroupName.value = "";
-  newGroupColor.value = "#1677ff";
-  newGroupSelectedTokens.value = [];
-};
-
-const selectAllNewGroup = () => {
-  newGroupSelectedTokens.value = filteredGroupTokens.value.map(t => t.id);
-};
-
-const deselectAllNewGroup = () => {
-  newGroupSelectedTokens.value = [];
-};
+// 注：createNewGroup / selectAllNewGroup / deselectAllNewGroup 已移除。
+// 新建分组完全由 GroupManageModal.vue 负责（它有自己的表单状态 newGroupName / newGroupColor /
+// newGroupSelectedTokens 与「全选/清空」逻辑），父组件这套同名实现从未被模板引用，
+// 属于重构后的残留，保留只会让后续维护者误改为「生效中」。
 
 /**
  * 删除分组
@@ -20506,6 +20744,13 @@ const deleteGroup = (groupId) => {
     // 从批量删除选中列表中移除
     const idx = batchDeleteSelectedGroupIds.value.indexOf(groupId);
     if (idx !== -1) batchDeleteSelectedGroupIds.value.splice(idx, 1);
+    // ✅ 分组已不存在，但它可能仍留在 selectedGroups 里：
+    //    ① 界面上已看不到该分组，用户无法再通过 UI 取消勾选（选项消失了）；
+    //    ② updateSelectedTokensFromGroups 对已删分组取不到成员，selectedTokens 会停留在删除前的旧快照，
+    //       于是顶部提示「已选择 1 个分组，包含 N 个账号」，实际却仍会去跑该分组内的账号。
+    //    这里同步剔除并刷新选择结果。
+    selectedGroups.value = selectedGroups.value.filter((id) => id !== groupId);
+    try { updateSelectedTokensFromGroups(); } catch (e) { /* 刷新失败不影响删除结果 */ }
     message.success("分组已删除");
   }
 };
@@ -20541,10 +20786,17 @@ const toggleSelectAllGroups = (checked) => {
 const batchDeleteGroups = () => {
   if (batchDeleteSelectedGroupIds.value.length === 0) return;
   const count = batchDeleteSelectedGroupIds.value.length;
-  batchDeleteSelectedGroupIds.value.forEach(groupId => {
+  // ✅ 批量删除同样需要二次确认（单个删除有 confirm，这里原先没有，误点即批量删组）
+  if (!confirm(`确定要删除选中的 ${count} 个分组吗？分组中的token不会被删除。`)) return;
+  const removedIds = [...batchDeleteSelectedGroupIds.value];
+  removedIds.forEach(groupId => {
     tokenStore.deleteTokenGroup(groupId);
   });
   batchDeleteSelectedGroupIds.value = [];
+  // ✅ 同步剔除已删分组的选择状态，并刷新 selectedTokens
+  const removedSet = new Set(removedIds);
+  selectedGroups.value = selectedGroups.value.filter((id) => !removedSet.has(id));
+  try { updateSelectedTokensFromGroups(); } catch (e) { /* 刷新失败不影响删除结果 */ }
   message.success(`已删除 ${count} 个分组`);
 };
 
@@ -20699,6 +20951,11 @@ const clearAllGroupSelection = () => {
  */
 const addTokenToSelectedGroup = (groupId, tokenId) => {
   tokenStore.addTokenToGroup(groupId, tokenId);
+  // ✅ 若该分组正处于「已选中」状态，必须同步刷新 selectedTokens，
+  //    否则提示「添加成功」但批量执行并不包含该账号（界面选择与实际执行不一致）。
+  if (isGroupSelected(groupId)) {
+    try { updateSelectedTokensFromGroups(); } catch (e) { /* ignore */ }
+  }
   message.success("已将token添加到分组");
 };
 
@@ -20707,6 +20964,10 @@ const addTokenToSelectedGroup = (groupId, tokenId) => {
  */
 const removeTokenFromSelectedGroup = (groupId, tokenId) => {
   tokenStore.removeTokenFromGroup(groupId, tokenId);
+  // ✅ 同理：分组已选中时要刷新，否则账号已被移出分组却仍会被执行
+  if (isGroupSelected(groupId)) {
+    try { updateSelectedTokensFromGroups(); } catch (e) { /* ignore */ }
+  }
   message.success("已将token从分组移除");
 };
 
@@ -20901,13 +21162,25 @@ const connectionQueue = {
   get active() { return wsPool.activeCount; }
 };
 
-const waitForConnectionSlot = async (timeout = 60000) => {
-  // 通用槽位等待（无tokenId时使用默认标识）
-  await wsPool.acquire('_generic_', timeout);
+const waitForConnectionSlot = async (timeout = 60000, owner = '_generic_') => {
+  // ✅ 槽位按 owner 记账：默认仍用 _generic_ 保持既有调用兼容，
+  //    但 ensureConnection 会传真实 tokenId（见下方 releaseConnectionSlot 注释）。
+  await wsPool.acquire(owner, timeout);
 };
 
-const releaseConnectionSlot = () => {
-  wsPool.release('_generic_');
+// ✅ 槽位归还必须带 owner。
+//    WebSocketPool.release(owner) 的幂等性只针对「同一个 owner 字符串」：
+//    它按 lastIndexOf 从后往前找该 owner 的槽位并删除。若所有调用方共用
+//    '_generic_'，那么「同一账号的两次归还」或「A 账号归还时误扣了 B 的槽位」
+//    都无法区分，activeCount 会被多扣，实际并发悄悄超过 poolSize，
+//    服务端开始拒连，表现为「批量越跑越慢、后段账号成批连不上」。
+//    这里改为按 tokenId 记账，并对未传 owner 的旧调用保持兼容。
+const releaseConnectionSlot = (owner = '_generic_') => {
+  try {
+    wsPool.release(owner);
+  } catch (e) {
+    // 归还失败不应影响任务收尾
+  }
 };
 
 /**
@@ -21780,8 +22053,11 @@ const runPass = async (tokenIds, processFn, effectiveMaxConcurrent) => {
             });
             // 关闭 WebSocket 连接，使正在等待响应的 sendWithPromise 立即报错
             try { tokenStore.closeWebSocketConnection(tokenId); } catch {}
-            // 释放连接槽位，防止槽位泄漏
-            try { releaseConnectionSlot(); } catch {}
+            // ✅ 这里不能再调用 releaseConnectionSlot()：
+            //    runPass 内的任务回调统一使用 skipSlot=true 的 ensureConnection，
+            //    本路径从未获取过槽位；无条件释放会扣掉「别的账号正在用的名额」，
+            //    使 activeCount 被多扣、实际并发超过 poolSize → 服务端拒连。
+            //    槽位由真正持有它的调用方在自己的 finally 中归还。
             tokenStatus.value[tokenId] = "failed";
             tokenFailReasons.value[tokenId] = '单账号执行超时（25分钟）';
             reject(new Error(`账号 ${token?.name || tokenId} 执行超时（25分钟）`));
@@ -21885,7 +22161,8 @@ const ensureConnection = async (tokenId, maxRetries = 3, skipSlot = false) => {
 
       // 获取连接槽位来限制并发数（skipSlot=true时由外层滚动执行控制并发）
       if (!skipSlot && !slotAcquired) {
-        await waitForConnectionSlot(60000);
+        // ✅ 按 tokenId 记账，归还时才能精确对应到本账号的槽位
+        await waitForConnectionSlot(60000, tokenId);
         slotAcquired = true;
       }
 
@@ -21979,11 +22256,19 @@ const ensureConnection = async (tokenId, maxRetries = 3, skipSlot = false) => {
       lastError = error;
       retryCount++;
 
-      // ✅ 修复：只释放已获取的槽位（原逻辑无条件释放，若失败发生在获取槽位之前会造成虚假释放，破坏连接池计数）
-      if (!skipSlot && slotAcquired) {
-        releaseConnectionSlot();
-        slotAcquired = false;
-      }
+      // ✅ 修复「槽位多还」：这里只在本轮确实拿到槽位、且**不会再把槽位交给调用方**时才归还。
+      //
+      //    历史问题：ensureConnection 失败时自己归还一次（此处），成功路径上又由调用方
+      //    的 finally 再归还一次；由于 releaseConnectionSlot 使用同一个 owner 字符串，
+      //    池子无法区分「谁还的」，会多扣一个别的账号正在使用的名额，
+      //    使实际并发悄悄超过 poolSize → 服务端拒连 → 批量越跑越慢直到成批连不上。
+      //
+      //    现在的契约是：**槽位所有权在函数返回/抛出时移交给调用方**。
+      //    - 成功 return true：调用方的 finally 负责 releaseConnectionSlot(tokenId)
+      //    - 抛异常：调用方的 finally 同样会执行 releaseConnectionSlot(tokenId)
+      //    因此这里不再主动释放，避免双重归还。
+      //    （skipSlot=true 时本函数从未获取槽位，调用方也无需释放。）
+      // 注：保留 slotAcquired 变量用于失败次数统计与调试日志，不做释放。
 
       // ✅ 上游 WS 握手超时：tokenStore 已弃用该出口 IP 并立即用新 IP 开始重建连接。
       //    本轮只等这条新连接，不再刷新 Token、不关闭重建中的连接、不做阶梯退避，
@@ -22595,10 +22880,13 @@ watch([pushAutoColumns, pushCardColumns], _savePushGrid);
 
 // 小屏判断：自动模式下切换卡片最小宽度（与 .push-cards-grid 移动端断点一致）
 const pushIsMobile = ref(typeof window !== 'undefined' && window.innerWidth <= 640);
+// ✅ 用具名函数注册，便于在 onBeforeUnmount 中移除
+//    （匿名监听无法移除，HMR/强制重建时会叠加，卸载后仍会改响应式状态）
+const handlePushIsMobileResize = () => {
+  pushIsMobile.value = window.innerWidth <= 640;
+};
 if (typeof window !== 'undefined') {
-  window.addEventListener('resize', () => {
-    pushIsMobile.value = window.innerWidth <= 640;
-  });
+  window.addEventListener('resize', handlePushIsMobileResize);
 }
 
 // 计算推图卡片网格的列数样式
@@ -23229,7 +23517,7 @@ const batchSyncPurchaseToGame = async () => {
       failCount++;
     } finally {
       tokenStore.closeWebSocketConnection(tokenId);
-      releaseConnectionSlot();
+      releaseConnectionSlot(tokenId); // 归还本账号持有的槽位
       addLog({ time: new Date().toLocaleTimeString(), message: `${token.name} 连接已关闭 (队列: ${connectionQueue.active}/${batchSettings.maxActive})`, type: "info" });
     }
   }
@@ -23359,7 +23647,7 @@ const applyBatchPurchaseConfig = async (config) => {
       failCount++;
     } finally {
       tokenStore.closeWebSocketConnection(tokenId);
-      releaseConnectionSlot();
+      releaseConnectionSlot(tokenId); // 归还本账号持有的槽位
     }
   }
 
@@ -23425,7 +23713,24 @@ const batchNightmareChallenge = async () => {
 };
 
 // ====== 定时任务：十殿阎罗挑战（根据勾选预设执行） ======
-const batchNightmareChallengePresets = async (silent, taskRecordIndex = -1) => {
+const batchNightmareChallengePresets = async (silent, taskRecordIndex = -1, taskRecordRef = null) => {
+  // ✅ 记录引用优先：定时任务路径传入的是「记录对象」而非下标，
+  //    因为 taskExecutionRecords 会被其它模块 unshift/裁剪，下标随时失效。
+  /** 取当前记录（对象引用有效则用它，否则退回按当时下标取，兼容手动调用） */
+  const getTaskRecord = () => {
+    if (taskRecordRef && taskExecutionRecords.value.includes(taskRecordRef)) return taskRecordRef;
+    if (taskRecordIndex >= 0) {
+      const viaIndex = taskExecutionRecords.value[taskRecordIndex];
+      return viaIndex || null;
+    }
+    return null;
+  };
+  /** 安全批量写入记录字段：记录不存在时静默跳过 */
+  const patchTaskRecord = (patch) => {
+    const rec = getTaskRecord();
+    if (!rec || !patch) return;
+    Object.assign(rec, patch);
+  };
   // silent 参数兼容定时任务调用，此处不使用
   const nmTask = currentScheduledTask;
   const presetIds = nmTask?.nightmarePresetIds || [];
@@ -23446,8 +23751,8 @@ const batchNightmareChallengePresets = async (silent, taskRecordIndex = -1) => {
   if (presets.length === 0) {
     addLog({ time: new Date().toLocaleTimeString(), message: '十殿挑战：选中的预设不存在，跳过', type: 'warning' });
     // ✅ BUG修复：预设不存在时清零 runningCount，避免任务记录进度永远无法完成
-    if (taskRecordIndex >= 0 && taskExecutionRecords.value[taskRecordIndex]) {
-      taskExecutionRecords.value[taskRecordIndex].runningCount = 0;
+    if (taskRecordIndex >= 0 && getTaskRecord()) {
+       patchTaskRecord({ runningCount : 0 });
     }
     return;
   }
@@ -23463,9 +23768,9 @@ const batchNightmareChallengePresets = async (silent, taskRecordIndex = -1) => {
   }
 
   // 更新任务记录：设置正确的总成员数
-  if (taskRecordIndex >= 0 && taskExecutionRecords.value[taskRecordIndex]) {
-    taskExecutionRecords.value[taskRecordIndex].totalAccounts = totalMembers;
-    taskExecutionRecords.value[taskRecordIndex].runningCount = totalMembers;
+  if (taskRecordIndex >= 0 && getTaskRecord()) {
+     patchTaskRecord({ totalAccounts : totalMembers });
+     patchTaskRecord({ runningCount : totalMembers });
   }
 
   // 构建队员使用计数（用于共享队员检测 + 延迟断连）
@@ -23574,14 +23879,28 @@ const batchNightmareChallengePresets = async (silent, taskRecordIndex = -1) => {
 
   // ✅ BUG修复：预设未实际启动（跳过/启动失败）时同步任务统计，
   // 避免 runningCount 卡住导致任务记录进度永远无法到 100%
-  const countPresetAsFailed = (preset) => {
-    if (taskRecordIndex >= 0 && taskExecutionRecords.value[taskRecordIndex]) {
-      const rec = taskExecutionRecords.value[taskRecordIndex];
+  const countPresetAsFailed = (preset, reason = '预设执行失败') => {
+    if (taskRecordIndex >= 0 && getTaskRecord()) {
+      const rec = getTaskRecord();
       const memberCount = (preset.memberTokenIds || []).length + (preset.captainTokenId ? 1 : 0);
       rec.failCount += memberCount;
       rec.runningCount = Math.max(0, rec.runningCount - memberCount);
+      // ✅ 补写失败明细：原实现只累加 failCount，任务记录里显示「失败 N 个」
+      //    却完全没有账号明细，用户无法定位是哪个预设/哪些账号失败。
+      rec.failedAccounts = rec.failedAccounts || [];
+      const capName = tokenStore.gameTokens.find((t) => t.id === preset.captainTokenId)?.name
+        || preset.captainTokenId
+        || '未知队长';
+      rec.failedAccounts.push({
+        name: `${capName}（预设「${preset.name || '未命名'}」）`,
+        error: reason,
+        time: new Date().toLocaleTimeString(),
+      });
       const completed = rec.successCount + rec.failCount;
-      rec.progressPercent = rec.totalAccounts > 0 ? Math.round((completed / rec.totalAccounts) * 100) : 0;
+      // ✅ 进度上限钳制到 100，避免重试/交错路径下出现 >100%
+      rec.progressPercent = rec.totalAccounts > 0
+        ? Math.min(100, Math.round((completed / rec.totalAccounts) * 100))
+        : 0;
     }
   };
 
@@ -24293,14 +24612,14 @@ const batchNightmareChallengePresets = async (silent, taskRecordIndex = -1) => {
         clearPresetRunning(preset.id);
 
         // 更新任务完成度统计：该预设的所有成员都成功
-        if (taskRecordIndex >= 0 && taskExecutionRecords.value[taskRecordIndex]) {
+        if (taskRecordIndex >= 0 && getTaskRecord()) {
           const memberCount = (preset.memberTokenIds || []).length + (preset.captainTokenId ? 1 : 0);
-          taskExecutionRecords.value[taskRecordIndex].successCount += memberCount;
-          taskExecutionRecords.value[taskRecordIndex].runningCount -= memberCount;
+           patchTaskRecord({ successCount : (getTaskRecord()?.successCount || 0) + (memberCount) });
+           patchTaskRecord({ runningCount : (getTaskRecord()?.runningCount || 0) - (memberCount) });
           // 更新进度百分比
-          const total = taskExecutionRecords.value[taskRecordIndex].totalAccounts;
-          const completed = taskExecutionRecords.value[taskRecordIndex].successCount + taskExecutionRecords.value[taskRecordIndex].failCount;
-          taskExecutionRecords.value[taskRecordIndex].progressPercent = total > 0 ? Math.round((completed / total) * 100) : 0;
+          const total = getTaskRecord()?.totalAccounts;
+          const completed = getTaskRecord()?.successCount + getTaskRecord()?.failCount;
+           patchTaskRecord({ progressPercent : total > 0 ? Math.round((completed / total) * 100) : 0 });
         }
       },
       onError: (err) => {
@@ -24309,14 +24628,14 @@ const batchNightmareChallengePresets = async (silent, taskRecordIndex = -1) => {
         clearPresetRunning(preset.id);
 
         // 更新任务完成度统计：该预设的所有成员都失败
-        if (taskRecordIndex >= 0 && taskExecutionRecords.value[taskRecordIndex]) {
+        if (taskRecordIndex >= 0 && getTaskRecord()) {
           const memberCount = (preset.memberTokenIds || []).length + (preset.captainTokenId ? 1 : 0);
-          taskExecutionRecords.value[taskRecordIndex].failCount += memberCount;
-          taskExecutionRecords.value[taskRecordIndex].runningCount -= memberCount;
+           patchTaskRecord({ failCount : (getTaskRecord()?.failCount || 0) + (memberCount) });
+           patchTaskRecord({ runningCount : (getTaskRecord()?.runningCount || 0) - (memberCount) });
           // 更新进度百分比
-          const total = taskExecutionRecords.value[taskRecordIndex].totalAccounts;
-          const completed = taskExecutionRecords.value[taskRecordIndex].successCount + taskExecutionRecords.value[taskRecordIndex].failCount;
-          taskExecutionRecords.value[taskRecordIndex].progressPercent = total > 0 ? Math.round((completed / total) * 100) : 0;
+          const total = getTaskRecord()?.totalAccounts;
+          const completed = getTaskRecord()?.successCount + getTaskRecord()?.failCount;
+           patchTaskRecord({ progressPercent : total > 0 ? Math.round((completed / total) * 100) : 0 });
         }
       },
     });
@@ -24373,6 +24692,55 @@ const batchNightmareChallengePresets = async (silent, taskRecordIndex = -1) => {
       continue;
     }
     const preset = presets[i];
+
+    // ✅ 共享队员冲突等待（与卡片侧 NightmareChallengeCard 的行为对齐）。
+    //    背景：若预设 A、B 共用同一队员 X，A 开房并进入后台战斗后，
+    //    B 对 X 发 matchteam_join 时服务器会把 X 从 A 的房间移出 —— 这与
+    //    「保持 WebSocket 连接」无关，只靠连接不断开并不能避免。
+    //    此前批量路径只打了一条警告日志就继续启动，导致前一个预设必定
+    //    以 no_available_member 失败（用户看到「两个都跑了，第一个白跑」）。
+    //    这里逐个等待「与本预设存在共同成员、且仍在挑战中」的前序预设结束。
+    const _curMembers = new Set([
+      preset.captainTokenId,
+      ...(preset.memberTokenIds || []).slice(0, 4),
+    ].filter(Boolean));
+    const _conflictIds = new Set();
+    for (let j = 0; j < i; j++) {
+      const prev = presets[j];
+      if (!prev || skipDuplicateCaptainPresets.has(j)) continue;
+      const prevMembers = [prev.captainTokenId, ...(prev.memberTokenIds || []).slice(0, 4)].filter(Boolean);
+      if (prevMembers.some((tid) => _curMembers.has(tid))) _conflictIds.add(prev.id);
+    }
+    if (_conflictIds.size > 0) {
+      const CONFLICT_MAX_WAIT = 30 * 60 * 1000; // 最多等 30 分钟
+      const waitStart = Date.now();
+      let logged = false;
+      while (Date.now() - waitStart < CONFLICT_MAX_WAIT) {
+        if (shouldStop.value) break;
+        const stillRunning = activeBattles.some((b) =>
+          _conflictIds.has(b.preset?.id) &&
+          ['running', 'cooling', 'waiting_midnight'].includes(b.status),
+        );
+        if (!stillRunning) break;
+        if (!logged) {
+          logged = true;
+          const names = presets.filter((p) => _conflictIds.has(p.id)).map((p) => `「${p.name}」`).join('、');
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `⏳ 预设「${preset.name}」与 ${names} 存在共同成员，等待其战斗结束再启动...`,
+            type: 'warning',
+          });
+        }
+        await delay(5000);
+      }
+      if (Date.now() - waitStart >= CONFLICT_MAX_WAIT) {
+        addLog({ time: new Date().toLocaleTimeString(), message: `⚠️ 等待共同成员释放超时（30分钟），仍继续启动「${preset.name}」`, type: 'warning' });
+      } else if (logged) {
+        addLog({ time: new Date().toLocaleTimeString(), message: `✅ 冲突预设已结束，继续启动「${preset.name}」`, type: 'success' });
+        await delay(2000); // 等服务器队伍解散生效
+      }
+    }
+
     const entry = await executeOnePreset(preset, `执行预设「${preset.name}」(${i + 1}/${presets.length})`, i);
     if (!entry) { countPresetAsFailed(preset); continue; }
 
@@ -24400,7 +24768,13 @@ const batchNightmareChallengePresets = async (silent, taskRecordIndex = -1) => {
         // 以下情况重试无意义/有风险，直接跳过：
         // - 实力不足/无可用成员：重试只会浪费挑战次数
         // - 连接/网络类（被其它设备挤掉连接、断网等）：重试会重开房间与另一台设备抢队长，应等待连接恢复而非重挑战
-        if (['retry_limit_reached', 'no_available_members'].includes(fb.failReason) || isConnectionError({ reason: fb.failReason, message: fb.failReason })) {
+        // ✅ 单复数双写：战斗引擎抛的是 no_available_member（单数），
+        //    历史记录/旧版本可能写成 no_available_members（复数），两者都要命中，
+        //    否则该类失败会被按 MAX_RETRY 反复重开房间、反复消耗枕头与挑战次数。
+        if (
+          ['retry_limit_reached', 'no_available_member', 'no_available_members', 'no_attacker', 'fight_failed_limit', 'abnormal_level'].includes(fb.failReason)
+          || isConnectionError({ reason: fb.failReason, message: fb.failReason })
+        ) {
           fb._retried = true;
           addLog({ time: new Date().toLocaleTimeString(), message: `⏹ 预设「${fb.preset.name}」失败原因 ${fb.failReason}，重试无法解决，不再重试`, type: 'warning' });
           continue;
@@ -24445,8 +24819,8 @@ const batchNightmareChallengePresets = async (silent, taskRecordIndex = -1) => {
           if (newEntry) {
             // ✅ BUG修复：重试启动成功后回退上次失败已计入的统计（onError 已 failCount += memberCount），
             // 否则重试完成后再次计数会导致 success+fail 超过总数、runningCount 变负、进度超过100%
-            if (taskRecordIndex >= 0 && taskExecutionRecords.value[taskRecordIndex]) {
-              const rec = taskExecutionRecords.value[taskRecordIndex];
+            if (taskRecordIndex >= 0 && getTaskRecord()) {
+              const rec = getTaskRecord();
               const memberCount = (fb.preset.memberTokenIds || []).length + (fb.preset.captainTokenId ? 1 : 0);
               rec.failCount = Math.max(0, rec.failCount - memberCount);
               rec.runningCount += memberCount;
@@ -24603,7 +24977,7 @@ const batchSimplifiedDaily = async (selectedKeys = null) => {
         });
       } finally {
         tokenStore.closeWebSocketConnection(tokenId);
-        releaseConnectionSlot();
+        releaseConnectionSlot(tokenId); // 归还本账号持有的槽位
       }
     });
 
@@ -24818,6 +25192,14 @@ const startBatch = async () => {
 
   isRunning.value = true;
   shouldStop.value = false;
+
+  // ✅ 全函数 try/finally：保证任何环节抛错都一定会复位 isRunning。
+  //    isRunning 是硬互斥：processPendingQueue 见到它就 return、调度器到点任务只入队不执行，
+  //    而 healthCheck 的救援要等 lastTaskExecution 超过 2 小时——
+  //    也就是说一旦这里抛错后没复位，最坏会把定时任务全部积压 2 小时。
+  //    原实现只有内层的账号级 try/finally，runStreaming / sortByActivityAfterDailyTask /
+  //    wsPool.setPoolSize 任一抛错都会让 isRunning 永久停在 true。
+  try {
   // ✅ 修复：手动批量任务开始时也更新 lastTaskExecution，防止 healthCheck 误判为卡死
   lastTaskExecution = Date.now();
   // 不再重置logs数组，保留之前的日志
@@ -25584,6 +25966,39 @@ const startBatch = async () => {
   }
   
   message.success("批量任务执行结束");
+  } catch (batchError) {
+    // ✅ 顶层异常兜底：把异常打出来，并保证状态最终复位
+    console.error('[日常批量] 执行过程中发生未捕获异常:', batchError);
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: `❌ 日常批量执行异常：${batchError?.message || batchError}`,
+      type: "error",
+    });
+    try {
+      // 未完成的账号统一标记失败，避免界面永远停在「执行中」
+      selectedTokens.value.forEach((id) => {
+        const st = tokenStatus.value[id];
+        if (st !== "completed" && st !== "failed") {
+          tokenStatus.value[id] = "failed";
+          tokenFailReasons.value[id] = `批量执行异常: ${batchError?.message?.substring(0, 50) || "未知错误"}`;
+        }
+      });
+    } catch (e) { /* 记录收尾失败不影响状态复位 */ }
+  } finally {
+    // ✅ 无论如何都要复位共享运行状态（除非已被新批次接管）。
+    //    仅在本次批次仍是「当前批次」时清理，避免把接管者的状态清掉。
+    if (_myBatchRunSeq === _batchRunSeq) {
+      isRunning.value = false;
+      currentRunningTokenId.value = null;
+      batchSettings.singleAccountMode = false;
+      // 兜底清理批次进度定时器（正常路径已清，异常路径依赖这里）
+      try {
+        clearInterval(_batchProgressTimer);
+      } catch (e) { /* 定时器可能尚未创建或已清理，忽略 */ }
+      // 异常路径也要消费定时任务队列，避免队列被卡住
+      setTimeout(() => processPendingQueue('daily'), 500);
+    }
+  }
 };
 
 const stopBatch = () => {

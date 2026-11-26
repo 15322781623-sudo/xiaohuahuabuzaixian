@@ -53,7 +53,10 @@ export const isConnectionError = (err) => {
     }
   }
   const msg = String(err.message || err || '').toLowerCase();
-  return /连接|重连|断开|disconnect|websocket|网络|挤|异地|被踢|kick|token失效|连接已关闭|closed|login|登录/.test(msg);
+  // ✅ 补上「超时 / timeout」：tokenStore.sendMessageWithPromise 超时抛出的是
+  //    「请求超时: ${cmd} (${timeoutMs}ms)」，原先不在正则内，会被当作真实战斗失败
+  //    → 触发自动重挑战 → 抢房间、反复消耗次数。超时属连接类，应保留状态等待恢复。
+  return /连接|重连|断开|disconnect|websocket|网络|挤|异地|被踢|kick|token失效|连接已关闭|closed|login|登录|超时|timeout|timed\s*out/.test(msg);
 };
 
 export class NightmareAutoBattleService {
@@ -201,6 +204,11 @@ export class NightmareAutoBattleService {
 
   stop() {
     this._stopped = true;
+    // ✅ 递增循环令牌：让正在运行的 _battleLoop 立刻判定自己已过期。
+    //    stop() 只是翻转标志，循环可能正卡在 await sleep(15000) / 结算轮询里，
+    //    醒来后若只看 this._stopped 而期间又调用了 resume()（会把 _stopped 置回 false），
+    //    旧循环就会「复活」并与 resume() 新起的循环并行，造成同成员双出战、双 leadercomplete。
+    this._loopToken = (this._loopToken || 0) + 1;
     this._status = 'stopped';
     this._onLog('后台战斗已手动停止', 'warning');
     this._onStatusChange({ status: 'stopped', presetName: this._presetData?.name });
@@ -221,6 +229,9 @@ export class NightmareAutoBattleService {
     }
     this._startTime = Date.now();    // 重置超时计时
     this._cleanupDone = false;       // 重置清理标记
+    // ✅ 递增循环令牌：本次 resume 会启动一个新的 _battleLoop，
+    //    任何残留的旧循环在新令牌下都会自行退出，避免双循环并行。
+    this._loopToken = (this._loopToken || 0) + 1;
     this._onLog(`继续战斗：${this._presetData?.name || '未知预设'} Room: ${this._roomId}`, 'info');
     this._onStatusChange({ status: 'running', currentLevel: this._currentLevel, presetName: this._presetData?.name });
 
@@ -279,15 +290,23 @@ export class NightmareAutoBattleService {
         this._onStatusChange({ status: 'failed', presetName: this._presetData?.name, error: err.message });
       }
     } finally {
-      if (!this._stopped && !this._cleanupDone) {
-        this._cleanupDone = true;
+      // ✅ 修复：同 start()，不能事先置 _cleanupDone 再调 _dismissRoom
+      if (!this._stopped) {
         await this._dismissRoom(this._activeBattles);
       }
     }
   }
 
   async start() {
+    // ✅ 重入保护：双击 / 重复调用会启动两条 _battleLoop，同成员双出战、双 leadercomplete，
+    //    状态还会在 completed/failed 之间互踩。
+    if (this._status === 'running') {
+      this._onLog('后台战斗已在运行中，忽略重复启动', 'warning');
+      return;
+    }
     this._status = 'running';
+    // ✅ 递增循环令牌：本次 start 对应的循环由此令牌标识
+    const _myToken = this._loopToken = (this._loopToken || 0) + 1;
     this._onLog(`后台战斗启动：${this._presetData?.name || '未知预设'} Room: ${this._roomId}`, 'info');
     this._onStatusChange({ status: 'running', currentLevel: 0, presetName: this._presetData?.name });
 
@@ -344,8 +363,11 @@ export class NightmareAutoBattleService {
       }
     } finally {
       // 统一清理：确保战斗结束后一定解散队伍（_dismissRoom 内部已处理重复调用和错误码）
-      if (!this._stopped && !this._cleanupDone) {
-        this._cleanupDone = true;
+      // ✅ 修复：不能在这里先把 _cleanupDone 置 true 再调用 _dismissRoom——
+      //    _dismissRoom 首行就是 `if (this._cleanupDone) return;`，
+      //    事先置位会让它直接返回，房间不退、队伍不解散、队长 WS 不断开。
+      //    现在只做「是否还需要清理」的判断，置位交给 _dismissRoom 自己完成。
+      if (!this._stopped) {
         await this._dismissRoom(this._activeBattles);
       }
     }
@@ -353,7 +375,16 @@ export class NightmareAutoBattleService {
 
   // ====== 主战斗循环 ======
   async _battleLoop() {
+    // ✅ 记录本循环的令牌：stop()/start()/resume() 都会递增它。
+    //    循环可能在 await sleep(15s) 或结算轮询中停留很久，醒来时若令牌已变，
+    //    说明已经有一个更新的循环在跑（或被显式停止），本循环必须立刻退出，
+    //    否则会出现同成员双出战、双 leadercomplete、状态互踩。
+    const _myToken = this._loopToken;
     while (!this._stopped && !this._isCompleted) {
+      if (this._loopToken !== _myToken) {
+        this._onLog('检测到已启动新的战斗循环，当前循环退出', 'info');
+        return;
+      }
       // 超时保护
       if (Date.now() - this._startTime > this._MAX_BATTLE_TIME && this._status !== 'waiting_midnight') {
         this._onLog('后台战斗超时（2小时），自动停止并解散房间', 'warning');
@@ -455,7 +486,17 @@ export class NightmareAutoBattleService {
           const failedAttempts = this._levelFailedAttempts[this._currentLevel] || 0;
           if (failedAttempts < 2) {
             this._levelFailedAttempts[this._currentLevel] = failedAttempts + 1;
-            this._onLog(`第${this._currentLevel}关挑战失败（第${this._levelFailedAttempts[this._currentLevel]}次），等待后重新检查房间状态...`, 'warning');
+            // ✅ 关键：重试前必须清掉本关的「阵亡跳过」与「已出战」标记。
+            //    _parseRoomInfo 只在关卡号变化时才重置这两个集合，而这里重试时关卡号不变，
+            //    于是重试前后输入完全相同 → _getAutoAttacker() 必然返回同样的 null，
+            //    白等 20 秒后仍以 no_available_member 失败（原实现即如此）。
+            //    服务端在该场景下通常已重置本轮出战状态，本地需同步放开限制重新挑选。
+            this._deadSkip = new Set();
+            this._alreadyFoughtCount = this._alreadyFoughtCount || {};
+            this._alreadyFoughtCount[this._currentLevel] = 0;
+            this._attackRecords = this._attackRecords || {};
+            this._attackRecords[this._currentLevel] = [];
+            this._onLog(`第${this._currentLevel}关挑战失败（第${this._levelFailedAttempts[this._currentLevel]}次），已重置本关出战/阵亡标记，等待后重新检查房间状态...`, 'warning');
             await sleep(10000);
             if (this._stopped) return;
             await this._fetchRoomInfo();
@@ -554,9 +595,18 @@ export class NightmareAutoBattleService {
         
         this._onLog('无可用出战成员，结束战斗并解散队伍', 'warning');
         await this._dismissRoom(this._activeBattles);
-        this._status = 'completed';
-        this._onStatusChange({ status: 'completed', presetName: this._presetData?.name });
-        this._onComplete({ level: this._currentLevel, reason: 'no_available_members' });
+        // ✅ 修复：这里绝不能上报 completed。
+        //    进入本分支有两种情况：
+        //      ① 有人已出战过（foughtCount>0）但已无可用成员 → 属于战斗受挫，应判失败；
+        //      ② 首帧 roomInfo 为空/异常导致 _currentLevel=0、成员表为空 → 属于数据异常。
+        //    原实现一律置 completed 并 onComplete，调用方会把全员记为 success 且不重试，
+        //    整周挑战被静默吞掉（实测 reason=no_available_members 时 status 仍为 completed）。
+        this._status = 'failed';
+        this._onStatusChange({ status: 'failed', presetName: this._presetData?.name, reason: 'no_available_member' });
+        this._onError({
+          message: `无可用出战成员（关卡 ${this._currentLevel || '未知'}）`,
+          reason: 'no_available_member',
+        });
         return;
       }
       const { member: attacker, entry: attackerEntry, forceRecover } = result;
@@ -667,6 +717,18 @@ export class NightmareAutoBattleService {
         continue;
       }
       if (!fightOk) {
+        // ✅ 限流（7100140）走独立退避，不计入连续出战失败次数：
+        //    限流是服务端主动节流，不是"房间结束/关卡不存在"这类致命失败。
+        //    原实现把它和普通失败一起 ++_fightFailCount，连续 6 次限流就整局判 failed 并解散房间。
+        if (this._rateLimited) {
+          this._rateLimited = false;
+          this._rateLimitCount = (this._rateLimitCount || 0) + 1;
+          const waitMs = Math.min(60 * 1000 * this._rateLimitCount, 5 * 60 * 1000);
+          this._onLog(`出战被限流，退避 ${Math.round(waitMs / 1000)} 秒后重试（第 ${this._rateLimitCount} 次）`, 'warning');
+          await sleep(waitMs);
+          if (this._stopped) return;
+          continue;
+        }
         // ✅ 出战失败：不再强制标记为已出战，避免误判
         this._onLog(`${attacker.name} 出战失败，等待 5 秒后重试`, 'error');
         await sleep(5000);
@@ -1005,7 +1067,11 @@ export class NightmareAutoBattleService {
     if (!roomInfo) return;
 
     const prevLevel = this._currentLevel;
-    const nextLevel = roomInfo.curMonsterCfgId || 0;
+    // ✅ 归一为 Number：服务端可能把 curMonsterCfgId 下发为字符串 "8"，
+    //    那样 `nextLevel === 8` 与 `nextLevel < 8` 同时为 false，
+    //    最终落入「关卡状态异常」分支，且 _shouldWaitForMidnight 的 `!== 8` 恒真，
+    //    导致第 8 关「卡点等待」静默失效。统一 Number(...) || 0 消除类型差异。
+    const nextLevel = Number(roomInfo.curMonsterCfgId) || 0;
     // ✅ 通关信号：第 8 关打完（BOSS 被击杀）后，服务器会把 curMonsterCfgId 置 0，房间进入结算态。
     //    此前这里一律「保留当前关卡状态」直接返回 → _currentLevel 永远是 8、怪物仍按满血解析，
     //    _checkCompletion 永远不成立，主循环于是反复挑人出战、反复收到「已出战 / 房间已结束」报错，
@@ -1074,6 +1140,11 @@ export class NightmareAutoBattleService {
     // 关卡推进时重置重建重试计数
     if (this._currentLevel !== prevLevel && this._currentLevel > 0) {
       this._reopenRetryCount = 0;
+      // ✅ 连续出战失败次数必须按关卡清零：该计数原本只在「出战成功」时清，
+      //    于是第 3 关累计 3 次后推进到第 4 关仍为 3，第 4 关再失败 3 次就整局终止，
+      //    与「每关允许连续 6 次」的设计意图不符。
+      this._fightFailCount = 0;
+      this._rateLimitCount = 0;
       // ✅ 重置每关状态：陈旧「阵亡/已出战」标记与 already_fought 计数都只针对当前关卡，推进后需清零
       this._deadSkip = new Set();
       this._alreadyFoughtCount = this._alreadyFoughtCount || {};
@@ -1360,6 +1431,10 @@ export class NightmareAutoBattleService {
       // 7100140: 限流中，等待恢复
       if (errMsg.includes('7100140')) {
         this._onLog(`${member.name} 出战失败，限流中，等待恢复即可`, 'warning');
+        // ✅ 标记为「限流」而非普通失败：限流是服务端主动节流，不是战斗受挫，
+        //    若计入 _fightFailCount 会在连续 6 次限流后直接整局判定 failed（实测如此），
+        //    而正确行为应是退避等待后继续。
+        this._rateLimited = true;
         return false;
       }
       this._onLog(`出战失败: ${errMsg}`, 'error');

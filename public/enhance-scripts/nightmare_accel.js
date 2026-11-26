@@ -126,7 +126,27 @@
   }
 
   function lockInstanceTimescale(inst, scale) {
-    if (!inst || scale <= 0) return false;
+    if (!inst) return false;
+    // ✅ 支持「把加速调回 0/负值」：此时应恢复实例的默认倍速，
+    //    而不是直接 return 让已 Hook 的实例继续保持上一档高速。
+    //    原实现在 scale<=0 时提前返回，导致把加速调回 0 后已存在的实例
+    //    仍然保持 100 倍速，用户只能刷新页面才能恢复。
+    if (scale <= 0) {
+      if (inst.__ermaoTenTimescaleLocked === undefined) return false;
+      try {
+        var orig = inst._originalDefaultTimescale;
+        Object.defineProperty(inst, 'DEFAULT_TIMESCALE', {
+          get: function () { return orig === undefined ? 1 : orig; },
+          set: function () {},
+          configurable: true,
+        });
+        inst.__ermaoTenTimescaleLocked = undefined;
+        return true;
+      } catch (_e) {
+        try { inst.__ermaoTenTimescaleLocked = undefined; } catch (_e2) { /* ignore */ }
+        return false;
+      }
+    }
     if (inst.__ermaoTenTimescaleLocked === scale) return true;
     try {
       Object.defineProperty(inst, 'DEFAULT_TIMESCALE', {
@@ -147,16 +167,39 @@
   }
 
   function applyClassTimescale(cls) {
-    if (!cls || state.tenPalace <= 0) return;
-    try { cls.DEFAULT_TIMESCALE = state.tenPalace; } catch (_) {}
+    if (!cls) return;
+    // ✅ scale<=0 时也应把类上的倍速复位，而不是直接返回。
+    //    原实现在 tenPalace<=0 时提前 return，类级别的 DEFAULT_TIMESCALE
+    //    会一直保留上一次的高速值。
+    const scale = state.tenPalace > 0 ? state.tenPalace : 1;
+    try { cls.DEFAULT_TIMESCALE = scale; } catch (_) {}
     try {
-      if (cls.prototype) cls.prototype.DEFAULT_TIMESCALE = state.tenPalace;
+      if (cls.prototype) cls.prototype.DEFAULT_TIMESCALE = scale;
     } catch (_) {}
   }
 
   function injectNightmareHook() {
+    // ✅ 重入保护：本函数内部会调用 resolvePanelClass() → safeRequire() →
+    //    （被包装过的）__require → injectNightmareHook，形成潜在递归。
+    //    一旦候选模块 id 能解析成功，就会无限自调用直至
+    //    RangeError: Maximum call stack size exceeded，直接搞崩游戏脚本初始化。
+    if (state._injecting) return false;
+    state._injecting = true;
+    try {
+      return _injectNightmareHookInner();
+    } finally {
+      state._injecting = false;
+    }
+  }
+
+  function _injectNightmareHookInner() {
     if (state.tenPalace <= 0) {
       state.panelHooked = true;
+      // ✅ 加速被调回 0：已 Hook 的类要恢复原始倍速，否则实例会一直保持上次的高速档
+      try {
+        var resetCls = resolvePanelClass();
+        if (resetCls) applyClassTimescale(resetCls);
+      } catch (_e) { /* 复位失败不影响主流程 */ }
       return true;
     }
 
