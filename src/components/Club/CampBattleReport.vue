@@ -446,7 +446,7 @@ import { Copy, Refresh } from "@vicons/ionicons5";
 import { useTokenStore } from "@/stores/tokenStore";
 import { clubDayScore, memberWeekScore, todayOppo } from "@/utils/campScore";
 import { resolveMemberToday } from "@/utils/campDailySnapshot";
-import html2canvas from "html2canvas";
+// html2canvas 改为按需动态 import（体积大且仅在导出图片时需要）
 import { downloadCanvasAsImage } from "@/utils/imageExport";
 import { getCurrentTimeByFormat } from "@/utils/DateTimeUtils";
 
@@ -808,6 +808,8 @@ async function fetchClubInfo() {
 async function handleExportImage() {
   if (!exportDom.value) return;
   try {
+    const { default: html2canvas } = await import('html2canvas');
+
     const canvas = await html2canvas(exportDom.value, {
       backgroundColor: "#f5f7fa",
       scale: 2,

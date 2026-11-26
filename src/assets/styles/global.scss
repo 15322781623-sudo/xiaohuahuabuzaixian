@@ -110,6 +110,165 @@ img {
       background: rgba(255, 255, 255, 0.3);
     }
   }
+
+  // Arco Design 组件深色适配。
+  // main.js 已改为按需引入 Arco 样式（不再全量引入 arco.css），因此 Arco 自带的暗色主题不会生效；
+  // 而 body 的文字色在暗色下是浅色，Arco 卡片/输入框若保持白底，就会出现「浅字 + 白底」看不清。
+  .arco-card {
+    background: var(--card-bg);
+    border-color: var(--border-light);
+    color: var(--text-primary);
+  }
+
+  .arco-card-header {
+    border-bottom-color: var(--border-light);
+  }
+
+  .arco-card-header-title,
+  .arco-card-body {
+    color: var(--text-primary);
+  }
+
+  .arco-form-item-label-col > .arco-form-item-label,
+  .arco-form-item-label {
+    color: var(--text-primary);
+  }
+
+  .arco-form-item-extra {
+    color: var(--text-secondary);
+  }
+
+  .arco-input-wrapper,
+  .arco-input-inner-wrapper,
+  .arco-textarea-wrapper,
+  .arco-select-view {
+    background-color: var(--input-bg);
+    border-color: var(--input-border);
+    color: var(--text-primary);
+  }
+
+  .arco-input,
+  .arco-textarea,
+  .arco-input-inner-wrapper .arco-input {
+    color: var(--text-primary);
+    background-color: transparent;
+  }
+
+  .arco-input::placeholder,
+  .arco-textarea::placeholder {
+    color: var(--text-disabled);
+  }
+
+  .arco-input-wrapper .arco-input[disabled],
+  .arco-input[disabled],
+  .arco-textarea[disabled] {
+    background-color: var(--bg-tertiary);
+    color: var(--text-disabled);
+  }
+
+  .arco-input-prefix,
+  .arco-input-suffix {
+    color: var(--text-tertiary);
+  }
+
+  .arco-select-view-value,
+  .arco-select-view-input {
+    color: var(--text-primary);
+  }
+}
+
+/* ===== 深色主题：页面级固定浅色兜底 =====
+ * 游戏登录 / 批量日常 / 游戏功能等页面存在写死的浅色面板与内联样式，
+ * 仅靠主题变量无法覆盖。这里用 html[data-theme="dark"] 提高特异性（高于 scoped 样式）。
+ */
+html[data-theme="dark"] {
+  // 批量日常：账号/任务列表
+  .token-list,
+  .task-list {
+    background: var(--card-bg);
+    border-color: var(--border-light);
+  }
+
+  // 内联 style 写死的浅灰容器（不含纯白，避免误伤二维码等需要白底的区域）
+  & [style*="background: #f7f8fa"],
+  & [style*="background:#f7f8fa"],
+  & [style*="background: #f9f9f9"],
+  & [style*="background:#f9f9f9"],
+  & [style*="background: #f5f7fa"],
+  & [style*="background:#f5f7fa"],
+  & [style*="background: #f8f9fb"],
+  & [style*="background:#f8f9fb"] {
+    background: var(--bg-tertiary) !important;
+  }
+
+  // 内联 style 写死的深灰文字（只处理 label，降低误伤）
+  & label[style*="color: #333"],
+  & label[style*="color:#333"],
+  & label[style*="color: #555"],
+  & label[style*="color:#555"] {
+    color: var(--text-primary) !important;
+  }
+
+  // 游戏登录页：左侧账号面板
+  .left-panel,
+  .panel-header-card,
+  .log-area,
+  .token-section-header,
+  .group-toolbar,
+  .mobile-tab-bar,
+  .script-header {
+    background: var(--bg-secondary);
+    border-color: var(--border-light);
+  }
+
+  .token-section-body {
+    background: var(--bg-primary);
+  }
+
+  .log-header {
+    background: var(--bg-tertiary);
+    border-color: var(--border-light);
+    color: var(--text-secondary);
+  }
+
+  .token-item {
+    background: var(--card-bg);
+    border-color: var(--border-light);
+  }
+
+  .token-opened {
+    background: rgba(52, 199, 89, 0.12);
+  }
+
+  .token-name {
+    color: var(--text-primary);
+  }
+
+  .token-server {
+    color: var(--text-secondary);
+    background: var(--bg-tertiary);
+  }
+
+  .log-item {
+    color: var(--text-secondary);
+  }
+
+  .log-time {
+    color: var(--text-tertiary);
+  }
+
+  .group-add-btn {
+    border-color: var(--border-medium);
+    color: var(--text-secondary);
+  }
+
+  .script-item:hover {
+    background: var(--bg-tertiary);
+  }
+
+  .stat-divider {
+    background: var(--border-light);
+  }
 }
 
 // 工具类

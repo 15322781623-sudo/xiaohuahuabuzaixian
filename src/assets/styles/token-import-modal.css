@@ -60,11 +60,30 @@
   border-bottom: 1px solid var(--n-divider-color, rgba(128, 128, 128, 0.16));
 }
 
+/* ✅ 导入方式标签栏：始终横向滚动，不做换行。
+   原实现默认 flex-wrap: wrap，只在 @media (max-width: 480px) 才切成 nowrap + 横向滚动。
+   问题：APK（WebView）在宽度 > 480px 的设备上会落到 wrap 分支，而该标签栏位于
+   position: sticky 的 .import-method-bar 内，换行后的第二排会被容器裁掉，
+   且没有横向滚动能力 —— 表现为「只显示前 3 个，后面的看不到也滑不过去」。
+   现在无论宽度多少都用单行 + 横向滚动（触摸滑动），彻底避免被裁切。 */
 .import-method-tabs {
   display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
+  flex-wrap: nowrap;
+  justify-content: flex-start;
   gap: 4px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  padding-bottom: 2px;
+  /* 允许横纵两个方向的手势：只用 pan-x 会阻止纵向滚动，
+     用户在标签栏上想上下滑页面时会被拦死。
+     pan-x pan-y 让浏览器按手势方向自行判定，横滑滚标签、上下滑滚页面。 */
+  touch-action: pan-x pan-y;
+}
+
+.import-method-tabs::-webkit-scrollbar {
+  display: none;
 }
 
 .import-method-tabs .n-radio-button {

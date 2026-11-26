@@ -1,6 +1,6 @@
 {
   "name": "xyzw-token-manager",
-  "version": "2.61.9",
+  "version": "2.62.2",
   "type": "module",
   "description": "XYZW 游戏 Token 管理器 - 支持 Base64 导入和 WebSocket 连接管理",
   "main": "src/main.js",
@@ -26,7 +26,8 @@
     "build:apk": "node build-apk.cjs",
     "build:apk:debug": "node build-apk.cjs --debug",
     "build:apk:clean": "node build-apk.cjs --clean",
-    "build:apk:no-upload": "node build-apk.cjs --skip-upload",
+    "build:apk:no-upload": "node build-apk.cjs",
+    "build:apk:upload": "node build-apk.cjs --upload",
     "build:all": "node build-apk.cjs --skip-upload && node build-exe.cjs"
   },
   "dependencies": {

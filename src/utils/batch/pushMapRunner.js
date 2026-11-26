@@ -56,6 +56,26 @@ const shouldPauseForSchedule = () => {
   return isScheduledTaskBusy() || isPushPauseRequested();
 };
 
+/**
+ * 推图执行中被顶号后的等待时间（毫秒）。
+ * 由批量日常页把设置同步到 window._pushKickReconnectWaitMs（默认 30 秒，可设 1/2 分钟）。
+ */
+const getPushKickReconnectWaitMs = () => {
+  try {
+    const v = Number(window?._pushKickReconnectWaitMs);
+    if (Number.isFinite(v) && v >= 0) return v;
+  } catch (e) { /* ignore */ }
+  // 非批量页（如单卡推图）没有同步 window 时，回退读已持久化的批量设置
+  try {
+    const raw = localStorage.getItem("batchSettings");
+    if (raw) {
+      const sec = Number(JSON.parse(raw)?.pushKickReconnectWaitSeconds);
+      if (Number.isFinite(sec) && sec >= 0) return sec * 1000;
+    }
+  } catch (e) { /* ignore */ }
+  return 30000;
+};
+
 
 /**
  * 创建推图执行器
@@ -296,6 +316,19 @@ export function createPushMapRunner(deps) {
         pushState.pausedBySchedule = false;
         if (pushState.stopFlag || isShouldStop()) return { success: false };
         log(`[${nm}] 定时任务已完成，继续重连...`, "success");
+        // 定时任务执行导致的断开不算顶号：清除期间可能产生的顶号记录
+        tokenStore.clearAccountConflict?.(tokenId);
+      }
+
+      // 被顶号等待：仅在没有定时任务占用时生效（定时任务导致的断开不算顶号）。
+      // 命中连接层 other login 记录后，先让出登录态等待配置时间（默认 30 秒）再重连。
+      if (!pushState.kickWaitApplied && !shouldPauseForSchedule() && tokenStore.isAccountConflict?.(tokenId)) {
+        const waitMs = getPushKickReconnectWaitMs();
+        pushState.kickWaitApplied = true;
+        if (waitMs > 0) {
+          log(`[${nm}] 检测到账号被顶号，等待 ${Math.round(waitMs / 1000)} 秒后再重连...`, "warning");
+          await sleep(waitMs);
+        }
       }
       attempt++;
       const tokens = getTokens();
@@ -314,6 +347,7 @@ export function createPushMapRunner(deps) {
       
       if (tokenStore.getWebSocketStatus(tokenId) === "connected") {
         log(`[${nm}] 重连成功 (第${attempt}次尝试)`, "success");
+        pushState.kickWaitApplied = false;
         await sleep(2000); // 等待连接稳定
         return { success: true };
       }
@@ -366,6 +400,8 @@ export function createPushMapRunner(deps) {
     st.pausedBySchedule = false;
     if (st.stopFlag || isShouldStop()) return false;
     log(`[${nm}] 定时任务已完成，重连后继续推图...`, "success");
+    // 定时任务执行导致的断开不算顶号：清除期间可能产生的顶号记录，避免恢复推图时白等
+    tokenStore.clearAccountConflict?.(tokenId);
     const rc = await reconnect(tokenId, st);
     if (!rc.success) {
       log(`[${nm}] 定时任务后重连失败，停止推图`, "error");

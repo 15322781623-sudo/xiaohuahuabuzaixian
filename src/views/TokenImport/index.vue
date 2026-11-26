@@ -2420,12 +2420,24 @@ onMounted(async () => {
     font-weight: var(--font-weight-normal);
   }
 
+  /* ✅ 始终横向滚动、不换行：原实现在宽屏下 wrap 会把第二排裁掉且无法滑动，
+     导致「只显示前 3 个导入方式」（与批量日常页同一缺陷，统一样式口径）。 */
   .import-method-tabs {
     margin-top: var(--spacing-md);
     display: flex;
-    justify-content: center;
-    flex-wrap: wrap;
+    justify-content: flex-start;
+    flex-wrap: nowrap;
     gap: 4px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    padding-bottom: 2px;
+    touch-action: pan-x pan-y;
+  }
+
+  .import-method-tabs::-webkit-scrollbar {
+    display: none;
   }
 
   .import-method-tabs .n-radio-button {
@@ -2959,11 +2971,22 @@ onMounted(async () => {
   border-bottom: 1px solid var(--n-divider-color, rgba(128, 128, 128, 0.16));
 }
 
+/* ✅ 与上方第二套规则统一：始终单行横向滚动，避免宽屏下换行被裁切 */
 .import-method-tabs {
   display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
+  flex-wrap: nowrap;
+  justify-content: flex-start;
   gap: 4px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  padding-bottom: 2px;
+  touch-action: pan-x pan-y;
+}
+
+.import-method-tabs::-webkit-scrollbar {
+  display: none;
 }
 
 .import-method-tabs :deep(.n-radio-button) {

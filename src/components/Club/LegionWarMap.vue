@@ -175,7 +175,7 @@ import { ImageOutline, LogInOutline, MapOutline, RefreshOutline } from "@vicons/
 import { allianceincludes } from "@/utils/clubWarrankUtils";
 import { isLegionWarAccessible } from "@/utils/clubBattleUtils";
 import { storeToRefs } from "pinia";
-import html2canvas from "html2canvas";
+// html2canvas 改为按需动态 import（体积大且仅在导出图片时需要）
 import { downloadCanvasAsImage } from "@/utils/imageExport";
 
 const message = useMessage();
@@ -232,6 +232,7 @@ const exportImage = async () => {
 
     // 针对手机模式的优化：降低缩放比例以避免Canvas尺寸过大
     const scale = isMobile ? 1.5 : 2;
+    const { default: html2canvas } = await import('html2canvas');
     const canvas = await html2canvas(element, {
       useCORS: true,
       scale,

@@ -132,7 +132,15 @@ var FORCE_REMOTE = window.PATCH_FORCE_MANIFEST_REFRESH === true ||
             function fetchManifest(url, isFallback) {
                 var xhr = new XMLHttpRequest();
                 xhr.open('POST', url, true);
-                xhr.setRequestHeader('Content-Type', 'application/json;charset=UTF-8');
+                // ✅ v2.62.3：APK 环境下 Capacitor 会替换 XMLHttpRequest 构造器，
+                //    若 open/setRequestHeader 来自不同实现会抛
+                //    「The object's state must be OPENED」而让整个启动流程失败。
+                //    设置请求头失败不影响拉取 manifest 本身，这里降级为警告继续发请求。
+                try {
+                    xhr.setRequestHeader('Content-Type', 'application/json;charset=UTF-8');
+                } catch (e) {
+                    console.warn('[boot] setRequestHeader 失败（已忽略，继续请求）:', e && e.message);
+                }
                 xhr.timeout = 5000;  // ★ v1.0: 5s超时
                 xhr.onload = function() {
                     if (xhr.status === 200) {

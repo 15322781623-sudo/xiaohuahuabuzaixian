@@ -2,8 +2,9 @@
  * 盐场匹配数据函数
  */
 
-import * as XLSX from "xlsx";
 import { downloadFile } from "@/utils/imageExport";
+// ★ xlsx（SheetJS）体积大且仅在「导出 Excel」时才需要，改为在导出函数内动态 import，
+//   避免它被静态打进首屏 vendor chunk。
 
 /**
  * 获取今天日期
@@ -23,10 +24,12 @@ export function gettoday() {
  * @param {string} queryDate - 查询日期
  * @returns {string} 格式化的文本
  */
-export function formatWarrankRecordsForExport(legionRankList, queryDate) {
+export async function formatWarrankRecordsForExport(legionRankList, queryDate) {
   if (!legionRankList || legionRankList.length === 0) {
     return "暂无战绩数据";
   }
+  // 动态加载 xlsx（仅在真正导出时下载）
+  const XLSX = await import("xlsx");
   // 构造工作表数据
   const worksheetData = [
     ["排名", "ID", "区服", "俱乐部名", "战力", "红淬", "前三红淬", "黄金积分", "联盟", "公告"],

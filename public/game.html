@@ -119,26 +119,61 @@
   <!-- ===== -1. 恢复原始 fetch/XHR (绕过 CapacitorHttp 全局拦截) ===== -->
   <script>
   (function() {
-    // CapacitorHttp.enabled: true 会 patch window.fetch/XMLHttpRequest
-    // 原始版本保存在 window.CapacitorWebFetch / window.CapacitorWebXMLHttpRequest
-    // 游戏 iframe 不需要走拦截器，恢复原始版本避免请求被改写
+    // CapacitorHttp.enabled: true 时，Capacitor 会把 window.XMLHttpRequest 整体替换成一个
+    // 普通函数（native-bridge.js:568 `window.XMLHttpRequest = function () {...}`），
+    // 内部用 new 原生构造 + 包装 open/send/setRequestHeader。原始引用存在
+    // window.CapacitorWebXMLHttpRequest 里。
+    //
+    // ★ 关键修复（v2.62.3）：
+    //   原实现只做 `window.XMLHttpRequest = orig.fullObject` 就以为还原了，但 Capacitor
+    //   在 patch 过程末尾还会 `Object.assign(window.XMLHttpRequest, fullObject)`（:785）
+    //   把包装方法再盖回去；同时构造器已被换掉，游戏的 `new XMLHttpRequest()` 拿到的实例
+    //   与 `setRequestHeader` 检查的内部状态不是同一份 —— 于是 boot.js 里
+    //   `xhr.open(...)` 后紧跟的 `xhr.setRequestHeader(...)` 抛
+    //   「Failed to execute 'setRequestHeader' on 'XMLHttpRequest':
+    //     The object's state must be OPENED.」
+    //   （表现为 APK 下游戏启动失败，实际上不是网络/CDN 问题）
+    //
+    //   现在做完整还原：构造器换回真正的原生对象，并且把被覆盖过的方法逐一还原，
+    //   保证 open / setRequestHeader / send 全部来自同一个原生原型。
     try {
       if (window.CapacitorWebFetch) {
         window.fetch = window.CapacitorWebFetch;
       }
-      if (window.CapacitorWebXMLHttpRequest) {
-        var orig = window.CapacitorWebXMLHttpRequest;
+      var orig = window.CapacitorWebXMLHttpRequest;
+      if (orig) {
+        // ① 优先整对象替换（fullObject 是 patch 前抓到的原生构造器）
         if (orig.fullObject) {
           window.XMLHttpRequest = orig.fullObject;
-        } else {
-          var proto = XMLHttpRequest.prototype;
-          if (orig.open) proto.open = orig.open;
-          if (orig.send) proto.send = orig.send;
-          if (orig.abort) proto.abort = orig.abort;
-          if (orig.setRequestHeader) proto.setRequestHeader = orig.setRequestHeader;
-          if (orig.getResponseHeader) proto.getResponseHeader = orig.getResponseHeader;
-          if (orig.getAllResponseHeaders) proto.getAllResponseHeaders = orig.getAllResponseHeaders;
         }
+        // ② 再兜底还原原型方法：即使构造器换不回来（例如已被冻结），
+        //    也要保证 open 与 setRequestHeader 来自同一套原生实现，避免状态错配。
+        var proto = (orig.fullObject && orig.fullObject.prototype) || orig.prototype;
+        if (proto) {
+          var methodMap = {
+            open: orig.open,
+            send: orig.send,
+            abort: orig.abort,
+            setRequestHeader: orig.setRequestHeader,
+            getResponseHeader: orig.getResponseHeader,
+            getAllResponseHeaders: orig.getAllResponseHeaders,
+          };
+          Object.keys(methodMap).forEach(function(k) {
+            var fn = methodMap[k];
+            if (typeof fn === 'function') {
+              try { proto[k] = fn; } catch (e) {}
+            }
+          });
+        }
+        // ③ 清掉 Capacitor 通过 Object.assign 盖在构造器上的静态包装方法，
+        //    否则 new 出来的实例仍可能走到包装分支。
+        try {
+          if (orig.fullObject && window.XMLHttpRequest === orig.fullObject) {
+            ['open', 'send', 'abort', 'setRequestHeader'].forEach(function(k) {
+              try { delete window.XMLHttpRequest[k]; } catch (e) {}
+            });
+          }
+        } catch (e) {}
       }
     } catch(e) {}
   })();

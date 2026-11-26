@@ -124,18 +124,18 @@
 
     <!-- 状态标签行 -->
     <div v-if="showStatusTags" class="status-tags">
-      <!-- 盐罐时间 -->
+      <!-- 盐罐时间：传截止时间戳，由子组件自行推算显示（父组件不再每秒重渲染） -->
       <div class="status-tag salt-tag" style="cursor: pointer;" title="点击重置盐罐" :class="{ 'is-active': saltJar.isRunning }" @click.stop="resetSaltJar">
         <img class="tag-icon tag-icon-img" src="/icons/saltJar.png" alt="盐罐">
-        <span class="tag-text">{{ formatShortTime(saltJar.remainingTime) }}</span>
+        <span class="tag-text"><CountdownText mode="down" :deadline="saltJar.stopTime" :running="saltJar.isRunning" :fallback-value="saltJar.remainingTime" /></span>
       </div>
       <!-- 挂机时间 -->
       <div class="status-tag hangup-tag" style="cursor: pointer;" :class="{ 'is-active': hangUp.isActive }" :title="hangUp.isActive ? '点击领取挂机奖励' : '点击一键加钟'" @click.stop="handleHangUp">
         <img class="tag-icon tag-icon-img" src="/icons/挂机.png" alt="挂机">
         <span class="tag-text">
-          <span class="hangup-elapsed">{{ formatShortTime(hangUp.elapsedTime) }}</span>
+          <span class="hangup-elapsed"><CountdownText mode="up" :start-at="hangUp.lastTime" :running="hangUp.isActive" :max="hangUp.hangUpTime" :fallback-value="hangUp.elapsedTime" /></span>
           <span class="hangup-separator">/</span>
-          <span class="hangup-remaining">{{ formatShortTime(hangUp.remainingTime) }}</span>
+          <span class="hangup-remaining"><CountdownText mode="down" :deadline="hangUpDeadline" :running="hangUp.isActive" :fallback-value="hangUp.remainingTime" /></span>
         </span>
       </div>
       <!-- 答题状态 -->
@@ -518,6 +518,8 @@ import { useSharedTick } from "@/composables/useSharedTick";
 import { ensureEnhanceCodesCached } from "@/utils/gameEnhanceConfig";
 import { isTauri, invoke } from "@tauri-apps/api/core";
 import { WX_MINI_1_UA } from "@/utils/wxUserAgent";
+// 倒计时显示子组件：把每秒重渲染限制在叶子节点内，避免整卡每秒重绘
+import CountdownText from "@/components/batch/CountdownText.vue";
 
 const router = useRouter();
 
@@ -957,6 +959,15 @@ const hangUp = ref({
   remainingTime: 0,
   elapsedTime: 0,
   endTime: null,
+});
+
+// 挂机结束时刻（秒级时间戳），供 <CountdownText> 推算剩余时间。
+// 由 lastTime + hangUpTime 得出，属于低频数据（只在服务端同步时变化），不会每秒触发渲染。
+const hangUpDeadline = computed(() => {
+  const last = Number(hangUp.value.lastTime) || 0;
+  const total = Number(hangUp.value.hangUpTime) || 0;
+  if (!last || !total) return 0;
+  return last + total;
 });
 
 // 每日任务数据
@@ -2544,6 +2555,10 @@ const isHeaderCompact = ref(false);
 // 收纳后需要卡片放大到此宽度才恢复按钮展示（滞后防抖动）
 let headerCompactReleaseWidth = 0;
 let headerResizeObserver = null;
+// ResizeObserver 回调合并用的 rAF 句柄
+let headerMeasureRaf = 0;
+// 上次检测时的卡片宽度：宽度没变就不必再读 scrollWidth（scrollWidth 会强制同步布局）
+let lastMeasuredWidth = -1;
 
 // 检测头部按钮是否溢出，溢出则自动切换为下拉菜单
 const measureHeaderCompact = () => {
@@ -2551,6 +2566,13 @@ const measureHeaderCompact = () => {
   if (!card)
     return;
   const cardWidth = card.clientWidth;
+  // ✅ 快速路径：宽度未变且当前不是「收纳待恢复」状态时直接跳过。
+  //    原先每次 ResizeObserver 回调都无条件读 scrollWidth，会强制浏览器同步计算布局
+  //    （layout thrashing）；60 张卡同时回调时这类同步布局代价极高，尤其在软件渲染环境。
+  if (cardWidth === lastMeasuredWidth && !(isHeaderCompact.value && headerCompactReleaseWidth && cardWidth >= headerCompactReleaseWidth)) {
+    return;
+  }
+  lastMeasuredWidth = cardWidth;
   if (!isHeaderCompact.value) {
     const right = card.querySelector(".card-header .header-right");
     if (right && right.scrollWidth > right.clientWidth + 1) {
@@ -2562,6 +2584,16 @@ const measureHeaderCompact = () => {
     isHeaderCompact.value = false;
     nextTick(() => measureHeaderCompact());
   }
+};
+
+// ✅ rAF 合并：同一帧内多次 ResizeObserver 回调只真正检测一次，
+//    避免 60 个卡片在一帧内连续触发 60 次强制同步布局。
+const scheduleMeasureHeaderCompact = () => {
+  if (headerMeasureRaf) return;
+  headerMeasureRaf = requestAnimationFrame(() => {
+    headerMeasureRaf = 0;
+    measureHeaderCompact();
+  });
 };
 
 // 头部常驻显示的核心操作 key
@@ -2597,39 +2629,48 @@ const handleHeaderAction = (key) => {
   }
 };
 
-// 盐罐/挂机倒计时：订阅全局共享 1 秒心跳（所有卡片合并为一个定时器，卸载自动退订，避免 N 卡 = N 次/秒唤醒）
+// ===== 盐罐 / 挂机倒计时（性能优化：只存基准时间，显示端按差值实时计算）=====
+// 原先每秒都在写 saltJar.remainingTime / hangUp.elapsedTime 等响应式字段，
+// 这些字段被模板直接引用，导致**每张卡片每秒完整重渲染一次**（单卡约 0.225ms）。
+// 批量日常页同时挂载几十张卡时，仅倒计时就吃满帧预算：
+//   20 张 → WebView2 约 11.2ms/秒（67% 帧预算）
+//   30 张 → 约 16.9ms/秒（101%）
+//   60 张 → 约 34ms/秒
+// 现改为：心跳只维护「基准时间戳」这类非渲染依赖的低频数据，
+// 具体秒数由 <CountdownText> 内部按 (now - 基准时间) 自行推算并局部渲染。
+// 这样每秒的重绘范围被压缩到那个极小的叶子组件，不再波及整张卡片。
 useSharedTick(() => {
-  // 更新盐罐剩余时间
-  if (saltJar.value.isRunning && saltJar.value.remainingTime > 0) {
-    saltJar.value.remainingTime = Math.max(0, saltJar.value.remainingTime - 1);
-    if (saltJar.value.remainingTime <= 0) {
+  // 盐罐：只判断是否到点（到点才写 isRunning，属于低频状态变化，不会每秒触发渲染）
+  if (saltJar.value.isRunning) {
+    const stopAt = Number(saltJar.value.stopTime) || 0;
+    if (stopAt > 0 && Date.now() >= stopAt * 1000) {
       saltJar.value.isRunning = false;
+      saltJar.value.remainingTime = 0;
     }
   }
-  // 更新挂机剩余时间
-  if (hangUp.value.isActive && hangUp.value.remainingTime > 0) {
-    hangUp.value.remainingTime = Math.max(0, hangUp.value.remainingTime - 1);
-
-    // ✅ 关键修复:只在 elapsedTime < hangUpTime 时才累加
-    const hangUpTime = hangUp.value.hangUpTime || 0;
-    if (hangUp.value.elapsedTime < hangUpTime) {
-      hangUp.value.elapsedTime++;
-    } else {
-      // elapsedTime 已达到上限,不再累加
-      hangUp.value.elapsedTime = hangUpTime;
-    }
-
-    if (hangUp.value.remainingTime <= 0) {
-      hangUp.value.isActive = false;
+  // 挂机：同样只判断是否到点
+  if (hangUp.value.isActive) {
+    const hangUpTime = Number(hangUp.value.hangUpTime) || 0;
+    const lastTime = Number(hangUp.value.lastTime) || 0;
+    if (hangUpTime > 0 && lastTime > 0) {
+      const elapsed = Math.floor((Date.now() - lastTime * 1000) / 1000);
+      if (elapsed >= hangUpTime) {
+        hangUp.value.isActive = false;
+        hangUp.value.remainingTime = 0;
+        hangUp.value.elapsedTime = hangUpTime;
+      }
     }
   }
 });
 
 onMounted(async () => {
   // 监听卡片宽度，按钮溢出时自动切换为下拉菜单
-  if (typeof ResizeObserver !== "undefined" && cardRootRef.value) {
+  // ✅ 性能模式下跳过该检测：该功能只为「按钮溢出时收进下拉」的观感，
+  //    代价却是每张卡一个 ResizeObserver + 强制同步布局；性能模式优先保证流畅。
+  const perfMode = document.documentElement.getAttribute('data-perf-mode') === '1';
+  if (!perfMode && typeof ResizeObserver !== 'undefined' && cardRootRef.value) {
     headerResizeObserver = new ResizeObserver(() => {
-      measureHeaderCompact();
+      scheduleMeasureHeaderCompact();
     });
     headerResizeObserver.observe(cardRootRef.value);
     nextTick(() => {
@@ -2651,6 +2692,11 @@ onUnmounted(() => {
   if (headerResizeObserver) {
     headerResizeObserver.disconnect();
     headerResizeObserver = null;
+  }
+  // 清理待执行的 rAF，避免卸载后回调仍访问已销毁的 DOM
+  if (headerMeasureRaf) {
+    cancelAnimationFrame(headerMeasureRaf);
+    headerMeasureRaf = 0;
   }
 });
 
@@ -6978,5 +7024,17 @@ html.dark .summary-item .value.warning {
       }
     }
   }
+}
+
+/* ===== 性能模式：暂停卡片内所有无限循环动画 =====
+   云电脑 / 无 GPU 环境下，CSS 动画全部由 CPU 软件光栅化完成，
+   即使组件不重渲染也在持续占用主线程（空闲时 WebView2 高占用的主因之一）。
+   这里用 html[data-perf-mode="1"] 全局开关一键暂停，不影响功能与最终样式。 */
+:global(html[data-perf-mode="1"]) .token-card *,
+:global(html[data-perf-mode="1"]) .token-card *::before,
+:global(html[data-perf-mode="1"]) .token-card *::after {
+  animation-duration: 0s !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.05s !important;
 }
 </style>

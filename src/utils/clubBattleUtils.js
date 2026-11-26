@@ -7,8 +7,9 @@
  * 如果今天是周六，返回今天的日期；否则返回上周六的日期
  * @returns {string} 格式化的日期字符串 YYYY/MM/DD
  */
-import * as XLSX from "xlsx";
 import { downloadFile } from "@/utils/imageExport";
+// ★ xlsx（SheetJS）体积大且仅在「导出 Excel」时才需要，改为在导出函数内动态 import，
+//   避免它被静态打进首屏 vendor chunk。
 
 export function getLastSaturday() {
   const today = new Date();
@@ -345,10 +346,13 @@ export function parseAttackType(attackType) {
  * @param {string} queryDate - 查询日期
  * @returns {string} 格式化的文本
  */
-export function formatBattleRecordsForExport(roleDetailsList, queryDate) {
+export async function formatBattleRecordsForExport(roleDetailsList, queryDate) {
   if (!roleDetailsList || roleDetailsList.length === 0) {
     return "暂无战绩数据";
   }
+
+  // 动态加载 xlsx（仅在真正导出时下载，约 400KB）
+  const XLSX = await import("xlsx");
 
   const lines = [
     `俱乐部盐场战绩 - ${queryDate}`,

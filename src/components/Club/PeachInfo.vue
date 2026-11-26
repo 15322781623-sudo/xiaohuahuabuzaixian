@@ -496,7 +496,7 @@ import {
 } from "naive-ui";
 import { Copy, Refresh } from "@vicons/ionicons5";
 import { useTokenStore } from "@/stores/tokenStore";
-import html2canvas from "html2canvas";
+// html2canvas 改为按需动态 import（体积大且仅在导出图片时需要）
 import { downloadCanvasAsImage } from "@/utils/imageExport";
 import { getLineupType, HERO_DICT, HeroFillInfo, legacycolor, LINEUP_RULES } from "@/utils/HeroList";
 
@@ -1484,6 +1484,7 @@ const handleExportImage = async () => {
     await new Promise((resolve) => setTimeout(resolve, 500));
 
     // 5. 用html2canvas渲染DOM为Canvas
+    const { default: html2canvas } = await import('html2canvas');
     const canvas = await html2canvas(exportDom.value, {
       scale: 2, // 放大2倍，解决图片模糊问题
       useCORS: true, // 允许跨域图片

@@ -462,7 +462,7 @@
 import { computed, onMounted, ref, watch } from "vue";
 import { NRadioButton, NRadioGroup, useMessage } from "naive-ui";
 import { useTokenStore } from "@/stores/tokenStore";
-import html2canvas from "html2canvas";
+// html2canvas 改为按需动态 import（体积大且仅在导出图片时需要）
 import { downloadCanvasAsImage } from "@/utils/imageExport";
 import {
   Copy,
@@ -906,6 +906,7 @@ const exportToImage = async () => {
     // 用html2canvas渲染DOM为Canvas
     // 针对手机模式的优化：降低缩放比例以避免Canvas尺寸过大
     const scale = isMobile ? 1.5 : 2;
+    const { default: html2canvas } = await import('html2canvas');
     const canvas = await html2canvas(exportDom.value, {
       scale,
       useCORS: true,

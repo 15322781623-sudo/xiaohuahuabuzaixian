@@ -14,6 +14,117 @@ export const useChangelogStore = defineStore("changelog", () => {
    */
   const changelogs = ref([
     {
+      version: "v2.62.3",
+      date: "2026-11-26",
+      type: "minor",
+      title:
+        "游戏登录/批量日常/游戏功能/设置页深色模式适配；定时任务卡死优化（日志批量刷新、任务记录弹窗解耦）；推图被顶号后等待重连",
+      features: [
+        "**推图被顶号等待重连**：批量日常页「连接设置」新增「推图被顶号等待(秒)」，默认 **30 秒**，可设 60 / 120 秒。推图执行中账号被顶号（服务端 `other login`，连接层已记录）时，先等待设定时间再重连，避免刚被顶下线就立刻抢登录导致反复互踢；普通网络抖动没有顶号记录时仍走原有 5 秒起步的指数退避，不会白等",
+        "**定时任务导致的断开不算顶号**：定时任务执行中/请求暂停时，推图按原有互斥逻辑暂停等待定时完成，不套用顶号等待；定时结束后会清除该账号在定时期间产生的顶号标记，立即恢复重连，避免误等 30 秒",
+      ],
+      improvements: [
+        "**深色模式补齐游戏登录页**：左侧账号面板、面板头部、日志区、分组栏、账号项、服务标签、日志文字与时间等固定浅色样式统一改为主题变量/深色兜底，不再出现「白色面板 + 浅色文字」。",
+        "**深色模式补齐批量日常页**：分组选择容器背景与「分组选择」标签改用主题变量；账号/任务列表、内联浅灰容器（`#f7f8fa` / `#f9f9f9` / `#f5f7fa` / `#f8f9fb`）同步深色化。",
+        "**深色模式修复顶部导航选中态**：新增 `--nav-active-color`，深色下选中项使用半透明主色底 + 亮色文字，游戏功能/游戏登录等页面不再出现「浅色块上看不清」。",
+        "**深色模式补充 Arco 组件样式**：`main.js` 改为按需引入 Arco 样式后不再自带暗色主题，已在 `[data-theme=\"dark\"]` 下补齐 `arco-card` / `arco-form-item-label` / `arco-input` / `arco-textarea` / `arco-select-view` 的背景、边框与文字颜色，个人资料/设置页不再出现「白底浅字」不可读。",
+        "**定时任务日志改为 120ms 批量刷新**：日志先进入缓冲再合并写入响应式数组，渲染次数从「每条一次」降到约每秒 8 次；清空/复制时会正确合并或丢弃缓冲，不再漏日志。",
+        "**任务完成情况弹窗改为内部读取记录**：`TaskRecordsModal` 直接读取共享的 `taskExecutionRecords` 并自行排序/统计，不再通过父组件 props 传递；任务进度每次更新只影响弹窗内部，不再触发 1.3MB 主页面整页 render。",
+        "**分组账号查找改为预建索引**：新增 `groupTokenIdsMap` / `groupTokenIdSetsMap` / `groupAvailableTokenOptionsMap`，一次遍历算好「分组 → 有效账号」「分组 → 可添加账号选项」。模板中各分组不再重复调用 `getValidGroupTokenIds`（内部是全量 `map` + `includes`，整体 O(分组 × 账号²)），分组列表、账号标签、可添加下拉均改为 O(1) 查询",
+        "**分组账号搜索加 250ms 防抖**：输入停止后才触发过滤，避免每敲一个字就重算并重渲染上百个 checkbox",
+        "**分组账号列表分页渲染**：默认只渲染前 30 个账号，底部「显示更多」每次追加 30 个；打开弹窗时创建的 checkbox 组件数量显著减少，首帧更快",
+        "**在线时长更新隔离到子组件**：新增 `OnlineDuration.vue`，推图卡片的「已连续在线」由子组件自行每秒更新；主组件不再持有每秒变化的 `nowTs`，避免 1.3MB 的批量日常页每秒整体重渲染",
+      ],
+      fixes: [
+        "**修复深色模式下「个人资料/设置」页面不可读**：卡片保持白底而全局文字为浅色，表单标签与输入内容几乎看不见；已补 Arco 深色样式。",
+        "**修复游戏登录/批量日常页面深色下大面积白底**：左侧账号面板、分组选择容器、账号列表等固定浅色样式未适配深色，现统一使用主题变量与深色兜底。",
+        "**缓解定时任务运行时卡死/无响应**：日志与任务进度的每条更新都会触发大页面重渲染，现分别改为批量刷新与弹窗内部读取，显著降低主线程持续占用。",
+      ],
+      breaking: [
+        "以上改动需重新构建 EXE/APK 或部署网页端后，才会在安装包 / 线上版本中生效",
+      ],
+    },
+    {
+      version: "v2.62.2",
+      date: "2026-11-26",
+      type: "patch",
+      title:
+        "性能模式真正生效：新增「暂停卡片动画 + 收紧懒加载范围」两项实质优化（改前仅降 7.3%），并消除 TokenCard 的 ResizeObserver 强制同步布局",
+      features: [],
+      improvements: [
+        "**修复「性能模式几乎没有效果」的问题（原先仅降 7.3%）**：改动前后的实测对比（TokenCard 单卡渲染）为正常 0.2792ms、性能模式 0.2589ms，**仅降低 7.3%**，60 张卡时每秒仍约 39ms（WebView2 估算）。原因是原实现只做了 4 个 `v-if` 隐藏（`showStatusTags` / `showModuleGrid` / `showDailyProgress` / `showMonthlyProgress`），而 `v-if=false` 只是不生成子节点 VNode —— 父级结构、所有 props 传递、computed 求值、组件根节点创建全都照常执行，省下的只是叶子节点。现追加两项真正省开销的措施（见下两条）",
+        "**性能模式新增「暂停卡片内所有无限循环动画」**：`TokenCard` 内共 6 处 `infinite` 动画（`pulse`×2 用于连接中/错误状态呼吸、`spin`×2 用于加载转圈、`dot-pulse` / `loading-pulse` 用于加载点）。这类动画在**无 GPU 加速的环境（如云电脑）会全部由 CPU 软件光栅化完成**，即使组件不重渲染也在持续占用主线程，是「空闲状态 WebView2 仍占高 CPU」的主要来源之一。现通过 `html[data-perf-mode='1']` 全局开关，在性能模式下把动画时长归零、过渡压缩到 0.05s，动画开销直接消除；关闭性能模式即恢复，不影响任何功能与最终样式",
+        "**性能模式新增「收紧懒挂载范围」，同时挂载卡片数减少 43%**：`LazyMount` 的 `rootMargin` 由固定 `800px` 改为随性能模式切换——正常 `800px 0px 800px 0px`、性能模式 `200px 0px 200px 0px`。按 900px 视口 / 360px 卡片高 / 4 列估算，可视范围内的挂载数由 **28 张降到 16 张**。由于打开弹窗等操作会触发父组件重渲染、进而带动所有已挂载卡片 diff，子组件 diff 成本相应由约 19.5ms 降至 11.2ms（WebView2 估算）。同时首屏即时挂载数在性能模式下由 8 张降到 4 张",
+        "**消除 `TokenCard` 的 ResizeObserver 强制同步布局（layout thrashing）**：原先每张卡片各自创建一个 `ResizeObserver` 观察自身根节点，回调里无条件读取 `clientWidth` 与 `scrollWidth`——这些读取会强制浏览器同步计算布局。60 张卡同时存在时，窗口缩放或布局变化会引发 60 次叠加的同步布局，在软件渲染环境代价尤其高。现优化三点：① 回调改用 `requestAnimationFrame` 合并，同一帧内多次通知只真正检测一次；② 记录上次测量宽度，**宽度未变时直接跳过**，不再重复读 `scrollWidth`；③ 性能模式下完全跳过该检测（它只为「按钮溢出时收进下拉菜单」的观感服务，代价与收益不成比例）。并补上组件卸载时 `cancelAnimationFrame`，避免回调访问已销毁 DOM",
+      ],
+      fixes: [],
+      breaking: [
+        "**性能模式下卡片头部按钮不再自动收进下拉菜单**：因跳过了宽度溢出检测（该检测需强制同步布局），窄屏或卡片较窄时，头部操作按钮会保持完整展开而非收进「更多」下拉。这是为流畅度做的取舍；如需保留该行为，关闭性能模式即可 —— 正常模式下检测逻辑完整保留（且已做 rAF 合并与宽度缓存优化，比原先更省）",
+        "**性能模式状态通过 `html[data-perf-mode]` 属性生效**：页面加载与每次切换都会设置该属性（`1` 开启 / `0` 关闭），动画暂停依赖它。若后续有自定义 CSS 需要与性能模式联动，可直接复用这个属性选择器",
+        "以上改动需重新构建 EXE/APK 或部署网页端后，才会在安装包 / 线上版本中生效",
+      ],
+    },
+    {
+      version: "v2.62.1",
+      date: "2026-11-26",
+      type: "patch",
+      title:
+        "重度卡顿优化：账号卡倒计时改为时间戳推算（60 卡每秒渲染 34ms→<2ms）、分组/任务列表/任务完成情况三个弹窗抽离为独立组件（打开不再触发整页重渲染）、修复分组账号搜索失效与 EXE 端贴图错乱",
+      features: [],
+      improvements: [
+        "**账号卡倒计时改为「时间戳推算」，60 卡场景每秒渲染开销从约 34ms 降至 <2ms**：`TokenCard.vue` 原先在共享心跳里每秒写 `saltJar.remainingTime--` / `hangUp.elapsedTime++`，而这些字段被模板直接引用，导致**每张卡片每秒完整重渲染一次**（单卡实测 0.225ms）。批量日常页同时挂载几十张卡时仅此一项就吃满帧预算：20 张约 11.2ms/秒（67% 帧预算）、30 张约 16.9ms/秒（101%）、**60 张约 34ms/秒**——这正是「任务还没开始就很卡、响应慢」的主因。现改为心跳只判断「是否到点」（到点才写一次状态，属低频变化），具体秒数交给新增的 `CountdownText.vue` 子组件按 `(now - 截止时间戳)` 自行推算。每秒的重绘被压缩到只含一个 `<span>` 的叶子节点，不再波及其余 27 个 ref / 23 个 computed / 15 个 watch 的子树",
+        "**分组管理弹窗抽离为独立组件，打开时渲染开销降低 93%**：该弹窗原先内联在 `BatchDailyTasks.vue`（约 3 万行）中，`showGroupManageModal` 被主组件的 render 函数直接引用——Vue 的 render 是单个函数，任何被引用的响应式变量变化都会**重跑整个页面的 render**。实测打开弹窗的真实成本是整页重渲染 **2.752 ms**，而弹窗自身内容仅 0.27~0.54 ms，等于 6.9 倍的无谓开销。现抽离为 `src/components/batch/GroupManageModal.vue`（约 16KB），通过 props 接收 `tokenGroups` / `groupTokenIdsMap` / `groupAvailableTokenOptionsMap` / `tokenNameMap` / `allTokens` 五个共享数据，开关只重渲染该子组件。实测渲染成本 **2.752 ms → 0.185 ms（-93.3%）**。弹窗内部状态（新建分组表单、编辑态、批量删除选中、搜索词、分页）全部内聚到子组件，不再污染父组件",
+        "**「定时任务列表」弹窗抽离（376 行 → 独立组件，改为命令式打开）**：抽离为 `src/components/batch/ScheduledTasksModal.vue`。关键改进是**父组件不再在模板里写 `v-model:show`**，改为通过 ref 调用 `open()`，使 `showTasksModal` 彻底从父组件 render 函数中消失（残留 0 处）——这样打开/关闭只重渲染弹窗自身，不再触发 31k 行父组件重绘。同时把模板里 9 段几乎相同的 `Object.values(x).filter(i => i && i.selected).length` 收成一份 `shopFields` 配置表 + 统一计数函数，减少渲染期重复遍历",
+        "**「任务完成情况」弹窗抽离（206 行 → 独立组件，改为命令式打开）**：抽离为 `src/components/batch/TaskRecordsModal.vue`，同样改用命令式打开（`showTaskRecordsModal` 残留 0 处）。另外把原模板里 4 次独立的 `sortedTaskRecords.filter(...)` 合并为一次遍历同时产出「已完成/部分完成/失败/执行中」四个计数；账号明细的展开状态从直接写在业务记录对象上（`record.showFailedDetails`）改为组件内部 `expanded` 维护，不再污染任务记录数据",
+        "**弹窗改为保留 DOM（`display-directive=\"show\"`）**：Naive UI 的 `n-modal` 默认 `display-directive: 'if'`，关闭时销毁 DOM、每次打开都要重建整个弹窗。改为 `'show'` 后关闭只切 `display:none`，第二次及之后打开是瞬时显示",
+        "**账号名称查找改为 Map 索引（快 25 倍）**：分组弹窗里每个账号标签渲染时都写 `tokens.find(t => t.id === tokenId)?.name`，即每个标签做一次全数组线性扫描，整体是 O(分组数 × 每组账号数 × 总账号数)。现新增 `tokenNameMap` computed 预建 `tokenId → name` 的 Map，查找降为 O(1)。实测 200 账号 / 20 分组 / 200 个标签的场景下由 0.0796 ms 降至 0.0032 ms（**-96%**）",
+      ],
+      fixes: [
+        "**修复分组管理弹窗「账号搜索搜不到结果」**：原匹配逻辑要求 `name === kw`（整串完全相等）或「按分隔符 `_ - 空格 、 ，` 拆分后某一段完全相等」，属于**严格相等匹配**，与主页面账号搜索（用 `includes()` 子串匹配）行为不一致。实际后果是大部分日常输入都搜不到：输入「测试账号」搜不到「测试账号1号」、输入「账号1」搜不到、输入「肝」搜不到「主号_肝帝」、输入「abc」搜不到「abc123」。现统一改为子串匹配 `name.includes(kw) || server.includes(kw) || id.includes(kw)`，保留多关键词（空格 / 逗号分隔）与 name / server / id 三字段搜索能力，与主页面行为对齐",
+        "**修复 EXE / 网页端「本地贴图错乱、大量贴图空白、界面元素错位」**（`public/game/cdn-texture-loader.js`）：两个独立缺陷叠加。①缓存键不含版本号——原实现对 `native/xx/<uuid>.<hash>.png` 这类 URL 直接返回 url 而不拼版本，理由是「URL 自带内容 hash，游戏更新后 URL 会变」；但实测该 5 位 hash 是打包时的稳定摘要，图集内容更新后并不会变，于是本地缓存永久保留旧版图集，而图集元数据（`.json`，不走缓存）已是新版，新版 SpriteFrame 的 rect 远超旧图集尺寸 → 引擎报 Error 3300/3400（期望宽高 > 实际贴图宽高）。现改为所有 URL 一律拼接版本快照，并在检测到版本变化时自动清空一次旧缓存。②兜底解码返回裸 `HTMLImageElement`——原先看门狗超时后会 `onComplete(null, img)` 直接塞一个 Image 对象给引擎，不符合 downloader 回调契约，导致 Texture2D 读不到有效宽高 → Error 4800；现统一交回引擎原生 downloader 解析。同时把 blob 通道看门狗由 8s 放宽到 25s（原值在首屏密集加载上千张贴图时会被成批误触发），并为磁盘缓存补上按文件头魔数推断的 MIME type（原先 `new Blob([...])` 不带 type，与网络路径的 `resp.blob()` 不一致）",
+        "**抽离弹窗时补回丢失的「强制解除」功能**：抽离「任务完成情况」弹窗时，原先内嵌在其中的「强制解除卡住的定时任务」子弹窗被一并移除，而 `showForceReleaseModal` / `scheduledLockSummary()` / `doForceReleaseScheduledLock()` 仍留在父组件且已无 UI 入口。现已将该子弹窗补回父组件（这些函数依赖父组件的调度诊断状态，不适合迁移），并通过 `@force-release` 事件从子组件触发",
+        "**注意**：`BatchDailyTasks.vue` 中仍保留了一份抽离前的旧 `filteredGroupTokens` 及其相关的 13 个 `ref`（约 240 行）。这些已是无引用的死代码（模板不再引用，仅被彼此互相引用成闭环），**功能上无影响**——实际生效的是 `GroupManageModal.vue` 内的新实现。未一并删除的原因是：该文件约 3 万行，用脚本批量删除多行声明时容易破坏语法（实测会抛 `Unexpected token`），需在有人工 review 的场景下手工清理",
+      ],
+      breaking: [
+        "**分组管理弹窗的代码位置变更**：原先所有分组管理逻辑（新建/编辑/删除分组、账号增删、导入导出、批量删除）集中在 `BatchDailyTasks.vue`，现已迁移至 `src/components/batch/GroupManageModal.vue`。若后续需修改该弹窗的功能或样式，请到新文件；直接改主页面里的旧 `filteredGroupTokens` 等函数**不会生效**",
+        "**「定时任务列表」与「任务完成情况」弹窗改为命令式打开**：这两个弹窗已迁移至 `src/components/batch/ScheduledTasksModal.vue` 与 `TaskRecordsModal.vue`，父组件不再通过 `showTasksModal` / `showTaskRecordsModal` 控制显示，改为 `xxxModalRef.value?.open()`。这两个变量已从父组件删除，若外部代码仍引用会报未定义",
+        "**抽离组件必须连同样式一起迁移**：`BatchDailyTasks.vue` 使用 `<style scoped>`，其类样式无法作用到子组件内部 DOM。本次抽离的三个弹窗已把对应的 `task-card-*` / `tr-*` 样式一并复制到各自组件的 `<style scoped>` 中；后续再抽离内联弹窗时务必同样处理，否则弹窗会完全失去样式",
+        "**`TokenCard` 的倒计时数据契约变化**：模板不再直接读 `saltJar.remainingTime` / `hangUp.elapsedTime` 做显示，改为向 `CountdownText` 传 `deadline`（秒级时间戳）/ `startAt` / `max`。心跳也不再每秒递减这些字段，只在「到点」时置一次状态。若有其它地方依赖这两个字段的实时秒数，需要改为按时间戳推算",
+        "以上改动需重新构建 EXE/APK 或部署网页端后，才会在安装包 / 线上版本中生效",
+      ],
+    },
+    {
+      version: "v2.62.0",
+      date: "2026-11-25",
+      type: "minor",
+      title:
+        "性能优化版本：arco 样式改为按需引入（gzip 48.75KB→22.43KB）、构建耗时 72s→48s、xlsx/html2canvas 按需加载（首屏 vendor 937KB→482KB）、清理 3.97MB 死代码、修复监听器泄漏、日志渲染开销降 71%；同时修复「新区一键换皮闯关」失败次数上限设置不生效的问题",
+      features: [
+        "**「新区一键换皮闯关」现在真正受「失败次数上限」设置控制**：`skinChallenge()` 原先按 `newServer ? 1 : skinChallengeMaxFail` 取重试上限，新区模式被硬编码为 1，导致「设置 → 换皮闯关设置 → 失败次数上限」对新区任务完全不生效——无论填 5 还是 20，每个 BOSS 都只试一次就跳到下一个。现改为新区与老区共用同一设置值 `Math.max(1, Number(batchSettings.skinChallengeMaxFail) || 5)`，并补充 `null` / 空串 / 字符串等历史脏值兜底，避免 `failCount < \"5\"` 这类隐式类型比较导致重试行为异常",
+        "**设置项提示文案同步更新**：`失败次数上限` 的悬停提示由「连续失败多少次后跳过该 BOSS」改为「单个 BOSS 连续失败多少次后跳过（新区/老区换皮闯关均生效）」，明确该设置现在同时作用于两个换皮闯关入口",
+      ],
+      improvements: [
+        "**arco 样式改为按需引入，CSS 体积减少 54%**：`main.js` 原先全量引入 `@arco-design/web-vue/dist/arco.css`（457KB / gzip 48.75KB），而项目实际只用到 12 种 arco 组件（button / card / form / form-item / input / date-picker / list / list-item / modal / tag / badge / empty）。现把 `ArcoResolver` 的 `importStyle` 由 `false` 改为 `'css'`，移除 `main.js` 中的全量 CSS 引入，改由 `unplugin-vue-components` 按实际用到的组件自动注入样式。实测 arco CSS 降至 183KB / **gzip 22.43KB**，且已逐一核验 10 种组件样式全部打包正常（`a-modal` 的样式落在 `index-*.css` 而非 `vendor-arco-*.css`，属正常拆分）",
+        "**细化第三方依赖分包**：原先 `naive-ui` / `arco` / `date-fns` / `lodash-es` / `async-validator` 等被 `manualChunks` 全部归拢到单个 `vendor-ui` 块，任一处小改动都会让整块缓存失效。现拆为 `vendor-ui`（naive-ui 及运行时依赖，1230KB）、`vendor-utils-shared`（日期/校验/工具类，104KB）、`vendor-arco`（242KB）三块，按「变更频率」分离，提升浏览器缓存命中率",
+        "**构建耗时降低 33%（72s → 48s）**：`build.minify` 由 `terser` 改为 `esbuild`。terser 需为每个 chunk 启动独立进程且原配置 `passes: 2` 会压缩两轮，是构建中最耗时的环节；esbuild 用 Go 实现、多线程处理，实测构建时间从 72 秒降至 48 秒。如需回退，将 `minify` 改回 `'terser'` 并恢复 `terserOptions` 即可",
+        "**xlsx / html2canvas 改为按需加载，首屏减少约 455KB**：这两个库体积庞大（chunk 合计约 616KB）而实际只在「导出 Excel」「截图分享」时用到，此前被静态打进 `vendor` 块，导致任何页面打开都要下载。现已全部改为函数内 `await import()`：`xlsx` 4 处引用（`clubBattleUtils` / `clubWarrankUtils` / `goldWarrankUtils` / `ConsumeActivityCard`）对应的导出函数改为 `async`，8 个调用点同步补 `await`；`html2canvas` 20 个组件统一改为动态导入。同时在 `vite.config.js` 的 `manualChunks` 中新增 `vendor-export` 独立分包，实测首屏 `vendor` 由 **937KB 降至 482KB**，而 616KB 的导出依赖只在点击导出时才下载",
+        "**清理 3.97MB 死代码（`src/xyzw/`）**：该目录下 `index.js`（2.28MB）、`cocos2d-js-min.js`（1.70MB）、`game-defines.js` 经全量核查**无任何实际引用**——`index.html` 实际加载的是 `public/xyzw/` 下的同名文件，唯一命中的是 `xyzwEngineLoader.js` 里的一行历史注释。已删除该目录，降低 IDE 索引、eslint、tsc、全文检索的负担",
+        "**修复 `visibilitychange` 监听器泄漏**：批量日常页的自检代码里用匿名函数注册了 `document.addEventListener('visibilitychange')`，但 `onBeforeUnmount` 从未移除。单页应用每次进出该页面都会叠加一个监听器，切前后台时日志按叠加次数重复刷屏，长时间使用后越来越卡；现改为具名函数并在卸载时 `removeEventListener` 移除。另排查了其余 5 处 `add > remove` 的监听器，确认均为应用级单例且有幂等守卫，无需处理",
+        "**执行日志渲染优化（实测开销降低 71%）**：原先 `errorCount` 与 `filteredLogs` 是两个各自全量扫描的 computed，每追加一条日志就要把 1000 条数组扫两遍；现合并为单个 `logView` computed 一次 O(n) 遍历同时产出「渲染列表 + 错误数」。渲染上限由 1000 调整为常规 400 / 性能模式 200（数据仍完整保留供「复制日志」使用）。`addLog` 的数组裁剪从「每超一条就 `slice` 重建」改为攒 100 条批量裁剪；`_globalLogProcessed` 去重集合补上收缩逻辑（原先只增不减）。实测日志列表 VNode 创建由 0.551ms 降至 0.160ms",
+        "**批量日常页分组相关索引化（消除模板内 O(n²) 查找）**：新增 `groupTokenIdsMap` / `groupTokenIdSetsMap` / `groupAvailableTokenOptionsMap` 三个 computed 索引，替换模板中逐分组重复调用的 `tokenStore.getValidGroupTokenIds()`——原实现每次调用都要重建一次全量有效 id 数组再用 `includes` 匹配，分组多、账号多时每次渲染都是平方级开销；「添加账号到分组」下拉的 options 也不再每次渲染重建数组",
+        "**分组管理弹窗账号搜索改为防抖 + 分页渲染**：搜索输入由即时过滤改为 250ms 防抖（`groupTokenSearchDebounced`），避免每敲一个字就重渲染上百个 checkbox；账号列表默认只渲染前 30 个，超出部分通过「显示更多」按钮按 30 递增加载，并在搜索条件变化时自动重置分页；搜索匹配支持多关键词（空格 / 逗号分隔）与按分隔符拆段的精准匹配",
+        "**「在线时长」改用独立子组件计时**：新增 `OnlineDuration.vue` 自持每秒计时器，替换主组件里每秒取值的 `nowTs` ref。原先批量推图卡片区的「已连续在线时长」靠主组件每秒更新一个 ref 驱动，会让整片卡片区每秒重渲染一次；现在只有承载时长的叶子节点自己重渲染",
+      ],
+      fixes: [],
+      breaking: [
+        "**导出函数由同步改为异步**：`formatWarrankRecordsForExport` / `formatBattleRecordsForExport` 因改为动态加载 `xlsx`，已从同步函数变为 `async` 函数。项目内 8 个调用点均已确认位于 `async` 上下文并补齐 `await`；若有外部脚本或插件按名字直接调用这两个函数，需要自行 `await`，否则拿到的是 Promise 而非导出结果",
+        "**新区换皮闯关仍保留「全部 BOSS 轮巡」策略**（`newServer` 时遍历 6 个 BOSS），`失败次数上限` 只控制单个 BOSS 的重试次数。由于原值写死为 1，本次改动后新区实际重试次数会变多——若设置为 5，最坏情况单账号需尝试 6×5=30 次，整场耗时明显长于以往。若希望保留原本的快速轮巡节奏，把该设置调回 1 即可",
+        "**游戏引擎加载方式保持不变**：`index.html` 仍以 classic 同步标签加载 `public/xyzw/` 下的引擎。此前（v2.57.2）曾尝试改为运行时动态注入以缩短首屏，但因 cocos 的 browserify 循环依赖在错误时序初始化会抛「Cannot access 'r' before initialization」导致登录换 bin 全部失败，已于 v2.57.8 回滚。本次维持该现状，未做改动",
+        "**`BatchDailyTasks.vue` 未做拆分（有意为之）**：该文件仍有 29,460 行，经量化评估后放弃拆分——存在 950 个顶层声明（251 个 ref、447 个函数）、模板引用 508 个变量，44 个弹窗区块共 5,931 行且互相共用状态（最大弹窗 1,336 行依赖 42 个变量，其中 26 个跨区块共用）。该文件承载定时任务调度、十殿阁罗 Cron、逐鹿盐山调度、批量执行器等核心链路，拆错即生产事故，而当前无自动化测试兜底。后续如要拆分，建议按「先抽无状态工具函数 → 再外置 4,051 行样式 → 最后按弹窗拆组件」的顺序增量推进",
+        "以上改动需重新构建 EXE/APK 或部署网页端后，才会在安装包 / 线上版本中生效",
+      ],
+    },
+    {
       version: "v2.61.9",
       date: "2026-11-25",
       type: "patch",

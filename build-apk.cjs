@@ -7,10 +7,10 @@
  * 公共工具（日志/版本/前端流水线/Go交叉编译）位于 scripts/build-common.cjs
  *
  * 用法：
- *   node build-apk.cjs                  # 完整构建 + 上传 R2（Release）
+ *   node build-apk.cjs                  # 完整构建（默认不上传 R2）
  *   node build-apk.cjs --debug          # 构建 Debug 版本
  *   node build-apk.cjs --skip-build     # 跳过前端构建（仅打包）
- *   node build-apk.cjs --skip-upload    # 跳过 R2 上传
+ *   node build-apk.cjs --upload         # 额外上传 APK 与 version.json 到 Cloudflare R2（发布用）
  *   node build-apk.cjs --skip-yyb       # 跳过应用宝服务 Go 交叉编译
  *   node build-apk.cjs --skip-tunnel    # 跳过本地隧道服务 Go 交叉编译
  *   node build-apk.cjs --skip-dy        # 跳过抖音扫码本地代理 Go 交叉编译
@@ -74,7 +74,11 @@ const args = process.argv.slice(2);
 const BUILD_DEBUG = args.includes('--debug');
 const SKIP_FRONTEND = args.includes('--skip-build');
 const CLEAN_CACHE = args.includes('--clean');
-const SKIP_UPLOAD = args.includes('--skip-upload');
+// ✅ 默认不上传 R2：普通构建只产出本地 APK，避免误把测试包推给线上用户。
+//    需要发布时才显式加 --upload（或旧的 --skip-upload 反义写法,已废弃）。
+//    注意：上传会同时改写 R2 上的 version.json（含 forceUpdate），影响线上客户端更新判定。
+const WANT_UPLOAD = args.includes('--upload');
+const SKIP_UPLOAD = !WANT_UPLOAD || args.includes('--skip-upload');
 const SKIP_YYB = args.includes('--skip-yyb');
 const SKIP_TUNNEL = args.includes('--skip-tunnel');
 const SKIP_DY = args.includes('--skip-dy');
@@ -492,7 +496,7 @@ const main = async () => {
 
     // 步骤 8: 上传到 Cloudflare R2（自动更新）
     if (SKIP_UPLOAD) {
-      logStep(8, '跳过 R2 上传 (--skip-upload)');
+      logStep(8, WANT_UPLOAD ? '跳过 R2 上传 (--skip-upload)' : '跳过 R2 上传（默认不上传；发布请加 --upload）');
     } else {
       logStep(8, '上传到 Cloudflare R2');
       const wranglerBin = path.join(ROOT_DIR, 'node_modules', 'wrangler', 'bin', 'wrangler.js');

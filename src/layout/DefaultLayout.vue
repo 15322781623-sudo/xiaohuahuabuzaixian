@@ -1159,7 +1159,7 @@ const handleUserAction = async (key) => {
 
   &.active {
     background: var(--primary-color-light);
-    color: var(--primary-color);
+    color: var(--nav-active-color);
   }
 }
 

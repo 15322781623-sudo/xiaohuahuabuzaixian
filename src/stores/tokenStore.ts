@@ -2180,6 +2180,15 @@ export const useTokenStore = defineStore("tokens", () => {
     return true;
   };
 
+  /**
+   * 清除「被顶号」记录。
+   * 用于定时任务执行期间主动断开/切换连接等「不是用户顶号」的场景，
+   * 避免推图恢复时误套用顶号等待。
+   */
+  const clearAccountConflict = (tokenId: string) => {
+    if (tokenId) conflictAtMap.delete(tokenId);
+  };
+
   // Promise版发送消息
   const sendMessageWithPromise = async (
     tokenId: string,
@@ -3097,6 +3106,7 @@ export const useTokenStore = defineStore("tokens", () => {
     // 被顶号（other login）记录：连接层打标 + 查询（批量任务兜底判定「被顶号」用）
     markAccountConflict,
     isAccountConflict,
+    clearAccountConflict,
     // 保活连接
     setTokenKeepAlive,
     isTokenKeepAlive,

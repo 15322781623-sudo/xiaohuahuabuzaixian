@@ -443,8 +443,8 @@
 <script setup>
 import { computed, onMounted, ref, watch, nextTick, h } from 'vue';
 import { useMessage } from 'naive-ui';
-import html2canvas from 'html2canvas';
-import * as XLSX from 'xlsx';
+// html2canvas 改为按需动态 import（体积大且仅在导出图片时需要）
+// xlsx 改为在 exportMemberDocument 内动态 import（体积大且仅导出时需要）
 import { downloadCanvasAsImage, downloadFile } from '@/utils/imageExport';
 import { useTokenStore } from '@/stores/tokenStore';
 import { gameTokens } from '@/stores/tokenStore';
@@ -3111,6 +3111,8 @@ const exportMemberImage = async () => {
   container.innerHTML = '<div style="font-size:18px;font-weight:700;margin-bottom:12px;color:#333;">成员消耗活动进度</div>' + buildMemberTableHtml();
   document.body.appendChild(container);
   try {
+    const { default: html2canvas } = await import('html2canvas');
+
     const canvas = await html2canvas(container, { scale: 2, backgroundColor: '#fff', logging: false });
     const ok = await downloadCanvasAsImage(canvas, `成员消耗活动进度_${exportDateStr()}.png`);
     message.success(ok ? (isInApk ? '图片已生成，请选择保存/分享' : '图片已生成并开始下载') : '图片生成失败');
@@ -3133,6 +3135,8 @@ const exportMemberDocument = async () => {
   exportingDoc.value = true;
   message.info(isInApk ? '正在生成文档并唤起系统分享…' : '正在生成文档…');
   try {
+    // 动态加载 xlsx（仅在真正导出时下载，避免拖慢首屏）
+    const XLSX = await import('xlsx');
     const ws = XLSX.utils.aoa_to_sheet([EXPORT_HEADERS, ...buildExportRows()]);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, '成员进度');

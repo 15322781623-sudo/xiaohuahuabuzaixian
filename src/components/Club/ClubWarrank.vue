@@ -691,7 +691,7 @@ import {
   useMessage,
 } from "naive-ui";
 import { useTokenStore } from "@/stores/tokenStore";
-import html2canvas from "html2canvas";
+// html2canvas 改为按需动态 import（体积大且仅在导出图片时需要）
 import { downloadCanvasAsImage } from "@/utils/imageExport";
 import {
   Copy,
@@ -2072,7 +2072,7 @@ const handleExport1 = async () => {
 
   try {
     if (exportmethod.value.includes("1")) {
-      const exportText = formatWarrankRecordsForExport(
+      const exportText = await formatWarrankRecordsForExport(
         battleRecords1.value.legionRankList,
         queryDate.value,
       );
@@ -2231,6 +2231,8 @@ const exportToImage = async () => {
     // 针对手机模式的优化：降低缩放比例以避免Canvas尺寸过大
     const isMobile = window.innerWidth < 768;
     const scale = isMobile ? 1.5 : 2;
+
+    const { default: html2canvas } = await import('html2canvas');
 
     const canvas = await html2canvas(exportDom.value, {
       scale, // 根据设备调整缩放比例

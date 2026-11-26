@@ -69,11 +69,16 @@
   //   → 下次加载又 miss → 反复重新下载，看起来像「缓存没共用」
   var LOCAL_IMG_MAX = 20000
   // 不可变资源：URL 自带内容 hash，游戏更新后 URL 变化 → 自然 miss
+  // ⚠️ 已废弃（v2.62.1）：原先用来判断「URL 自带内容 hash → 缓存键不加版本号」，
+  //   但该假设不成立（见 cacheKey 注释），现已统一拼版本快照。保留定义仅为兼容，无引用。
   var NATIVE_HASH_URL_RE = /\/native\/[0-9a-zA-Z]{2}\/[^/?#]+\.(?:png|jpe?g|webp|bmp|gif)(?:\?|#|$)/i
 
   var MAX_IMAGE_EXTRA_RETRY = 2 // 引擎重试耗尽后的兜底重试次数
   var IDB_OPEN_TIMEOUT = 5000 // 开库超时，超时当作无本地缓存
-  var ENGINE_BLOB_WATCHDOG = 8000 // 引擎 blob: 通道看门狗
+  // ★ 引擎 blob: 通道看门狗。原值 8000ms 在首屏密集加载上千张贴图时会被成批
+  //   误触发（8 秒内不可能全部解析完），触发后走兜底分支，反而放大了错乱。
+  //   现放宽到 25s：正常贴图都能在引擎通道内完成，只有真正卡死才兜底。
+  var ENGINE_BLOB_WATCHDOG = 25000
   var BLOB_DECODE_TIMEOUT = 15000 // 自行解码超时
   // blob: URL 释放延迟：需大于「引擎 retry(3×2s) + 看门狗(8s)」的最大迟到窗口，
   // 否则迟到的引擎请求会拿到已撤销的 URL（net::ERR_FILE_NOT_FOUND）
@@ -132,6 +137,33 @@
       })()
       var useDisk = !!tauriInvoke
 
+      // ★ 版本变更时清理旧缓存（v2.62.1）
+      //   缓存键现在一律含版本快照，发版后新键全量 miss 会重新下载；但旧版本的
+      //   缓存文件会永久滞留（LRU 上限 2 万条远大于实际几千张，不会自动清理）。
+      //   这里检测到版本变化就清空一次，避免新旧两套键长期并存、目录无限膨胀。
+      try {
+        var VER_KEY = 'xyzw_cdn_img_ver'
+        var prevVer = null
+        try { prevVer = localStorage.getItem(VER_KEY) } catch (e) {}
+        if (prevVer !== null && prevVer !== versionSnapshot && versionSnapshot) {
+          console.log(TAG, '检测到游戏版本变化，清空旧版本贴图缓存:', prevVer, '->', versionSnapshot)
+          if (useDisk) {
+            try { tauriInvoke('cdn_img_clear').catch(function () {}) } catch (e) {}
+          } else {
+            // IDB：清空后下次访问会重建
+            try {
+              withTimeout(openImgDb(), IDB_OPEN_TIMEOUT, null).then(function (db) {
+                if (db) { try { db.transaction(LOCAL_IMG_STORE, 'readwrite').objectStore(LOCAL_IMG_STORE).clear() } catch (e) {} }
+              })
+            } catch (e) {}
+          }
+        }
+        // 记录本次版本（版本快照为空时不写，避免把空值固化成"上一个版本"）
+        if (versionSnapshot) {
+          try { localStorage.setItem(VER_KEY, versionSnapshot) } catch (e) {}
+        }
+      } catch (e) { /* 版本检测失败不影响贴图加载 */ }
+
       var imgDbPromise = null
       var imgInflight = Object.create(null)
       var imgDbFailAt = 0 // 上次开库失败时间戳，用于退避重试
@@ -145,7 +177,9 @@
       var imgFail = 0 // 失败回退网络
       var imgDrop = 0 // 本地条目损坏被丢弃（自动重新从 CDN 拉取）
       var imgLastErr = '' // 最近一次失败详情，便于定位（助手页面板可看）
-      var imgPreferDirectDecode = false // 引擎 blob: 通道不可用 → 后续贴图直接用 Image 解码
+      // 注：v2.62.1 起移除了 imgPreferDirectDecode 全局短路。原逻辑一旦某张贴图
+      //     走过兜底解码，后续所有贴图都会跳过引擎通道、直接返回裸 Image 对象，
+      //     导致大面积 Error 4800 / 贴图空白。现在两条分支统一交给引擎解析。
       var imgDbTotal = -1 // 共享缓存库内条目数（-1 表示未知）
       var imgReportTs = 0
 
@@ -191,8 +225,21 @@
         } catch (e) {}
       }
 
+      /**
+       * 缓存键。
+       *
+       * ★ 关键修复（v2.62.1）：原实现遇到 `native/xx/<uuid>.<hash>.png` 这类 URL 时
+       *   直接返回 url、不拼版本号，理由是「URL 自带内容 hash，游戏更新后 URL 会变」。
+       *   但实测该假设不成立 —— 游戏更新图集内容后，native 文件名里的 5 位 hash
+       *   并不会变（它是打包时的稳定摘要，不是逐次内容校验），CDN 上同名文件被原地替换。
+       *   结果就是：本地缓存永久保留旧版图集，而图集元数据（.json，不走缓存）已是新版，
+       *   新版 SpriteFrame 的 rect 远超旧图集尺寸 → 引擎报
+       *   Error 3300/3400（期望宽高 > 实际贴图宽高）→ 贴图错乱、UI 元素错位。
+       *
+       *   现改为一律拼接版本快照。版本快照来自 bundleVers（COMMIT_ID|game|launcher），
+       *   游戏发版即变化，旧缓存自动 miss 并重新拉取，不会再用到过期图集。
+       */
       function cacheKey(url) {
-        if (NATIVE_HASH_URL_RE.test(url)) return url
         return url + '@' + versionSnapshot
       }
 
@@ -371,6 +418,44 @@
         storageDel(key)
       }
 
+      /**
+       * 按文件头魔数推断 MIME，构造带 type 的 Blob。
+       * 磁盘缓存只存原始字节（app_data/cdn-img-cache/*.bin），读回时不带类型；
+       * 而引擎/浏览器需要通过 blob.type 或 URL 后缀判断图片格式，缺类型会导致
+       * Texture2D 解析失败（Error 4800、贴图空白）。
+       */
+      function sniffImageMime(bytes) {
+        if (!bytes || bytes.length < 12) return ''
+        var b0 = bytes[0], b1 = bytes[1], b2 = bytes[2], b3 = bytes[3]
+        if (b0 === 0x89 && b1 === 0x50 && b2 === 0x4e && b3 === 0x47) return 'image/png'
+        if (b0 === 0xff && b1 === 0xd8 && b2 === 0xff) return 'image/jpeg'
+        if (b0 === 0x47 && b1 === 0x49 && b2 === 0x46) return 'image/gif'
+        if (b0 === 0x42 && b1 === 0x4d) return 'image/bmp'
+        // RIFF....WEBP
+        if (b0 === 0x52 && b1 === 0x49 && b2 === 0x46 && b3 === 0x46
+            && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) {
+          return 'image/webp'
+        }
+        return ''
+      }
+
+      function makeTypedBlob(bytes, keyHint) {
+        var mime = sniffImageMime(bytes)
+        if (!mime && typeof keyHint === 'string') {
+          // 魔数无法识别时退回按缓存键里的 URL 后缀判断
+          var m = keyHint.match(/\.(png|jpe?g|gif|bmp|webp)(?:\?|#|@|$)/i)
+          if (m) {
+            var ext = m[1].toLowerCase()
+            mime = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg'
+              : ext === 'gif' ? 'image/gif'
+              : ext === 'bmp' ? 'image/bmp'
+              : ext === 'webp' ? 'image/webp'
+              : 'image/png'
+          }
+        }
+        return mime ? new Blob([bytes], { type: mime }) : new Blob([bytes])
+      }
+
       // 超时兜底：IDB 打开/读取或 fetch 卡住时不能让贴图无限等待
       function withTimeout(promise, ms, fallback) {
         return new Promise(function (resolve) {
@@ -398,7 +483,11 @@
           return tauriInvoke('cdn_img_get', { key: key })
             .then(function (arr) {
               if (!arr || !arr.length) return null
-              return new Blob([new Uint8Array(arr)])
+              // ★ 必须补 MIME type：原实现 new Blob([...]) 不带 type，blob.type 为空，
+              //   URL.createObjectURL() 生成的 blob: URL 缺少类型信息，引擎按 URL 后缀
+              //   或 content-type 判定图片格式时会失败（表现为 Error 4800 / 贴图空白）。
+              //   网络下载路径的 resp.blob() 天然带 content-type，这里需要对齐。
+              return makeTypedBlob(new Uint8Array(arr), key)
             })
             .catch(function () {
               return null
@@ -510,10 +599,19 @@
         return p
       }
 
-      // ★ 用不带 crossOrigin 的 <img> 解码同一份字节：
-      //   引擎的 downloadImage 会强制 img.crossOrigin='anonymous'，部分环境下
-      //   blob: URL 走 CORS 检查会失败 → 贴图永远加载不出（爬塔等场景整片空白且点不动）。
-      //   这里兜底自己解码，返回给引擎的图片元素与引擎原生行为一致。
+      // ⚠️ 已废弃（v2.62.1 起不再被调用），仅保留供后续调试/对照。
+      //
+      // 原用途：用不带 crossOrigin 的 <img> 解码同一份字节，想绕开引擎强制设置的
+      //   img.crossOrigin='anonymous'。
+      //
+      // 废弃原因：
+      //   1) blob: URL 由当前页面创建、天然同源，不受 CORS 限制，
+      //      crossOrigin='anonymous' 对 blob:/data: 实际不起作用 —— 原始担忧不成立；
+      //   2) 更关键的是它把解码得到的裸 HTMLImageElement 直接 onComplete 给引擎，
+      //      不符合 cc.assetManager.downloader 的回调契约，导致 Texture2D.setImage
+      //      读不到有效宽高 → Error 4800（空 url + 期望尺寸）→ 贴图大面积空白/错位。
+      //
+      // 现在统一由引擎原生 downloader 解析 blob: URL（见 cachedDownload 内注释）。
       function decodeBlobByImage(objUrl, onDone) {
         var finished = false
         function finish(err, data) {
@@ -608,40 +706,59 @@
             retryDownload(id, finalUrl, ext, options, onComplete)
           }
           var directStarted = false
-          function viaDirectDecode() {
+
+          /**
+           * 把本地缓存的 blob: URL 交给引擎解析。
+           *
+           * ★ 关键修复（v2.62.1）：原实现是「先用 decodeBlobByImage 解码，再
+           *   onComplete(null, img) 把裸 HTMLImageElement 交给引擎」。
+           *   但 cc.assetManager.downloader 的 download 回调契约要求返回引擎可解析的
+           *   响应数据，图片最终由 Texture2D.setImage 消费 —— 裸 Image 对象读不到有效
+           *   宽高，表现为 Error 4800（参数是空 url + 期望尺寸 256/512/1024），
+           *   贴图大面积空白、界面元素错位。
+           *
+           * 现改为统一交给引擎原生 downloader（engineDownload）解析 blob: URL，
+           * 让引擎按 .png 规则自行处理，返回契约与网络下载路径完全一致。
+           *
+           * @param {boolean} fromWatchdog 是否由看门狗触发 —— 看门狗场景下引擎通道
+           *        已经等够久（25s），再重走一次 engineDownload 意义不大，直接回退网络。
+           */
+          function viaDirectDecode(fromWatchdog) {
             if (directStarted) return
             directStarted = true
-            decodeBlobByImage(objUrl, function (err2, img) {
+            if (fromWatchdog) {
+              // 引擎通道挂起太久：删掉这条本地缓存，改走网络重新下载
+              imgDropEntry(key)
+              retryDownload(id, finalUrl, ext, options, onComplete)
+              return
+            }
+            engineDownload(id, objUrl, ext, options, function (err2, data) {
               if (!err2) {
-                if (!claim()) return
-                // 引擎的 blob: 通道不可用，后续贴图直接走本地解码，省掉一次失败尝试
-                imgPreferDirectDecode = true
-                release()
-                onComplete && onComplete(null, img)
-                return
-              }
-              fallback(err2)
-            })
-          }
-          if (imgPreferDirectDecode) {
-            viaDirectDecode()
-          } else {
-            engineDownload(id, objUrl, ext, options, function (err, data) {
-              if (!err) {
                 if (!claim()) return
                 release()
                 onComplete && onComplete(null, data)
                 return
               }
-              // 引擎路径失败：改用不带 crossOrigin 的 Image 解码同一份字节
-              viaDirectDecode()
+              // 引擎连本地 blob 都解不了：删掉这条坏缓存并回退网络重新下载，
+              // 而不是继续把不可用的数据交给引擎（否则同一张图每轮都失败）
+              fallback(err2)
             })
           }
+
+          // 主线：引擎原生 downloader 解析 blob:（与网络路径返回契约一致）
+          engineDownload(id, objUrl, ext, options, function (err, data) {
+            if (!err) {
+              if (!claim()) return
+              release()
+              onComplete && onComplete(null, data)
+              return
+            }
+            viaDirectDecode(false)
+          })
           // ★ 看门狗：任何原因（IDB 卡住/事件未触发）都不能让贴图无限转圈。
-          //   引擎通道挂起时本地字节已在手，先就地用 directDecode 解码再决定是否回退；
-          //   若直接删缓存回退 CDN，会导致同一张图每轮都白等并重下一遍。
+          //   超时后不再塞裸 Image，而是删缓存回退网络，保证拿到的数据引擎可用。
           watchdog = setTimeout(function () {
-            viaDirectDecode()
+            viaDirectDecode(true)
           }, ENGINE_BLOB_WATCHDOG)
         })
       }

@@ -563,7 +563,7 @@ import ClubHistoryRecords from "./ClubHistoryRecords.vue";
 import ClubWeirdTowerInfo from "./ClubWeirdTowerInfo.vue";
 import CarScoreInfo from "./CarScoreInfo.vue";
 import { getLineupType, HERO_DICT, HeroFillInfo, legacycolor, LINEUP_RULES } from "@/utils/HeroList";
-import html2canvas from "html2canvas";
+// html2canvas 改为按需动态 import（体积大且仅在导出图片时需要）
 import { downloadCanvasAsImage, downloadFile } from "@/utils/imageExport";
 
 const tokenStore = useTokenStore();
@@ -825,6 +825,7 @@ const handleExportImage = async () => {
     }
 
     // 5. 用html2canvas渲染DOM为Canvas
+    const { default: html2canvas } = await import('html2canvas');
     const canvas = await html2canvas(exportDom.value, {
       scale: 2, // 放大2倍，解决图片模糊问题
       useCORS: true, // 允许跨域图片

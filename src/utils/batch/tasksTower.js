@@ -1868,7 +1868,10 @@ export function createTasksTower(deps) {
           let needStart = true;
           let loop = true;
           let failCount = 0;
-          const MAX_FAIL = newServer ? 1 : (batchSettings.skinChallengeMaxFail || 5); // ✅ 新区轮巡模式：一次不行就下一个，不重复重试浪费轮巡时间
+          // ✅ 失败次数上限：新区模式与普通换皮共用「设置 → 换皮闯关设置 → 失败次数上限」，
+          //    原先新区被写死为 1（轮巡提速），导致设置项对「新区一键换皮闯关」完全不生效。
+          //    新区仍是「全部 BOSS 轮巡」策略，MAX_FAIL 只控制单个 BOSS 的重试次数。
+          const MAX_FAIL = Math.max(1, Number(batchSettings.skinChallengeMaxFail) || 5);
 
           while (loop && !shouldStop.value && failCount < MAX_FAIL) {
             try {

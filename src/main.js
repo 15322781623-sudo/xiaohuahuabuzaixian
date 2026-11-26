@@ -1,7 +1,9 @@
 // 旧版 WebView 兼容性 Polyfill (必须最先加载)
 import "@/utils/polyfills";
 
-import "@arco-design/web-vue/dist/arco.css";
+// ✅ arco 样式改为组件级按需引入（由 unplugin-vue-components 的 ArcoResolver 自动注入），
+//    不再全量引入 457KB 的 arco.css。原先的全局变量/基础样式如需保留可单独引入：
+// import "@arco-design/web-vue/dist/arco.css";
 import "virtual:uno.css";
 import "./assets/styles/global.scss";
 import "./assets/styles/token-import-modal.css";

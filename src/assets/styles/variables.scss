@@ -4,6 +4,7 @@
   --primary-color: #667eea;
   --primary-color-hover: #5a67d8;
   --primary-color-light: #e6f7ff;
+  --nav-active-color: #667eea;
 
   // 辅助色
   --secondary-color: #764ba2;
@@ -95,6 +96,10 @@
   --bg-secondary: #1f2937;
   --bg-tertiary: #374151;
   --bg-overlay: rgba(0, 0, 0, 0.8);
+
+  // 导航/选中态主色浅底：深色下用半透明，避免浅蓝块上文字看不清
+  --primary-color-light: rgba(102, 126, 234, 0.28);
+  --nav-active-color: #a5b4fc;
 
   --border-light: #374151;
   --border-medium: #4b5563;

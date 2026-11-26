@@ -66,7 +66,7 @@
                 </n-button>
                 <n-button 
                   size="small" 
-                  @click="showTasksModal = true"
+                  @click="openScheduledTasksModal"
                   :disabled="scheduledTasks.length === 0"
                   style="flex: 1; color: white;"
                 >
@@ -543,7 +543,7 @@
             <!-- 分组管理和选择（分组选择区在收起时也保持显示） -->
             <div
               v-if="isTokenListExpanded || tokenGroups.length > 0"
-              style="background: #f7f8fa; border-radius: 6px; padding: 8px; margin-bottom: 12px;"
+              style="background: var(--bg-tertiary); border-radius: 6px; padding: 8px; margin-bottom: 12px;"
             >
               <n-space vertical style="width: 100%">
               <!-- 分组选择部分 -->
@@ -559,7 +559,7 @@
                     margin-bottom: 8px;
                   "
                 >
-                  <label style="font-weight: 500; color: #333; font-size: 12px;">分组选择</label>
+                  <label style="font-weight: 500; color: var(--text-primary); font-size: 12px;">分组选择</label>
                   <n-button
                     size="tiny"
                     type="error"
@@ -812,7 +812,7 @@
                   :key="token.id"
                 >
                   <!-- 可视区懒挂载：账号卡片体量大，只挂载进入/接近视口的，降低首屏与滚动开销 -->
-                  <LazyMount :eager="tokenIndex < 8" placeholder-height="360px">
+                  <LazyMount :eager="tokenIndex < (performanceMode ? 4 : 8)" :root-margin="lazyMountMargin" placeholder-height="360px">
                     <TokenCard
                       :token="token"
                       :is-selected="selectedTokens.includes(token.id)"
@@ -906,10 +906,10 @@
             class="log-container"
             ref="logContainer"
           >
-            <!-- ✅ 性能模式日志截断提示 -->
-            <div v-if="performanceMode && logs.length > 200" class="log-item info" style="opacity: 0.7">
+            <!-- ✅ 日志渲染截断提示（性能模式 200 条 / 常规 400 条，数据完整保留） -->
+            <div v-if="filteredLogs.length < logs.length" class="log-item info" style="opacity: 0.7">
               <span class="time">⚡</span>
-              <span class="message">性能模式：仅渲染最近 200 条日志（共 {{ logs.length }} 条，复制日志仍为完整内容）</span>
+              <span class="message">{{ performanceMode ? '性能模式' : '为保持流畅' }}：仅渲染最近 {{ filteredLogs.length }} 条日志（共 {{ logs.length }} 条，复制日志仍为完整内容）</span>
             </div>
             <div
               v-for="(log, index) in filteredLogs"
@@ -926,211 +926,37 @@
     </div>
 
     <!-- 定时任务执行完成情况 Modal -->
+    <!-- 「定时任务执行完成情况」弹窗（已抽离为独立组件，命令式打开，父组件不参与其重渲染） -->
+    <TaskRecordsModal
+      ref="taskRecordsModalRef"
+      :is-scheduled-task-running="isScheduledTaskRunning"
+      :current-scheduled-task-display="currentScheduledTaskDisplay"
+      :queue-display-list="queueDisplayList"
+      @clear-records="clearTaskExecutionRecords"
+      @force-release="showForceReleaseModal = true"
+    />
+
+    <!-- 强制解除卡死的定时任务（子弹窗，依赖父组件的调度诊断状态，故保留在此） -->
     <n-modal
-      v-model:show="showTaskRecordsModal"
+      v-model:show="showForceReleaseModal"
       preset="card"
-      :title="`定时任务执行完成情况 (${sortedTaskRecords.length})`"
-      style="width: 90%; max-width: 580px"
+      title="强制解除卡住的定时任务"
+      style="width: 92%; max-width: 460px"
     >
-      <!-- 头部操作栏 -->
-      <div class="tr-header-actions" style="margin-bottom: 16px; display: flex; justify-content: space-between; align-items: center;">
-        <span style="color: #999; font-size: 12px;">最后更新：{{ new Date().toLocaleString('zh-CN') }}</span>
-        <n-button size="small" type="error" @click="clearTaskExecutionRecords">
-          <n-icon><TrashOutline /></n-icon>
-          清空记录
-        </n-button>
+      <n-alert type="warning" size="small" style="margin-bottom: 12px">
+        仅在定时任务确实异常卡死时使用：很久没有任何进度推进、也没有任何账号在执行。
+        正在正常执行的任务无需解除，请等它执行完。
+      </n-alert>
+      <div style="font-size: 13px; line-height: 1.9; color: var(--text-color-2)">
+        当前占用：<b>{{ scheduledLockSummary() }}</b><br />
+        解除后会通知旧任务实例尽快停止，并复位「账号执行中」标记与「执行中」记录，之后即可重新开始日常批量。
       </div>
-
-      <!-- 汇总统计卡片 -->
-      <div class="tr-summary-bar">
-        <div class="tr-stat-card tr-stat-success">
-          <span class="tr-stat-num">{{ sortedTaskRecords.filter(r => r.status === 'success').length }}</span>
-          <span class="tr-stat-label">已完成</span>
-        </div>
-        <div class="tr-stat-card tr-stat-partial">
-          <span class="tr-stat-num">{{ sortedTaskRecords.filter(r => r.status === 'partial').length }}</span>
-          <span class="tr-stat-label">部分完成</span>
-        </div>
-        <div class="tr-stat-card tr-stat-fail">
-          <span class="tr-stat-num">{{ sortedTaskRecords.filter(r => r.status === 'fail').length }}</span>
-          <span class="tr-stat-label">失败</span>
-        </div>
-        <div class="tr-stat-card tr-stat-running">
-          <span class="tr-stat-num">{{ sortedTaskRecords.filter(r => r.status === 'running').length }}</span>
-          <span class="tr-stat-label">执行中</span>
-        </div>
-      </div>
-
-      <!-- 当前执行 & 队列状态 -->
-      <div class="tr-queue-section" v-if="isScheduledTaskRunning || queueDisplayList.length > 0">
-        <div class="tr-queue-title">
-          <span class="tr-queue-icon">⏳</span>
-          <span>定时任务队列</span>
-        </div>
-        <!-- 当前正在执行 -->
-        <div class="tr-queue-current" v-if="isScheduledTaskRunning && currentScheduledTaskDisplay">
-          <div class="tr-queue-label">执行中：</div>
-          <div class="tr-queue-task">
-            <span class="tr-dot-running"></span>
-            <span class="tr-queue-task-name">{{ currentScheduledTaskDisplay.name }}</span>
-            <span class="tr-queue-task-time">{{ currentScheduledTaskDisplay.runTime }}</span>
-            <n-button
-              size="tiny"
-              tertiary
-              type="warning"
-              style="margin-left: 8px"
-              title="定时任务异常卡死（长时间无任何进度推进、也没有账号在执行）时，可强制解除它占用的执行状态；真正在跑的任务请等它执行完"
-              @click="showForceReleaseModal = true"
-            >
-              强制解除
-            </n-button>
-          </div>
-        </div>
-        <!-- 排队等待列表 -->
-        <div class="tr-queue-waiting" v-if="queueDisplayList.length > 0">
-          <div class="tr-queue-label">等待中 ({{ queueDisplayList.length }})：</div>
-          <div class="tr-queue-list">
-            <div
-              v-for="item in queueDisplayList"
-              :key="item.id"
-              class="tr-queue-item"
-            >
-              <span class="tr-queue-index">{{ item.index }}</span>
-              <span class="tr-queue-task-name">{{ item.name }}</span>
-              <span class="tr-queue-task-time">{{ item.runTime }}</span>
-            </div>
-          </div>
-        </div>
-        <div class="tr-queue-empty" v-else-if="!isScheduledTaskRunning">
-          队列为空
-        </div>
-      </div>
-
-      <!-- 强制解除卡死的定时任务占用状态 -->
-      <n-modal
-        v-model:show="showForceReleaseModal"
-        preset="card"
-        title="强制解除卡住的定时任务"
-        style="width: 92%; max-width: 460px"
-      >
-        <n-alert type="warning" size="small" style="margin-bottom: 12px">
-          仅在定时任务确实异常卡死时使用：很久没有任何进度推进、也没有任何账号在执行。
-          正在正常执行的任务无需解除，请等它执行完。
-        </n-alert>
-        <div style="font-size: 13px; line-height: 1.9; color: var(--text-color-2)">
-          当前占用：<b>{{ scheduledLockSummary() }}</b><br />
-          解除后会通知旧任务实例尽快停止，并复位「账号执行中」标记与「执行中」记录，之后即可重新开始日常批量。
-        </div>
-        <template #footer>
-          <n-space justify="end">
-            <n-button size="small" @click="showForceReleaseModal = false">取消</n-button>
-            <n-button size="small" type="warning" @click="doForceReleaseScheduledLock">确认解除</n-button>
-          </n-space>
-        </template>
-      </n-modal>
-
-      <!-- 任务列表 -->
-      <div class="tr-list">
-        <div
-          v-for="(record, index) in sortedTaskRecords"
-          :key="getTaskRecordKey(record)"
-          class="tr-item"
-          :class="`tr-item-${record.status}`"
-        >
-          <!-- 任务基本信息 -->
-          <div class="tr-item-header">
-            <div class="tr-item-left">
-              <span class="tr-status-dot" :class="`tr-dot-${record.status}`"></span>
-              <span class="tr-item-index">{{ index + 1 }}</span>
-              <span class="tr-item-name">{{ record.name }}</span>
-            </div>
-            <div class="tr-item-right">
-              <span class="tr-item-time">{{ record.elapsedStr || '执行中...' }}</span>
-              <span class="tr-item-retry" v-if="record.retryCount > 0">补跑 {{ record.retryCount }} 轮</span>
-              <span class="tr-item-badge" :class="`tr-badge-${record.status}`">
-                {{ record.status === 'success' ? '已完成' : record.status === 'partial' ? '部分完成' : record.status === 'fail' ? '失败' : '执行中' }}
-              </span>
-            </div>
-          </div>
-          
-          <!-- 执行时间详情 -->
-          <div class="tr-time-details" v-if="record.startTime">
-            <div class="tr-time-row">
-              <span class="tr-time-label">开始：</span>
-              <span class="tr-time-value">{{ formatTime(record.startTime) }}</span>
-              <span class="tr-time-label" style="margin-left: 16px;">结束：</span>
-              <span class="tr-time-value">{{ record.endTime ? formatTime(record.endTime) : '执行中...' }}</span>
-            </div>
-            <div class="tr-time-row" v-if="record.scheduledTime">
-              <span class="tr-time-label">计划：</span>
-              <span class="tr-time-value">{{ formatTime(record.scheduledTime) }}</span>
-              <span class="tr-time-label" style="margin-left: 16px;">延迟：</span>
-              <span class="tr-time-value" :class="getDelayClass(record)">{{ getDelayText(record) }}</span>
-            </div>
-          </div>
-          
-          <!-- 执行进度统计 -->
-          <div class="tr-progress-section" v-if="record.totalAccounts > 0">
-            <div class="tr-progress-info">
-              <span class="tr-progress-text">
-                进度：{{ record.successCount + record.failCount }}/{{ record.totalAccounts }}
-                <span class="tr-progress-percent">({{ record.progressPercent || 0 }}%)</span>
-              </span>
-              <span class="tr-progress-stats">
-                <span class="tr-stat-success">成功 {{ record.successCount }}</span>
-                <span class="tr-stat-fail">失败 {{ record.failCount }}</span>
-                <span class="tr-stat-running" v-if="record.runningCount > 0">进行中 {{ record.runningCount }}</span>
-              </span>
-            </div>
-            <div class="tr-progress-bar">
-              <div 
-                class="tr-progress-fill" 
-                :style="{ width: `${record.progressPercent || 0}%` }"
-                :class="`tr-progress-${record.status}`"
-              ></div>
-            </div>
-          </div>
-          
-          <!-- 补跑成功账号（可展开）：补跑恢复后从失败明细里被剔除的账号会记在这里 -->
-          <div class="tr-recovered-accounts" v-if="record.recoveredAccounts && record.recoveredAccounts.length > 0">
-            <div class="tr-recovered-header" @click="record.showRecoveredDetails = !record.showRecoveredDetails">
-              <span class="tr-recovered-toggle">{{ record.showRecoveredDetails ? '▼' : '▶' }}</span>
-              <span class="tr-recovered-count">补跑成功账号 ({{ record.recoveredAccounts.length }})</span>
-            </div>
-            <div class="tr-recovered-list" v-show="record.showRecoveredDetails">
-              <div
-                v-for="(account, idx) in record.recoveredAccounts"
-                :key="idx"
-                class="tr-recovered-item"
-              >
-                <span class="tr-recovered-name">{{ account.name }}</span>
-                <span class="tr-recovered-meta">第 {{ account.round || 1 }} 轮补跑 · {{ formatTime(account.time) }}</span>
-              </div>
-            </div>
-          </div>
-
-          <!-- 失败账号详情（可展开） -->
-          <div class="tr-failed-accounts" v-if="record.failedAccounts && record.failedAccounts.length > 0">
-            <div class="tr-failed-header" @click="record.showFailedDetails = !record.showFailedDetails">
-              <span class="tr-failed-toggle">{{ record.showFailedDetails ? '▼' : '▶' }}</span>
-              <span class="tr-failed-count">失败账号 ({{ record.failedAccounts.length }})</span>
-            </div>
-            <div class="tr-failed-list" v-show="record.showFailedDetails">
-              <div 
-                v-for="(account, idx) in record.failedAccounts" 
-                :key="idx"
-                class="tr-failed-item"
-              >
-                <span class="tr-failed-name">{{ typeof account === 'string' ? account : account.name }}</span>
-                <span class="tr-failed-error">{{ typeof account === 'string' ? '' : (account.error || '') }}</span>
-              </div>
-            </div>
-          </div>
-        </div>
-        <div v-if="sortedTaskRecords.length === 0" class="tr-empty">
-          暂无执行记录
-        </div>
-      </div>
+      <template #footer>
+        <n-space justify="end">
+          <n-button size="small" @click="showForceReleaseModal = false">取消</n-button>
+          <n-button size="small" type="warning" @click="doForceReleaseScheduledLock">确认解除</n-button>
+        </n-space>
+      </template>
     </n-modal>
 
     <!-- 代理池管理弹窗 -->
@@ -2591,382 +2417,29 @@
     </n-modal>
 
     <!-- Tasks List Modal -->
-    <n-modal
-      v-model:show="showTasksModal"
-      preset="card"
-      title="📋 定时任务列表"
-      style="width: 95%; max-width: 850px;"
-      :segmented="{ content: true }"
-    >
-      <!-- 定时任务搜索：只过滤下方列表，不改变任务数据 -->
-      <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 10px; flex-wrap: wrap;">
-        <n-input
-          v-model:value="taskSearchKeyword"
-          placeholder="搜索任务名称 / 功能模块 / 账号 / 运行时间 / 状态"
-          clearable
-          size="small"
-          style="flex: 1; min-width: 220px"
-        >
-          <template #prefix><n-icon><SearchOutline /></n-icon></template>
-        </n-input>
-        <span v-if="taskSearchKeyword" style="font-size: 12px; color: var(--text-color-3); white-space: nowrap;">
-          匹配 {{ visibleScheduledTasks.length }} / {{ scheduledTasks.length }}
-        </span>
-      </div>
-      <div v-if="taskSearchKeyword" style="font-size: 12px; color: var(--text-color-3); margin: -4px 0 12px;">
-        搜索仅过滤列表展示，下方「启动/关闭所有任务、全选账号、批量删除」等全局操作仍作用于全部任务
-      </div>
-
-      <!-- 全局操作按钮 -->
-      <div v-if="scheduledTasks.length > 0" style="display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap;">
-        <n-button
-          size="small"
-          :type="allTasksEnabled ? 'error' : 'success'"
-          @click="allTasksEnabled ? disableAllScheduledTasks() : enableAllScheduledTasks()"
-        >
-          {{ allTasksEnabled ? '关闭所有任务' : '启动所有任务' }}
-        </n-button>
-        <n-button
-          size="small"
-          type="primary"
-          @click="selectAllTokensForAllTasks"
-        >
-          <template #icon>
-            <n-icon><CheckmarkCircleOutline /></n-icon>
-          </template>
-          全选账号
-        </n-button>
-        <n-button
-          size="small"
-          type="warning"
-          @click="clearAllTokensForAllTasks"
-        >
-          <template #icon>
-            <n-icon><CloseCircleOutline /></n-icon>
-          </template>
-          取消账号
-        </n-button>
-        <n-button
-          size="small"
-          type="error"
-          @click="deleteAllScheduledTasks"
-        >
-          <template #icon>
-            <n-icon><TrashOutline /></n-icon>
-          </template>
-          批量删除所有任务
-        </n-button>
-      </div>
-      <div class="tasks-list-container" style="max-height: 70vh; overflow-y: auto;">
-        <n-empty 
-          v-if="scheduledTasks.length === 0" 
-          description="暂无定时任务，点击上方'新增任务'按钮创建"
-          style="padding: 60px 0"
-        >
-          <template #icon>
-            <n-icon :size="48" color="#c0c4cc">
-              <DocumentTextOutline />
-            </n-icon>
-          </template>
-        </n-empty>
-
-        <n-empty
-          v-else-if="visibleScheduledTasks.length === 0"
-          description="没有匹配的定时任务，换个关键词或清空搜索"
-          style="padding: 60px 0"
-        >
-          <template #icon>
-            <n-icon :size="48" color="#c0c4cc">
-              <SearchOutline />
-            </n-icon>
-          </template>
-        </n-empty>
-
-        <div v-else class="tasks-grid">
-          <div
-            v-for="task in visibleScheduledTasks"
-            :key="task.id"
-            class="task-card"
-          >
-            <!-- 任务头部 -->
-            <div class="task-card-header">
-              <div class="task-header-left">
-                <span class="task-status-dot" :class="{ 'enabled': task.enabled, 'disabled': !task.enabled }"></span>
-                <span class="task-name">{{ task.name }}</span>
-              </div>
-              <div class="task-header-actions">
-                <n-switch
-                  :value="task.selectedTokens.length > 0"
-                  @update:value="(val) => val ? selectAllTokensForTask(task) : clearAllTokensForTask(task)"
-                  size="small"
-                  class="feature-switch"
-                >
-                  <template #checked>全选</template>
-                  <template #unchecked>取消</template>
-                </n-switch>
-                <n-switch
-                  v-model:value="task.enabled"
-                  @update:value="toggleTaskEnabled(task.id, $event)"
-                  size="small"
-                  class="feature-switch"
-                >
-                  <template #checked>禁用</template>
-                  <template #unchecked>禁用</template>
-                </n-switch>
-              </div>
-            </div>
-
-            <!-- 任务信息 -->
-            <div class="task-card-body">
-              <div class="task-info-grid">
-                <div class="task-info-item">
-                  <span class="info-label">运行类型</span>
-                  <span class="info-value">
-                    <n-tag size="small" :type="task.taskType === 'push_map' ? 'success' : (task.runType === 'daily' ? 'blue' : 'purple')" :bordered="false">
-                      {{ task.taskType === 'push_map' ? '🗺️批量推图' : (task.runType === "daily" ? "每天固定时间" : "Cron表达式") }}
-                    </n-tag>
-                  </span>
-                </div>
-
-                <!-- 推图任务：展示开始/停止时间 -->
-                <template v-if="task.taskType === 'push_map'">
-                  <div class="task-info-item">
-                    <span class="info-label">开始时间</span>
-                    <span class="info-value code">{{ task.pushStartTime || task.runTime }}</span>
-                  </div>
-                  <div class="task-info-item" v-if="task.pushStopTime">
-                    <span class="info-label">停止时间</span>
-                    <span class="info-value code" style="color:#ff4d4f;">{{ task.pushStopTime }}</span>
-                  </div>
-                  <div class="task-info-item">
-                    <span class="info-label">下次开始</span>
-                    <BatchTaskCountdown :task="task" />
-                  </div>
-                </template>
-
-                <!-- 普通任务：展示运行时间/下次执行/账号数/任务数 -->
-                <template v-else>
-                  <div class="task-info-item">
-                    <span class="info-label">运行时间</span>
-                    <span class="info-value code">
-                      {{ task.runType === "daily" ? task.runTime : task.cronExpression }}
-                    </span>
-                  </div>
-                  <div class="task-info-item">
-                    <span class="info-label">下次执行</span>
-                    <BatchTaskCountdown :task="task" />
-                  </div>
-                  <div class="task-info-item">
-                    <span class="info-label">选中账号</span>
-                    <span class="info-value">
-                      <n-tag size="small" type="info" :bordered="false">
-                        {{ task.selectedTokens.length }} 个
-                      </n-tag>
-                      <n-button
-                        size="tiny"
-                        text
-                        @click="openAccountSelector(task)"
-                        style="margin-left: 8px; padding: 0 6px;"
-                      >
-                        <template #icon>
-                          <n-icon><Person /></n-icon>
-                        </template>
-                        选择
-                      </n-button>
-                    </span>
-                  </div>
-                  <div class="task-info-item" v-if="task.maxActive > 0">
-                    <span class="info-label">并发执行</span>
-                    <span class="info-value">
-                      <n-tag size="small" type="warning" :bordered="false">
-                        {{ task.maxActive }} 个并发
-                      </n-tag>
-                    </span>
-                  </div>
-
-                <div class="task-info-item">
-                  <span class="info-label">选中任务</span>
-                  <span class="info-value">
-                    <n-tag size="small" type="success" :bordered="false">
-                      {{ task.selectedTasks.length }} 个
-                    </n-tag>
-                  </span>
-                </div>
-
-                <div class="task-info-item" v-if="task.offlineTimeEnabled">
-                  <span class="info-label">不上线时段</span>
-                  <span class="info-value">
-                    <n-tag size="small" type="warning" :bordered="false">
-                      已开启
-                    </n-tag>
-                  </span>
-                </div>
-                
-                <!-- 助威商店配置 -->
-                <div class="task-info-item" v-if="task.selectedTasks && task.selectedTasks.includes('legion_buy_store_items') && task.legionStoreItems">
-                  <span class="info-label">助威商店</span>
-                  <span class="info-value">
-                    <n-tag size="small" type="blue" :bordered="false">
-                      {{ Object.values(task.legionStoreItems).filter(i => i && i.selected).length }} 件商品
-                    </n-tag>
-                  </span>
-                </div>
-
-                <!-- 消耗活动兑换商店配置 -->
-                <div class="task-info-item" v-if="task.selectedTasks && task.selectedTasks.includes('batchActivityExchange') && task.activityExchangeItems">
-                  <span class="info-label">兑换商店</span>
-                  <span class="info-value">
-                    <n-tag size="small" type="blue" :bordered="false">
-                      {{ Object.values(task.activityExchangeItems).filter(i => i && i.selected).length }} 件商品
-                    </n-tag>
-                  </span>
-                </div>
-                
-                <!-- 盐晶商店配置 -->
-                <div class="task-info-item" v-if="task.selectedTasks && task.selectedTasks.includes('salt_crystal_shop_buy') && task.saltCrystalShopItems">
-                  <span class="info-label">盐晶商店</span>
-                  <span class="info-value">
-                    <n-tag size="small" type="blue" :bordered="false">
-                      {{ Object.values(task.saltCrystalShopItems).filter(i => i && i.selected).length }} 件商品
-                    </n-tag>
-                  </span>
-                </div>
-                
-                <!-- 盐锭商店配置 -->
-                <div class="task-info-item" v-if="task.selectedTasks && task.selectedTasks.includes('salt_ingot_shop_buy') && task.saltIngotShopItems">
-                  <span class="info-label">盐锭商店</span>
-                  <span class="info-value">
-                    <n-tag size="small" type="blue" :bordered="false">
-                      {{ Object.values(task.saltIngotShopItems).filter(i => i && i.selected).length }} 件商品
-                    </n-tag>
-                  </span>
-                </div>
-
-                <!-- 胶卷商店配置 -->
-                <div class="task-info-item" v-if="task.selectedTasks && task.selectedTasks.includes('filmClaim') && task.filmShopItems">
-                  <span class="info-label">胶卷商店</span>
-                  <span class="info-value">
-                    <n-tag size="small" type="blue" :bordered="false">
-                      {{ Object.values(task.filmShopItems).filter(i => i && i.selected).length }} 件商品
-                    </n-tag>
-                  </span>
-                </div>
-                
-                <!-- 黑市多选购买配置 -->
-                <div class="task-info-item" v-if="task.selectedTasks && task.selectedTasks.includes('manual_buy') && task.manualBuyItems">
-                  <span class="info-label">黑市多选</span>
-                  <span class="info-value">
-                    <n-tag size="small" type="blue" :bordered="false">
-                      {{ Object.values(task.manualBuyItems).filter(i => i && i.selected).length }} 件商品
-                    </n-tag>
-                  </span>
-                </div>
-                
-                <!-- 珍宝阁商店购买配置 -->
-                <div class="task-info-item" v-if="task.selectedTasks && task.selectedTasks.includes('collection_exchange') && task.collectionExchangeItems">
-                  <span class="info-label">珍宝阁购买</span>
-                  <span class="info-value">
-                    <n-tag size="small" type="blue" :bordered="false">
-                      {{ Object.values(task.collectionExchangeItems).filter(i => i && i.selected).length }} 件商品
-                    </n-tag>
-                  </span>
-                </div>
-                
-                <!-- 黑市周购买配置 -->
-                <div class="task-info-item" v-if="task.selectedTasks && task.selectedTasks.includes('weekly_market_buy') && task.weeklyMarketItems">
-                  <span class="info-label">黑市周购买</span>
-                  <span class="info-value">
-                    <n-tag size="small" type="blue" :bordered="false">
-                      {{ Object.values(task.weeklyMarketItems).filter(i => i && i.selected).length }} 件商品
-                    </n-tag>
-                  </span>
-                </div>
-                
-                <!-- 碎片礼包配置 -->
-                <div class="task-info-item" v-if="task.selectedTasks && task.selectedTasks.includes('batchOpenFragmentPacks') && task.fragmentPackItems">
-                  <span class="info-label">碎片礼包</span>
-                  <span class="info-value">
-                    <n-tag size="small" type="blue" :bordered="false">
-                      {{ task.fragmentPackItems.length }} 种礼包
-                    </n-tag>
-                  </span>
-                </div>
-
-                <!-- 玄武商店购买配置 -->
-                <div class="task-info-item" v-if="task.selectedTasks && task.selectedTasks.includes('batchXuanwuShopBuy') && task.xuanwuShopItems">
-                  <span class="info-label">凤仪商店</span>
-                  <span class="info-value">
-                    <n-tag size="small" type="blue" :bordered="false">
-                      {{ Object.values(task.xuanwuShopItems).filter(i => i && i.selected).length }} 件商品
-                    </n-tag>
-                  </span>
-                </div>
-                
-                <!-- 宝箱周奖励配置 -->
-                <div class="task-info-item" v-if="task.selectedTasks && task.selectedTasks.includes('batchClaimBoxWeeklyRewards') && task.boxWeeklyRewards">
-                  <span class="info-label">宝箱周奖励</span>
-                  <span class="info-value">
-                    <n-tag size="small" type="orange" :bordered="false">
-                      {{ Object.values(task.boxWeeklyRewards).reduce((sum, count) => sum + (count || 0), 0) }}/4次
-                    </n-tag>
-                  </span>
-                </div>
-                </template><!-- end v-else normal task -->
-              </div>
-            </div><!-- end task-card-body -->
-
-            <!-- 快捷并发控制（独立行） -->
-            <div style="display: flex; align-items: center; gap: 8px; padding: 8px 16px; border-top: 1px solid #e8eaed; background: #fafbfc;">
-              <span style="font-size: 12px; opacity: 0.65; white-space: nowrap;">⚡ 并发数</span>
-              <n-input-number
-                :value="task.maxActive || 0"
-                @update:value="(val) => updateTaskMaxActive(task, val)"
-                :min="0"
-                :max="50"
-                :step="1"
-                size="tiny"
-                style="width: 90px;"
-              />
-              <span style="font-size: 11px; opacity: 0.5;">0=全局</span>
-            </div>
-
-            <!-- 任务操作 -->
-            <div class="task-card-footer">
-              <n-button size="small" @click="editTask(task)">
-                <template #icon>
-                  <n-icon><CreateOutline /></n-icon>
-                </template>
-                编辑
-              </n-button>
-              <n-button size="small" @click="copyTask(task)">
-                <template #icon>
-                  <n-icon><CopyOutline /></n-icon>
-                </template>
-                复制
-              </n-button>
-              <n-button
-                size="small"
-                type="info"
-                secondary
-                :loading="executingTaskIds.includes(task.id)"
-                @click="manualExecuteTask(task)"
-              >
-                <template #icon>
-                  <n-icon><PlayOutline /></n-icon>
-                </template>
-                立即执行
-              </n-button>
-              <n-button size="small" type="error" @click="deleteTask(task.id)">
-                <template #icon>
-                  <n-icon><TrashOutline /></n-icon>
-                </template>
-                删除
-              </n-button>
-            </div>
-          </div>
-        </div>
-      </div>
-    </n-modal>
+    <!-- 「定时任务列表」弹窗（已抽离为独立组件，命令式打开） -->
+    <ScheduledTasksModal
+      ref="scheduledTasksModalRef"
+      v-model:task-search-keyword="taskSearchKeyword"
+      :scheduled-tasks="scheduledTasks"
+      :visible-scheduled-tasks="visibleScheduledTasks"
+      :all-tasks-enabled="allTasksEnabled"
+      :executing-task-ids="executingTaskIds"
+      @enable-all="enableAllScheduledTasks"
+      @disable-all="disableAllScheduledTasks"
+      @select-all-tokens="selectAllTokensForAllTasks"
+      @clear-all-tokens="clearAllTokensForAllTasks"
+      @delete-all="deleteAllScheduledTasks"
+      @select-task-tokens="selectAllTokensForTask"
+      @clear-task-tokens="clearAllTokensForTask"
+      @toggle-enabled="toggleTaskEnabled"
+      @open-account-selector="openAccountSelector"
+      @update-max-active="updateTaskMaxActive"
+      @edit-task="editTask"
+      @copy-task="copyTask"
+      @manual-execute="manualExecuteTask"
+      @delete-task="deleteTask"
+    />
 
     <!-- Account Selector Modal -->
     <n-modal
@@ -4738,6 +4211,10 @@
                 <n-input-number v-model:value="batchSettings.accountReconnectWaitMinutes" :min="0" :max="180" :step="1" size="small" class="input-responsive" :disabled="batchSettings.connectionPriorityMode !== 'account'" @update:value="autoSaveBatchSettings" />
               </div>
               <div class="setting-item-responsive">
+                <label class="setting-label-responsive" title="推图执行中被顶号（other login / 账号在别处登录）后，等待多少秒再重连；默认 30 秒，可设 60/120 秒。定时任务执行导致的断开不算顶号，不会套用此等待">推图被顶号等待(秒)</label>
+                <n-input-number v-model:value="batchSettings.pushKickReconnectWaitSeconds" :min="0" :max="600" :step="10" size="small" class="input-responsive" @update:value="autoSaveBatchSettings" />
+              </div>
+              <div class="setting-item-responsive">
                 <label class="setting-label-responsive" title="开启后，本轮跑完会统一冷却一段时间，再自动重跑连接失败的账号；关闭则连接失败直接判失败">失败账号自动补跑</label>
                 <n-switch v-model:value="batchSettings.retryConnectionFailures" size="small" @update:value="autoSaveBatchSettings">
                   <template #checked>开</template>
@@ -4820,7 +4297,7 @@
               <!-- 换皮闯关设置 -->
               <div class="setting-group-merged">
                 <div class="setting-item-responsive">
-                  <label class="setting-label-responsive" title="连续失败多少次后跳过该 BOSS">失败次数上限</label>
+                  <label class="setting-label-responsive" title="单个 BOSS 连续失败多少次后跳过（新区/老区换皮闯关均生效）">失败次数上限</label>
                   <n-input-number v-model:value="batchSettings.skinChallengeMaxFail" :min="1" :max="20" :step="1" size="small" class="input-responsive" />
                 </div>
               </div>
@@ -5557,334 +5034,15 @@
     </n-modal>
 
     <!-- Token Group Management Modal -->
-    <n-modal
+    <!-- 分组管理弹窗（已抽离为独立组件：开关不再触发整个页面重渲染） -->
+    <GroupManageModal
       v-model:show="showGroupManageModal"
-      preset="card"
-      title="分组管理"
-      style="width: 90%; max-width: 800px"
-    >
-      <div class="settings-content">
-        <!-- 导入导出工具 -->
-        <div style="display: flex; gap: 12px; margin-bottom: 16px; justify-content: flex-end">
-          <n-button size="small" @click="exportGroups">
-            导出分组
-          </n-button>
-          <n-button size="small" @click="triggerImportGroups">
-            导入分组
-          </n-button>
-        </div>
-        
-        <!-- 导入分组文件输入 -->
-        <input
-          ref="importFileInput"
-          type="file"
-          accept=".json"
-          style="display: none"
-          @change="handleImportFile"
-        />
-        
-        <!-- 创建新分组 -->
-        <n-divider title-placement="left" style="margin: 0 0 16px 0">
-          创建新分组
-        </n-divider>
-        <div style="margin-bottom: 24px">
-          <div style="display: flex; gap: 12px; align-items: center; margin-bottom: 12px; flex-wrap: wrap;">
-            <n-input
-              v-model:value="newGroupName"
-              placeholder="输入分组名称"
-              style="width: 200px"
-              size="small"
-            />
-            <div style="display: flex; gap: 8px; align-items: center">
-              <span style="font-size: 12px">选择颜色:</span>
-              <div style="display: flex; gap: 6px">
-                <div
-                  v-for="color in groupColors"
-                  :key="color"
-                  :style="{
-                    width: '24px',
-                    height: '24px',
-                    backgroundColor: color,
-                    borderRadius: '4px',
-                    border: newGroupColor === color ? '3px solid #000' : '2px solid #ddd',
-                    cursor: 'pointer',
-                    transition: 'transform 0.2s',
-                  }"
-                  @click="newGroupColor = color"
-                  @mouseover="$event.target.style.transform = 'scale(1.1)'"
-                  @mouseleave="$event.target.style.transform = 'scale(1)'"
-                />
-              </div>
-            </div>
-            <n-button type="primary" size="small" @click="createNewGroup">
-              创建分组
-            </n-button>
-          </div>
-          
-          <!-- 选择包含的账号 -->
-          <div style="background: #f9f9f9; padding: 12px; border-radius: 8px; border: 1px solid #eee;">
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-              <span style="font-size: 13px; font-weight: bold;">包含账号 ({{ newGroupSelectedTokens.length }})</span>
-              <n-space size="small" align="center">
-                <n-input
-                  v-model:value="groupTokenSearch"
-                  placeholder="搜索账号(支持多关键词)"
-                  size="tiny"
-                  clearable
-                  style="width: 160px"
-                />
-                <n-button size="tiny" @click="selectAllNewGroup">全选</n-button>
-                <n-button size="tiny" @click="deselectAllNewGroup">全不选</n-button>
-              </n-space>
-            </div>
-            <div style="max-height: 150px; overflow-y: auto;">
-              <n-checkbox-group v-model:value="newGroupSelectedTokens">
-                <n-grid :cols="3" :x-gap="12" :y-gap="8">
-                  <n-grid-item v-for="token in visibleGroupTokens" :key="token.id">
-                    <n-checkbox :value="token.id">{{ token.name }}</n-checkbox>
-                  </n-grid-item>
-                </n-grid>
-              </n-checkbox-group>
-              <div v-if="hasMoreGroupTokens" style="text-align: center; margin-top: 8px;">
-                <n-button size="tiny" text type="primary" @click="loadMoreGroupTokens">
-                  显示更多（剩余 {{ filteredGroupTokens.length - visibleGroupTokens.length }} 个）
-                </n-button>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <!-- 分组列表 -->
-        <n-divider title-placement="left" style="margin: 0 0 16px 0">
-          分组列表
-        </n-divider>
-        <!-- 批量操作工具栏 -->
-        <div
-          v-if="tokenGroups.length > 0"
-          style="
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            margin-bottom: 12px;
-            padding: 8px 12px;
-            background: #f0f0f0;
-            border-radius: 6px;
-          "
-        >
-          <n-checkbox
-            :checked="batchDeleteSelectedGroupIds.length === tokenGroups.length && tokenGroups.length > 0"
-            :indeterminate="batchDeleteSelectedGroupIds.length > 0 && batchDeleteSelectedGroupIds.length < tokenGroups.length"
-            @update:checked="toggleSelectAllGroups"
-          >
-            全选
-          </n-checkbox>
-          <n-space>
-            <span style="font-size: 12px; color: #86909c">
-              已选 {{ batchDeleteSelectedGroupIds.length }} / {{ tokenGroups.length }}
-            </span>
-            <n-popconfirm
-              @positive-click="batchDeleteGroups"
-              positive-text="确定删除"
-              negative-text="取消"
-            >
-              <template #trigger>
-                <n-button
-                  size="small"
-                  type="error"
-                  :disabled="batchDeleteSelectedGroupIds.length === 0"
-                >
-                  批量删除 ({{ batchDeleteSelectedGroupIds.length }})
-                </n-button>
-              </template>
-              确定删除选中的 {{ batchDeleteSelectedGroupIds.length }} 个分组？分组中的账号不会被删除。
-            </n-popconfirm>
-          </n-space>
-        </div>
-        <div
-          style="
-            max-height: 500px;
-            overflow-y: auto;
-            border: 1px solid #e5e7eb;
-            border-radius: 8px;
-            padding: 12px;
-          "
-        >
-          <div
-            v-for="group in tokenGroups"
-            :key="group.id"
-            style="
-              padding: 12px;
-              border: 1px solid #e5e7eb;
-              border-radius: 6px;
-              margin-bottom: 12px;
-              background: #fafafa;
-            "
-          >
-            <div
-              style="
-                display: flex;
-                justify-content: space-between;
-                align-items: flex-start;
-                gap: 12px;
-              "
-            >
-              <div style="flex: 1">
-                <!-- 编辑模式 -->
-                <div
-                  v-if="editingGroupId === group.id"
-                  style="display: flex; gap: 8px"
-                >
-                  <n-input
-                    v-model:value="editingGroupName"
-                    placeholder="分组名称"
-                    size="small"
-                    style="width: 150px"
-                  />
-                  <div style="display: flex; gap: 6px; align-items: center">
-                    <div
-                      v-for="color in groupColors"
-                      :key="color"
-                      :style="{
-                        width: '20px',
-                        height: '20px',
-                        backgroundColor: color,
-                        borderRadius: '4px',
-                        border: editingGroupColor === color ? '3px solid #000' : '2px solid #ddd',
-                        cursor: 'pointer',
-                      }"
-                      @click="editingGroupColor = color"
-                    />
-                  </div>
-                  <n-button
-                    size="small"
-                    type="primary"
-                    @click="saveEditGroup"
-                    style="width: 60px"
-                  >
-                    保存
-                  </n-button>
-                  <n-button
-                    size="small"
-                    @click="cancelEditGroup"
-                    style="width: 60px"
-                  >
-                    取消
-                  </n-button>
-                </div>
-                <!-- 显示模式 -->
-                <div v-else>
-                  <div
-                    style="
-                      display: flex;
-                      align-items: center;
-                      gap: 8px;
-                      margin-bottom: 8px;
-                    "
-                  >
-                    <n-checkbox
-                      :checked="batchDeleteSelectedGroupIds.includes(group.id)"
-                      @update:checked="(checked) => toggleBatchDeleteGroupSelection(group.id, checked)"
-                    />
-                    <div
-                      :style="{
-                        width: '16px',
-                        height: '16px',
-                        backgroundColor: group.color,
-                        borderRadius: '3px',
-                      }"
-                    />
-                    <span style="font-weight: 500; font-size: 14px">
-                      {{ group.name }}
-                    </span>
-                    <n-tag size="small" type="info">
-                      {{ groupTokenIdsMap.get(group.id)?.length || 0 }} 个账号
-                    </n-tag>
-                  </div>
-                  <div
-                    style="
-                      display: flex;
-                      gap: 4px;
-                      flex-wrap: wrap;
-                      margin-bottom: 8px;
-                    "
-                  >
-                    <div
-                      v-for="tokenId in (groupTokenIdsMap.get(group.id) || [])"
-                      :key="tokenId"
-                      style="
-                        padding: 2px 8px;
-                        background: white;
-                        border: 1px solid #ddd;
-                        border-radius: 4px;
-                        font-size: 12px;
-                        display: flex;
-                        align-items: center;
-                        gap: 4px;
-                      "
-                    >
-                      {{ tokens.find((t) => t.id === tokenId)?.name }}
-                      <n-button
-                        size="tiny"
-                        type="error"
-                        text
-                        @click="removeTokenFromSelectedGroup(group.id, tokenId)"
-                      >
-                        ×
-                      </n-button>
-                    </div>
-                  </div>
-                  <!-- 添加token到分组 -->
-                  <div style="margin-bottom: 8px">
-                    <n-select
-                      placeholder="添加账号到分组"
-                      size="small"
-                      filterable
-                      :options="groupAvailableTokenOptionsMap.get(group.id) || []"
-                      @update:value="
-                        (tokenId) => {
-                          if (tokenId) {
-                            addTokenToSelectedGroup(group.id, tokenId);
-                          }
-                        }
-                      "
-                    />
-                  </div>
-                </div>
-              </div>
-
-              <!-- 操作按钮 -->
-              <div
-                style="display: flex; gap: 8px"
-                v-if="editingGroupId !== group.id"
-              >
-                <n-button size="small" @click="startEditGroup(group.id)">
-                  编辑
-                </n-button>
-                <n-button
-                  size="small"
-                  type="error"
-                  @click="deleteGroup(group.id)"
-                >
-                  删除
-                </n-button>
-              </div>
-            </div>
-          </div>
-
-          <div
-            v-if="tokenGroups.length === 0"
-            style="text-align: center; padding: 24px; color: #86909c"
-          >
-            暂无分组，请创建一个新分组
-          </div>
-        </div>
-
-        <!-- 关闭按钮 -->
-        <div class="modal-actions" style="margin-top: 20px; text-align: right">
-          <n-button @click="showGroupManageModal = false; batchDeleteSelectedGroupIds = []">关闭</n-button>
-        </div>
-      </div>
-    </n-modal>
+      :token-groups="tokenGroups"
+      :group-token-ids-map="groupTokenIdsMap"
+      :group-available-token-options-map="groupAvailableTokenOptionsMap"
+      :token-name-map="tokenNameMap"
+      :all-tokens="tokens"
+    />
 
     <!-- 添加Token弹窗（与 Token 管理页统一的布局与自适应） -->
     <n-modal
@@ -6912,6 +6070,9 @@ import TokenCard from "@/components/TokenCard.vue";
 import GameWindowToolbar from "@/components/GameWindowToolbar.vue";
 import PurchaseListSelector from "@/components/batch/PurchaseListSelector.vue";
 import OnlineDuration from "@/components/batch/OnlineDuration.vue";
+import GroupManageModal from "@/components/batch/GroupManageModal.vue";
+import TaskRecordsModal from "@/components/batch/TaskRecordsModal.vue";
+import ScheduledTasksModal from "@/components/batch/ScheduledTasksModal.vue";
 import useIndexedDB from "@/hooks/useIndexedDB";
 import { storage } from "@/utils/crossPlatformStorage";
 import SponsorModal from "@/components/Common/SponsorModal.vue";
@@ -7303,6 +6464,15 @@ const getSortIcon = (field) => {
 };
 
 const tokens = computed(() => tokenStore.gameTokens);
+
+// ✅ tokenId → 名称 的索引：分组管理弹窗里每个账号标签都用它取名字，
+//    原先模板内写 `tokens.find(t => t.id === tokenId)`，每个标签一次 O(n) 线性查找，
+//    分组多、账号多时是 O(分组数 × 每组账号数 × 总账号数)；这里预建一次 Map，查找降为 O(1)。
+const tokenNameMap = computed(() => {
+  const map = new Map();
+  for (const t of tokens.value || []) map.set(t.id, t.name);
+  return map;
+});
 
 // ===== 分组账号索引：避免模板内每个分组重复执行 O(n²) 的 getValidGroupTokenIds =====
 const groupTokenIdsMap = computed(() => {
@@ -11051,6 +10221,7 @@ const batchSettings = reactive({
   defaultRetryCount: 2,             // 默认重试次数
   retryDelay: 10000,                 // 重试延迟(ms)
   accountRetryInterval: 5000,       // 账号间重试间隔(ms)
+  pushKickReconnectWaitSeconds: 30, // 推图执行中被顶号后等待重连(秒)：默认30，可设60/120；定时任务导致的断开不适用
   pushMapMode: 'schedule',          // 批量推图模式：'schedule'=定时任务优先（定时到点暂停推图，执行完恢复）；'push'=推关模式（推图保活不断开，定时任务抑制定）
   // 宠物合成等级限制
   petMergeMaxLevelEnabled: true,    // 是否启用宠物合成等级限制，默认开启
@@ -11391,7 +10562,8 @@ const avatarLoadError = ref(false);
 // Scheduled Tasks State Management
 const scheduledTasks = ref([]); // List of all scheduled tasks
 const showTaskModal = ref(false); // Control the visibility of the add/edit task modal
-const showTasksModal = ref(false); // Control the visibility of the tasks list modal
+// 任务列表弹窗已抽离为独立组件，通过 ref 命令式打开（父组件 render 不引用其可见性）
+const scheduledTasksModalRef = ref(null);
 const editingTask = ref(null); // Currently editing task
 
 // 定时任务列表搜索：仅过滤展示，不改动 scheduledTasks，也不影响上方的全局操作按钮
@@ -11430,9 +10602,10 @@ const visibleScheduledTasks = computed(() => {
   });
 });
 // 关闭列表弹窗时清空搜索，避免下次打开还停留在上次的过滤结果
-watch(showTasksModal, (visible) => {
-  if (!visible) taskSearchKeyword.value = "";
-});
+// （弹窗已抽离为独立组件，通过 ref 命令式打开，这里改为暴露给组件回调）
+const openScheduledTasksModal = () => {
+  scheduledTasksModalRef.value?.open();
+};
 const showCampChallengeModal = ref(false); // 营地挑战预设弹窗（批量保存到选中账号）
 const campChallengeForm = ref({ ...DEFAULT_CAMP_CHALLENGE_SETTINGS }); // 营地挑战预设编辑表单
 const showStarChallengeModal = ref(false); // 星级挑战预设弹窗（批量保存到选中账号）
@@ -14405,24 +13578,15 @@ const isScheduledTaskRunning = ref(false);
 import { taskExecutionRecords } from '@/utils/taskRecords';
 // localStorage 容量诊断 / 自动清理（配额写满时不再误判为「存储不可用」而取消任务）
 import { autoFreeStorage, formatBytes, getStorageUsageTop, isQuotaError } from '@/utils/storageUsage';
-const showTaskRecordsModal = ref(false);
+// 「任务完成情况」弹窗已抽离为独立组件，通过 ref 命令式打开（父组件 render 不引用其状态）
+const taskRecordsModalRef = ref(null);
 
 // ✅ 任务记录稳定 key：新记录带 recordKey（连接失败补跑复用同一条记录），
 //    历史旧记录没有该字段时退回 id / startTime-name，保证升级前后数据都能正常展示与去重
 const getTaskRecordKey = (r) => r?.recordKey || r?.id || `${r?.startTime}-${r?.name}`;
 
-// 展示用记录：按稳定 key 去重后按开始时间倒序（最新在前），避免合并历史记录后顺序错乱和重复项
-const sortedTaskRecords = computed(() => {
-  const seen = new Set();
-  const unique = [];
-  for (const r of taskExecutionRecords.value) {
-    const id = getTaskRecordKey(r);
-    if (seen.has(id)) continue;
-    seen.add(id);
-    unique.push(r);
-  }
-  return unique.sort((a, b) => (b.startTime || 0) - (a.startTime || 0));
-});
+// 展示用记录已改为 TaskRecordsModal 内部自行计算，父组件不再引用记录数组，
+// 避免任务进度每次更新都触发整页 render。
 
 // 打开任务完成情况Modal（重新加载数据）
 const openTaskRecordsModal = () => {
@@ -14448,8 +13612,9 @@ const openTaskRecordsModal = () => {
     console.log(`[定时任务] 打开任务完成情况，共 ${taskExecutionRecords.value.length} 条记录（全部来自内存）`);
   }
   
-  showTaskRecordsModal.value = true;
+  // 命令式打开弹窗组件（父组件 render 不再引用其可见性状态，避免整页重渲染）
   syncQueueDisplay(); // 打开时同步队列展示
+  taskRecordsModalRef.value?.open();
 };
 
 // 同步到全局，供推图循环 (pushMapRunner) 检测定时任务互斥
@@ -14457,6 +13622,13 @@ watch(isScheduledTaskRunning, (v) => { window._isScheduledTaskRunning = v; }, { 
 
 // 同步推图模式到全局，供调度器与 pushMapRunner 判断是否抑制定时任务
 watch(() => batchSettings.pushMapMode, (v) => { window._pushMapMode = v; }, { immediate: true });
+
+// 同步「推图被顶号等待」到全局，供 pushMapRunner 读取（默认 30 秒，可设 60/120 秒）
+watch(
+  () => batchSettings.pushKickReconnectWaitSeconds,
+  (v) => { window._pushKickReconnectWaitMs = Math.max(0, Number(v) || 0) * 1000; },
+  { immediate: true },
+);
 
 /** 是否有账号正在推图（用于「推关模式」下抑制定时任务；以 window._pt 实时状态为准，无过期标志问题） */
 const isPushMapActive = () => {
@@ -15373,6 +14545,8 @@ const scheduleMidnightClear = () => {
 };
 
 // 页面加载时恢复数据并调度自动清空
+let visibilityChangeHandler = null; // visibilitychange 监听器引用，便于卸载时移除
+
 onMounted(() => {
   // ✅ 记录当前客户端实际运行的构建版本：浏览器标签页/安装包若停留在旧构建，
   // 会继续跑旧逻辑（如已被取消的「定时任务执行中拒绝日常批量启动」），
@@ -15407,7 +14581,7 @@ onMounted(() => {
       });
     }, 400);
 
-    document.addEventListener('visibilitychange', () => {
+    const onVisibilityChange = () => {
       const hidden = document.visibilityState === 'hidden';
       addLog({
         time: new Date().toLocaleTimeString(),
@@ -15416,7 +14590,10 @@ onMounted(() => {
           : '✅ 窗口已回到前台：定时器节流解除',
         type: hidden ? 'warning' : 'info',
       });
-    });
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    // ✅ 登记到卸载清理：组件反复进出页面时若不移除，监听器会不断叠加（每次切前后台都触发 N 次日志）
+    visibilityChangeHandler = onVisibilityChange;
   } catch (e) { /* 自检失败不影响使用 */ }
 
   // 从 localStorage 加载当天的任务完成情况
@@ -16417,6 +15594,12 @@ watch(() => route.query.openNightmare, (val) => {
 onBeforeUnmount(() => {
   _componentUnmounted = true; // 标记组件已卸载，阻止 interval 回调继续执行
   window.removeEventListener('resize', handleApexCheerResize);
+
+  // ✅ 移除 visibilitychange 监听器（否则每次进出本页都会叠加一个，切前后台时日志重复刷屏）
+  if (visibilityChangeHandler) {
+    document.removeEventListener('visibilitychange', visibilityChangeHandler);
+    visibilityChangeHandler = null;
+  }
 
   // 停止逐鹿盐山定时调度
   stopApexScheduler();
@@ -20369,24 +19552,37 @@ const handleSwitchSaltFieldPeachFormation = async () => {
 };
 
 const filterErrorsOnly = ref(false);
-const errorCount = computed(() => {
-  return logs.value.filter((log) => log.type === "error").length;
-});
 
+// ✅ 日志渲染上限：性能模式下只渲染最近 N 条（数据仍完整保留在 logs 里供「复制日志」使用）
+const LOG_RENDER_LIMIT_PERF = 200;
+const LOG_RENDER_LIMIT_DEFAULT = 400;
 
-const filteredLogs = computed(() => {
-  let result;
+// ✅ 单次遍历同时产出「渲染列表 + 错误数」，替代原先两个各自全量扫描的 computed：
+//    原实现每追加一条日志，errorCount 会全量 filter 一遍、filteredLogs 再 filter/slice 一遍，
+//    日志满 1000 条时每次都是 ~2000 次比较。现在合并为一次 O(n) 扫描。
+const logView = computed(() => {
+  const all = logs.value;
+  const limit = performanceMode.value ? LOG_RENDER_LIMIT_PERF : LOG_RENDER_LIMIT_DEFAULT;
+  let errors = 0;
   if (filterErrorsOnly.value) {
-    result = logs.value.filter((log) => log.type === "error");
-  } else {
-    result = logs.value;
+    const out = [];
+    for (let i = 0; i < all.length; i++) {
+      if (all[i].type === "error") {
+        errors++;
+        out.push(all[i]);
+      }
+    }
+    return { list: out.length > limit ? out.slice(-limit) : out, errorCount: errors };
   }
-  // ✅ 性能模式：渲染层仅保留最近200条，降低DOM节点数量与列表diff开销（完整日志仍在 logs 中保留）
-  if (performanceMode.value && result.length > 200) {
-    return result.slice(-200);
+  // 非过滤分支：仍需完整统计错误数（用于头部「N 个错误」标记）
+  for (let i = 0; i < all.length; i++) {
+    if (all[i].type === "error") errors++;
   }
-  return result;
+  return { list: all.length > limit ? all.slice(-limit) : all, errorCount: errors };
 });
+
+const errorCount = computed(() => logView.value.errorCount);
+const filteredLogs = computed(() => logView.value.list);
 
 const currentRunningTokenName = computed(() => {
   const t = tokens.value.find((x) => x.id === currentRunningTokenId.value);
@@ -20464,19 +19660,35 @@ const showModuleGrid = computed(() => showCardSections.value);
 const showDailyProgress = computed(() => showCardSections.value);
 const showMonthlyProgress = computed(() => showCardSections.value);
 
-// ✅ 一键性能模式：同时关闭卡片详情、收起所有展开区、限制日志渲染条数，降低渲染压力
+// ✅ 性能模式追加两项真正省开销的开关（原先只藏卡片详情，实测仅降 7.3%）：
+//   1) 关闭卡片内无限循环 CSS 动画 —— 云电脑/无 GPU 环境下这些动画全部走 CPU
+//      软件光栅化，即使不重渲染也在持续占用主线程（空闲时 WebView2 高占用的主因之一）
+//   2) 收紧 LazyMount 的提前挂载范围 —— 60 张卡的场景下直接减少同时挂载的卡片数
+const LANE_MARGIN_NORMAL = '800px 0px 800px 0px';
+const LANE_MARGIN_PERF = '200px 0px 200px 0px';
+const lazyMountMargin = computed(() => (performanceMode.value ? LANE_MARGIN_PERF : LANE_MARGIN_NORMAL));
+
+// ✅ 一键性能模式：同时关闭卡片详情、收起所有展开区、限制日志渲染条数、
+//    关闭卡片动画、收紧懒挂载范围，降低渲染压力
 const togglePerformanceMode = () => {
   performanceMode.value = !performanceMode.value;
   localStorage.setItem('batchPerformanceMode', String(performanceMode.value));
+  // 同步给 TokenCard（卡片内部据此停止动画与 ResizeObserver）
+  document.documentElement.setAttribute('data-perf-mode', performanceMode.value ? '1' : '0');
   if (performanceMode.value) {
     isTowerExpandedForAll.value = false;
     isClimbTowerExpandedForAll.value = false;
     isWeirdTowerExpandedForAll.value = false;
-    message.success('⚡ 性能模式已开启：卡片详情已隐藏，日志仅渲染最近200条');
+    message.success('⚡ 性能模式已开启：卡片详情已隐藏、动画已暂停、懒加载范围收紧、日志仅渲染最近200条');
   } else {
-    message.info('性能模式已关闭，已恢复卡片详情显示');
+    message.info('性能模式已关闭，已恢复卡片详情与动画显示');
   }
 };
+
+// 页面加载时恢复性能模式标记（供 CSS 选择器使用）
+if (typeof document !== 'undefined') {
+  document.documentElement.setAttribute('data-perf-mode', performanceMode.value ? '1' : '0');
+}
 
 // 防休眠状态
 // ✅ 防休眠状态持久化
@@ -21532,24 +20744,36 @@ const scrollLogToBottom = () => {
   });
 };
 
+// ✅ 日志批量刷新：任务执行时日志可能每秒几十条，逐条 push 会让 1.3MB 的批量页
+//    跟随每条日志反复 render。这里攒 120ms 一次性合并写入，渲染次数降一个数量级。
+let _pendingLogs = [];
+let _logFlushTimer = null;
+const _flushPendingLogs = () => {
+  _logFlushTimer = null;
+  if (!_pendingLogs.length) return;
+  const batch = _pendingLogs;
+  _pendingLogs = [];
+  logs.value.push(...batch);
+  const maxLogEntries = batchSettings.maxLogEntries || 1000;
+  if (logs.value.length > maxLogEntries + 100) {
+    logs.value = logs.value.slice(-maxLogEntries);
+  }
+  if (autoScrollLog.value && logContainer.value) {
+    scrollLogToBottom();
+  }
+};
+
 const addLog = (log) => {
   // ✅ 记录全局日志活动时间：任务执行必然持续产生日志，
   // 长时间「进度无推进 + 无任何日志」即可判定定时任务异步链已断裂（用于互斥状态卡死自愈）
   _lastLogActivityAt = Date.now();
-  // 添加日志数据到数组
   log.id = ++_logSeq; // 稳定唯一 id，供 v-for:key 使用
-  logs.value.push(log);
-
-  // 限制logs数组大小，防止内存占用过大
-  const maxLogEntries = batchSettings.maxLogEntries || 1000;
-  if (logs.value.length > maxLogEntries) {
-    logs.value = logs.value.slice(-maxLogEntries);
+  _pendingLogs.push(log);
+  if (!_logFlushTimer) {
+    _logFlushTimer = setTimeout(_flushPendingLogs, 120);
   }
-
-  // 只有在启用自动滚动时才执行滚动（rAF 节流，每帧最多一次）
-  if (autoScrollLog.value && logContainer.value) {
-    scrollLogToBottom();
-  }
+  // 日志爆发时立即合并一次，避免缓冲无限增长
+  if (_pendingLogs.length > 500) _flushPendingLogs();
 };
 
 // 监听 tokenStore 全局日志（云端恢复等），转发到 UI 执行日志
@@ -21567,6 +20791,14 @@ watch(
           type: gLog.type === "error" ? "error" : gLog.type === "warn" ? "warning" : "info",
         });
         _globalLogProcessed.value.add(gLog.id);
+      }
+    }
+    // ✅ 去重集合只增不减会随运行时长无限膨胀：globalLogs 本身最多保留 30 条，
+    //    这里按当前仍存在的 id 收缩一次，旧 id 直接丢弃（不会导致重复转发）
+    if (_globalLogProcessed.value.size > 200) {
+      const alive = new Set(gLogs.map((l) => l.id));
+      for (const id of _globalLogProcessed.value) {
+        if (!alive.has(id)) _globalLogProcessed.value.delete(id);
       }
     }
   },
@@ -21602,6 +20834,9 @@ watch(filterErrorsOnly, (newValue, oldValue) => {
 });
 
 const copyLogs = () => {
+  // 先把缓冲中的日志合并进列表，避免复制时漏掉最近 120ms 的内容
+  if (_logFlushTimer) { clearTimeout(_logFlushTimer); _logFlushTimer = null; }
+  _flushPendingLogs();
   if (logs.value.length === 0) {
     message.warning("没有可复制的日志");
     return;
@@ -21620,6 +20855,11 @@ const copyLogs = () => {
 };
 
 const clearLogs = () => {
+  _pendingLogs = [];
+  if (_logFlushTimer) {
+    clearTimeout(_logFlushTimer);
+    _logFlushTimer = null;
+  }
   logs.value = [];
   message.success("日志已清空");
 };
