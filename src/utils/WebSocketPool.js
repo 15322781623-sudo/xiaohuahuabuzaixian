@@ -143,21 +143,30 @@ export class WebSocketPool {
           return null // 需要等待
         }
 
+        // ✅ 先「占位」再去等连接间隔：
+        //    原实现是先检查 activeCount、再 await 建连间隔、最后才 activeCount++。
+        //    由于 await 期间其它并发调用也会通过同一个上限检查，
+        //    N 个并发 acquire 会在同一刻全部判定「没满」，各自 await 之后各自自增，
+        //    实际并发可远超 poolSize（批量页配置 connectionInterval=300 时最明显）。
+        //    后果是服务端限流/拒连，表现为「前几个连上，后面成批连接超时」。
+        //    这里改为先自增占位，再按间隔顺序放行，保证 activeCount 永不超过 poolSize。
+        this.activeCount++
+        this.activeOwners.push(tokenId ?? null)
+        this.activeSlotTimes.push(Date.now())
+        this.stats.totalAcquired++
+
         // 连接间隔控制（避免同时创建太多连接）
         if (this.connectionInterval > 0) {
           const now = Date.now()
           const timeSinceLastConnection = now - this.lastConnectionTime
           if (timeSinceLastConnection < this.connectionInterval) {
             const waitTime = this.connectionInterval - timeSinceLastConnection
+            this.lastConnectionTime = now + waitTime
             await new Promise(r => setTimeout(r, waitTime))
+          } else {
+            this.lastConnectionTime = now
           }
-          this.lastConnectionTime = Date.now()
         }
-
-        this.activeCount++
-        this.activeOwners.push(tokenId ?? null)
-        this.activeSlotTimes.push(Date.now())
-        this.stats.totalAcquired++
 
         const waitTime = Date.now() - startTime
         this.stats.totalWaitTime += waitTime
@@ -222,16 +231,35 @@ export class WebSocketPool {
   /**
    * 释放一个槽位（信号量 release）
    * 如果有等待中的任务，自动唤醒下一个
-   * @param {string} tokenId - Token ID（用于日志追踪）
+   *
+   * ⚠️ 关于 tokenId 参数：
+   *   理想情况下每次 release 都应带上与 acquire 相同的 owner，做到精确匹配。
+   *   但历史实现里大量调用方（tasksBottle / tasksItem / tasksStore 等 90+ 处）
+   *   写的是 `releaseConnectionSlot()` 不带参数。这类调用若严格按 owner 匹配会
+   *   全部匹配失败 → 槽位永不释放 → 池子被第一批占满，第二批起全部
+   *   报「等待连接槽位超时」。为兼容这种写法，`release()` 在未传 tokenId 时
+   *   退化为「释放任意一个槽位」，保证计数一定能回落。
+   *
+   * @param {string} tokenId - Token ID（用于日志追踪）；不传则释放任一槽位
    */
   release(tokenId) {
-    const owner = tokenId ?? null
-    const idx = this.activeOwners.lastIndexOf(owner)
+    const hasOwner = tokenId !== undefined && tokenId !== null
+    const owner = hasOwner ? tokenId : null
+    let idx = hasOwner ? this.activeOwners.lastIndexOf(owner) : -1
+
     if (idx === -1) {
-      // ✅ 重复释放 / 未持有槽位：不能再递减计数，否则并发上限形同虚设。
-      //    槽位已经在前一次 release 里交给等待者了，这里直接返回。
-      return
+      if (hasOwner) {
+        // 指定了 owner 但找不到持有记录：
+        // 说明该槽位已在此前释放过（重复释放），不能再递减计数，否则并发上限形同虚设。
+        return
+      }
+      // ✅ 未指定 owner（历史调用写法）：释放任意一个槽位。
+      //    这是「按数量归还」语义，与 acquire 时的「按数量占用」对称，
+      //    能兜住所有忘记传 tokenId 的调用点，避免池子被永久占满。
+      if (this.activeOwners.length === 0) return
+      idx = this.activeOwners.length - 1
     }
+
     this.activeOwners.splice(idx, 1)
     // 时间戳与持有者同步移除，保证两个数组一一对应
     if (this.activeSlotTimes.length > idx) this.activeSlotTimes.splice(idx, 1)

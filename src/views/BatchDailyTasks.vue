@@ -15311,9 +15311,13 @@ const startScheduler = () => {
             }
 
             // ✅ 定时任务之间互斥：同一时刻只跑一个定时任务，其余任务排队
-            if (isScheduledTaskRunning.value && currentScheduledTask) {
+            //    ⚠️ 判断条件不能要求 currentScheduledTask 非空：
+            //    自愈路径会把 currentScheduledTask 置 null 而 isScheduledTaskRunning 未必同时复位，
+            //    这种「标记还在、对象已空」的不一致状态下若因此放行，
+            //    会在同一 tick 内直接并发启动两个任务（互相顶号 + tokenStatus 串写）。
+            if (isScheduledTaskRunning.value) {
               // 同一个定时任务正在执行，跳过
-              if (currentScheduledTask.id === task.id) {
+              if (currentScheduledTask?.id === task.id) {
                 return;
               }
               // ✅ 加入待执行队列（仅定时任务之间互斥）
@@ -15322,7 +15326,7 @@ const startScheduler = () => {
                 syncQueueDisplay(); // 同步响应式展示
                 addLog({
                   time: currentTime,
-                  message: `⏸️ 定时任务 ${task.name} 加入待执行队列（当前：${currentScheduledTask.name} 执行中，队列：${pendingTaskQueue.length}）`,
+                  message: `⏸️ 定时任务 ${task.name} 加入待执行队列（当前：${currentScheduledTask?.name || '未知任务'} 执行中，队列：${pendingTaskQueue.length}）`,
                   type: "info",
                 });
               }
@@ -17890,14 +17894,23 @@ const executeScheduledTask = async (task, options = {}) => {
             let _stallWatchdogId = null;
             const _stallWatchdog = new Promise((_, reject) => {
               _stallWatchdogId = setInterval(() => {
-                if (shouldStop.value) return;
+                // ✅ 不能因为 shouldStop=true 就直接放弃看门：
+                //    shouldStop 只影响「下一步是否继续」，已经悬挂在 await 上的任务
+                //    （例如 socket 半开的 sendWithPromise、十殿 waiting_midnight 无限等）
+                //    并不会因此返回。原实现一旦停止过就永久静默，
+                //    只能等 240 分钟的 BATCH_TASK_TIMEOUT，期间任务记录一直停在「执行中」，
+                //    用户看到的就是「任务卡住不动」。
+                //    这里改为：停止后仍保留看门，但给足宽裕的收尾时间（10 分钟）。
+                const effectiveThreshold = shouldStop.value
+                  ? Math.max(SCHEDULED_LOCK_SILENT_MS, 10 * 60 * 1000)
+                  : SCHEDULED_LOCK_SILENT_MS;
                 const lastActivity = Math.max(_scheduledTaskLastActivityAt || 0, _lastLogActivityAt || 0);
                 if (lastActivity <= 0) return;
                 const idleMs = Date.now() - lastActivity;
-                if (idleMs >= SCHEDULED_LOCK_SILENT_MS) {
+                if (idleMs >= effectiveThreshold) {
                   clearInterval(_stallWatchdogId);
                   _stallWatchdogId = null;
-                  console.error(`[定时任务] ${taskName} 连续 ${Math.round(idleMs / 60000)} 分钟无进度/日志，判定卡死并提前结束`);
+                  console.error(`[定时任务] ${taskName} 连续 ${Math.round(idleMs / 60000)} 分钟无进度/日志，判定卡死并提前结束${shouldStop.value ? '（已请求停止，等待收尾超时）' : ''}`);
                   reject(new Error(`任务卡死：连续 ${Math.round(idleMs / 60000)} 分钟无进度/日志（异步链断裂），已提前结束`));
                 }
               }, 30 * 1000);
@@ -19830,14 +19843,30 @@ const handleSwitchSaltFieldPeachFormation = async () => {
     }
   };
 
-  await runStreaming(selectedTokens.value, processFormation);
+  try {
+    await runStreaming(selectedTokens.value, processFormation);
 
-  const successCount = selectedTokens.value.filter(id => tokenStatus.value[id] === "completed").length;
-  const failCount = selectedTokens.value.filter(id => tokenStatus.value[id] === "failed").length;
-  const summary = `盐场蟠桃阵容切换完成：${successCount}成功，${failCount}失败`;
-  addLog({ time: new Date().toLocaleTimeString(), message: `=== ${summary} ===`, type: "info" });
-  message.success(summary);
-  isRunning.value = false;
+    const successCount = selectedTokens.value.filter(id => tokenStatus.value[id] === "completed").length;
+    const failCount = selectedTokens.value.filter(id => tokenStatus.value[id] === "failed").length;
+    const summary = `盐场蟠桃阵容切换完成：${successCount}成功，${failCount}失败`;
+    addLog({ time: new Date().toLocaleTimeString(), message: `=== ${summary} ===`, type: "info" });
+    message.success(summary);
+  } catch (e) {
+    // ✅ 顶层异常兜底，保证异常可观测
+    console.error('[切换盐场蟠桃阵容] 执行异常:', e);
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: `❌ 批量切换盐场蟠桃阵容异常：${e?.message || e}`,
+      type: 'error',
+    });
+  } finally {
+    // ✅ 必须在这里复位 isRunning：
+    //    isRunning 是硬互斥——processPendingQueue 与调度器 tick 都靠它判断「本页是否在跑」。
+    //    原实现只在正常结束处赋值，一旦 runStreaming / ensureConnection / setPoolSize
+    //    任一步抛错，isRunning 会永久为 true，此后所有定时任务只入队、永不执行，
+    //    最长需等 healthCheck 的 2 小时兜底（用户感知就是「卡任务」）。
+    isRunning.value = false;
+  }
 };
 
 const filterErrorsOnly = ref(false);
@@ -21443,30 +21472,39 @@ const waitForRetryCooldown = async (ms, reason, tag = "") => {
   const deadline = Date.now() + Math.max(0, ms);
   scheduledTaskWaiting = true; // ✅ 标记任务处于合法等待中，避免健康检查误清互斥
   let lastLoggedMinute = Infinity; // ✅ 首帧就要打一条「还剩 N 分钟」，否则第一次提示要等满 1 分钟
-  while (Date.now() < deadline) {
-    if (shouldStop.value) {
-      addLog({
-        time: new Date().toLocaleTimeString(),
-        message: "⏹️ 已停止，取消连接失败账号的补跑等待",
-        type: "warning",
-      });
-      return false;
+  // ✅ 必须用 try/finally 复位 scheduledTaskWaiting：
+  //    原实现只在「正常走完」时复位，用户点「停止」（shouldStop=true）会直接 return false，
+  //    标记永久留在 true。而该标记正是三道自愈机制的放行条件：
+  //      · isScheduledLockResidue 的残留清理     → 永久失效
+  //      · stale 层 1 / 层 2 的卡死检测          → 永久失效
+  //    结果是一次「停止」之后，本页后续所有卡住的任务都不再自动恢复，只能刷新页面。
+  try {
+    while (Date.now() < deadline) {
+      if (shouldStop.value) {
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: "⏹️ 已停止，取消连接失败账号的补跑等待",
+          type: "warning",
+        });
+        return false;
+      }
+      const remainMin = Math.ceil((deadline - Date.now()) / 60000);
+      if (remainMin < lastLoggedMinute) {
+        lastLoggedMinute = remainMin;
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `⏳ ${reason}，${tag ? `${tag} ` : ""}还有 ${remainMin} 分钟后开始补跑（可点「停止」取消）`,
+          type: "info",
+        });
+      }
+      // 保持活动心跳，避免健康检查把「安静等待」误判成异步链断裂
+      try { _scheduledTaskLastActivityAt = Date.now(); } catch (e) { /* 兜底 */ }
+      await new Promise((r) => setTimeout(r, 1000));
     }
-    const remainMin = Math.ceil((deadline - Date.now()) / 60000);
-    if (remainMin < lastLoggedMinute) {
-      lastLoggedMinute = remainMin;
-      addLog({
-        time: new Date().toLocaleTimeString(),
-        message: `⏳ ${reason}，${tag ? `${tag} ` : ""}还有 ${remainMin} 分钟后开始补跑（可点「停止」取消）`,
-        type: "info",
-      });
-    }
-    // 保持活动心跳，避免健康检查把「安静等待」误判成异步链断裂
-    try { _scheduledTaskLastActivityAt = Date.now(); } catch (e) { /* 兜底 */ }
-    await new Promise((r) => setTimeout(r, 1000));
+    return !shouldStop.value;
+  } finally {
+    scheduledTaskWaiting = false; // ✅ 无论正常结束、提前 return 还是抛错，都复位
   }
-  scheduledTaskWaiting = false; // ✅ 等待结束，复位标记
-  return !shouldStop.value;
 };
 
 /** 本轮全部账号跑完后，统一冷却并补跑连接失败的账号 */

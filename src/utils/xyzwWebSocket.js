@@ -690,6 +690,11 @@ export class XyzwWebSocketClient {
     this.lastHeartbeatAck = Date.now();  // 最后心跳响应时间
     this.heartbeatMissCount = 0;         // 连续心跳丢失计数
 
+    // ✅ 握手超时看门狗：防止 TCP/TLS 握手静默丢包时状态永久停在 connecting
+    //    默认 12 秒（浏览器侧 TCP+TLS 超时可达 30~130 秒，等它自己报错太久）
+    this._connectTimer = null;
+    this._connectTimeoutMs = Number(opts?.connectTimeoutMs) > 0 ? Number(opts.connectTimeoutMs) : 12000;
+
     // APK 入站诊断：启用后前 N 条入站报文会被捕获到控制台，
     // 用于在 APK 环境下定位“所有命令均超时”的根因
     this.debugInbound = false;
@@ -713,12 +718,38 @@ export class XyzwWebSocketClient {
   init() {
     wsLogger.info(`连接: ${this.url.split("?")[0]}`);
 
+    // ✅ 握手超时看门狗（本次修复的核心）：
+    //    原实现只挂 onopen/onmessage/onclose/onerror，没有任何计时器。
+    //    当 TCP/TLS 握手被静默丢包（直连被墙、代理隧道上游卡住）时，
+    //    浏览器可能几十秒甚至上百秒都不回调任何一个事件，
+    //    于是 store 里的 status 永久停在 "connecting" ——
+    //    用户看到卡片一直转圈、连接按钮 disabled、无法手动重试，只能刷新页面。
+    //    这里给握手加硬超时：到点仍未 open 就主动 close 并上报错误，
+    //    让状态机能继续走到 error/disconnected，从而触发刷新 Token / 重试。
+    this._clearConnectTimer();
+    this._connectTimer = setTimeout(() => {
+      this._connectTimer = null;
+      if (this.connected) return;
+      const rs = this.socket ? this.socket.readyState : -1;
+      if (rs === 1 /* OPEN */) return;
+      wsLogger.error(`连接握手超时（${this._connectTimeoutMs}ms，readyState=${rs}），主动断开以便重试`);
+      try { this.socket?.close(); } catch (_e) { /* ignore */ }
+      // 主动上报：让 store 走 onError 分支把 status 置为 error
+      if (this.onError) {
+        this.onError(new Error(`连接握手超时（${Math.round(this._connectTimeoutMs / 1000)}秒）`));
+      }
+    }, this._connectTimeoutMs);
+
     this.socket = new WebSocket(this.url);
     // 与 WsAgent 一致：强制二进制消息以 ArrayBuffer 形式接收，
     // 避免 Android WebView 默认 blob 模式导致的异步解析差异
     this.socket.binaryType = "arraybuffer";
+    // 记录该 socket 实例，便于回调里判断「事件是否属于当前 socket」
+    const _sock = this.socket;
 
     this.socket.onopen = () => {
+      if (_sock !== this.socket) return; // 旧 socket 迟到事件，忽略
+      this._clearConnectTimer();
       wsLogger.info("连接成功");
       this.connected = true;
       // 启动心跳机制
@@ -1384,7 +1415,22 @@ export class XyzwWebSocketClient {
 
         this.sendHeartbeat();
       } else {
-        wsLogger.warn("心跳检查失败: 连接状态异常");
+        // ✅ 连接异常必须主动判死，不能只打日志：
+        //    socket 已 CLOSED 但 onclose 未回调时（WebView 切后台、代理隧道半死、事件丢失），
+        //    原实现只 warn 一句就返回，既不 disconnect 也不通知 store，
+        //    于是 wsConnections[tokenId].status 永久停在 "connected"。
+        //    发送侧因 status==="connected" 仍放行 → 实际 sendWithPromise 抛「连接已关闭」，
+        //    用户看到「显示已连接但所有命令都失败」，只能刷新页面。
+        //    这里连续 2 次（约 10 秒）检测到异常即主动断开，让上层走重连。
+        this._abnormalHeartbeatCount = (this._abnormalHeartbeatCount || 0) + 1;
+        wsLogger.warn(
+          `心跳检查失败: 连接状态异常（readyState=${this.socket?.readyState}，连续 ${this._abnormalHeartbeatCount} 次）`,
+        );
+        if (this._abnormalHeartbeatCount >= 2) {
+          this._abnormalHeartbeatCount = 0;
+          wsLogger.error("连续检测到连接状态异常，主动断开以便重连");
+          this.disconnect();
+        }
       }
     }, this.heartbeatInterval);
   }
@@ -1898,6 +1944,16 @@ export class XyzwWebSocketClient {
     if (this.sendQueueTimer) {
       clearInterval(this.sendQueueTimer);
       this.sendQueueTimer = null;
+    }
+    // ✅ 一并清掉握手超时看门狗，避免连接建立后它仍然触发误判
+    this._clearConnectTimer();
+  }
+
+  /** ✅ 清理握手超时定时器（幂等） */
+  _clearConnectTimer() {
+    if (this._connectTimer) {
+      clearTimeout(this._connectTimer);
+      this._connectTimer = null;
     }
   }
 }

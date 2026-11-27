@@ -35,6 +35,17 @@ const TICK_INTERVAL_MS = 10000;
 const CARD_READY_TIMEOUT_MS = 20000;
 /** 到点因定时任务占用而挂起的启动，最长等待时间（超时放弃补跑，避免无限挂起） */
 const PENDING_START_MAX_WAIT_MS = 6 * 60 * 60 * 1000;
+/**
+ * 十殿定时会话的绝对上限。
+ * 用途：即使某个预设的战斗状态卡在 running/cooling/waiting_midnight 且不再推进，
+ * getRunningPresetCount() 恒 > 0 会让 tryCloseIfIdle 永远等不到空闲，
+ * nightmareScheduleActive 就会永久为 true —— 而批量日常页的 processPendingQueue
+ * 见到它就 return，导致**所有到点定时任务只入队、永不执行**。
+ * 这里给会话一个硬上限，超过必然释放（与 PENDING_START_MAX_WAIT_MS 保持同一量级）。
+ */
+const NIGHTMARE_SESSION_MAX_MS = 6 * 60 * 60 * 1000;
+/** 当前会话开始时间戳（0 表示无活跃会话），用于上面的硬上限判定 */
+let nightmareSessionStartedAt = 0;
 /** 计算「下次执行时间」时向后搜索的最大范围（天） */
 const NEXT_FIRE_SEARCH_DAYS = 40;
 
@@ -337,7 +348,31 @@ const tick = () => {
     nightmareScheduleActive.value = false;
     nightmareScheduleState.closePending = false;
     nightmareScheduleState.closeWaitingLogged = false;
+    nightmareSessionStartedAt = 0;
   }
+
+  // ✅ 会话硬上限兜底：只在「弹窗被关掉」时才清标志是不够的。
+  //    若某个预设的战斗状态停在 running/cooling/waiting_midnight 且不再推进
+  //    （卡点等待跨过午夜、战斗 Promise 断裂等），getRunningPresetCount() 恒 > 0，
+  //    tryCloseIfIdle 永远不会落地 closePending → nightmareScheduleActive 恒为 true
+  //    → 批量日常页的 processPendingQueue 直接 return → **所有到点定时任务只入队不执行**。
+  //    这里加一个绝对上限：超过 6 小时必然释放会话，保证队列不会永久饥饿。
+  if (nightmareScheduleActive.value && nightmareSessionStartedAt > 0) {
+    const heldMs = Date.now() - nightmareSessionStartedAt;
+    if (heldMs > NIGHTMARE_SESSION_MAX_MS) {
+      log(
+        `⚠️ 十殿定时会话已持续 ${Math.round(heldMs / 3600000)} 小时（超过 ${NIGHTMARE_SESSION_MAX_MS / 3600000} 小时上限），` +
+        `强制结束会话以释放定时任务队列`,
+        "warning",
+      );
+      nightmareScheduleActive.value = false;
+      nightmareScheduleState.closePending = false;
+      nightmareScheduleState.closeWaitingLogged = false;
+      nightmareSessionStartedAt = 0;
+      try { host?.close?.(); } catch (_e) { /* ignore */ }
+    }
+  }
+
   if (!nightmareScheduleEnabled.value || !host) return;
   const now = new Date();
 

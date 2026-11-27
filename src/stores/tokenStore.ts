@@ -1048,9 +1048,13 @@ export const useTokenStore = defineStore("tokens", () => {
       if (!refreshSuccess && retryCount < 3) {
         wsLogger.info(`Token刷新失败，${retryCount + 1}秒后重试 [${tokenId}]`);
         await new Promise((resolve) => setTimeout(resolve, (retryCount + 1) * 1000));
-        // 重试前清理标记，允许递归调用
-        refreshingTokenIds.value.delete(tokenId);
-        return attemptTokenRefresh(tokenId, forceReconnect, retryCount + 1);
+        // ⚠️ 这里不再 delete 标记后直接递归：
+        //    原实现删标记 → 递归（递归帧会重新 add）→ 递归帧 finally 因 retryCount!==0 不清理，
+        //    而唯一的清理点（删除）只在递归之前执行一次，
+        //    于是 refreshingTokenIds 永久为 true —— 该账号此后所有刷新请求都被
+        //    「Token正在刷新中」直接拦掉，Token 一过期就再也连不上，只能刷新页面恢复。
+        //    现在把重试链路完整包在同一个标记生命周期内（标记由最外层 finally 统一清理）。
+        return await attemptTokenRefresh(tokenId, forceReconnect, retryCount + 1);
       }
     } catch (error) {
       errorMessage = `刷新过程出错: ${(error as Error).message}`;
@@ -1063,7 +1067,8 @@ export const useTokenStore = defineStore("tokens", () => {
         error: errorMessage,
       };
 
-      // 清理刷新标记（仅在非重试情况下清理）
+      // ✅ 统一在最外层清理刷新标记：无论成功、失败、重试链路、还是抛异常，
+      //    都保证 refreshingTokenIds 不会残留（否则该账号永久无法再刷新）。
       if (retryCount === 0) {
         refreshingTokenIds.value.delete(tokenId);
       }
@@ -1099,7 +1104,14 @@ export const useTokenStore = defineStore("tokens", () => {
       // ✅ 主动断开（任务收尾 / 手动断开 / 删除账号）的账号不再自动重连：
       //    未开启保活的账号，任务执行完后必须断开连接，不能因 1006/握手失败在非批量页被 attemptTokenRefresh 重新连上；
       //    真实掉线（未置 intentionallyDisconnected）仍可正常重连，不受此限制。
-      if (shouldReconnect && !intentionallyClosed && (currentPath !== "/batch-tasks" || keepAliveReconnect)) {
+      // ✅ 修复路径判断：实际路由是 /admin/batch-daily-tasks（见 router/index.js），
+      //    原先比较的是不存在的 "/batch-tasks"，条件恒真 —— 批量页里刷新成功后
+      //    照样自动重连，与 ensureConnection 自己建的 batch 连接并存 →
+      //    同一账号双连接互相顶号，任务报「请求超时 / other login」，越跑越连不上。
+      const isBatchTasksPage = currentPath === "/admin/batch-daily-tasks"
+        || currentPath.startsWith("/admin/batch")
+        || currentPath === "/batch-tasks"; // 兼容历史写法
+      if (shouldReconnect && !intentionallyClosed && (!isBatchTasksPage || keepAliveReconnect)) {
         wsLogger.info(`触发自动重连 [${tokenId}] - 原因: ${isCurrentToken ? "当前切换的Token" : (forceReconnect ? "强制重连" : "页面要求")}`);
 
         // 先彻底关闭旧连接
@@ -1513,15 +1525,29 @@ export const useTokenStore = defineStore("tokens", () => {
     action: string,
     sessionId: string = currentSessionId,
   ) => {
-    const state = useLocalStorage(`ws_connection_${tokenId}`, {
+    const payload = {
       action, // 'connecting', 'connected', 'disconnecting', 'disconnected'
       sessionId,
       timestamp: Date.now(),
       url: window.location.href,
-    });
+    };
+    // ✅ 关键修复：原实现用 useLocalStorage 建了一个新 ref 却**从未给 state.value 赋值**，
+    //    而 useStorage 只在 key 为空时才写默认值，key 已有值时新建 ref 读到旧值、
+    //    后续 watch 又因 data 没变而不写盘 —— 结果是每个 token 的 ws_connection_*
+    //    永远冻结在「本标签页第一次调用时」的 action 与 timestamp。
+    //    连带后果：
+    //      · 刷新页面后 30 秒内，checkCrossTabConnection 会把这个过期的
+    //        {action:"connecting"} 当成「其他标签页正在连接」，直接放弃建连；
+    //      · getWebSocketStatus 回退读它，返回 connecting → 卡片一直转圈、按钮 disabled。
+    //    这里直接写 localStorage + 同步 activeConnections，保证状态真实反映当前动作。
+    try {
+      localStorage.setItem(`ws_connection_${tokenId}`, JSON.stringify(payload));
+    } catch (e) {
+      wsLogger.warn(`写入跨标签页状态失败: ${tokenId}`, e);
+    }
 
     if (activeConnections.value) {
-      activeConnections.value[tokenId] = state.value;
+      activeConnections.value[tokenId] = payload;
     }
   };
 
@@ -1620,6 +1646,10 @@ export const useTokenStore = defineStore("tokens", () => {
   ) => {
     wsLogger.info(`开始创建连接: ${tokenId}`);
 
+    // ✅ 提升到函数级：catch 中需要用它判断「当前 store 条目是否仍属于本次尝试」，
+    //    避免异常清理时误删后来者（并发调用）新建的连接。
+    let attemptClientKey: string | null = null;
+
     // ✅ 已连接且 Token 未变 → 直接复用（force=true 时跳过，用于换代理 / 400340 等确需重建的场景）
     if (!options.force) {
       const reused = reuseExistingConnection(tokenId, base64Token, onConnect);
@@ -1709,6 +1739,7 @@ export const useTokenStore = defineStore("tokens", () => {
       // 8. 设置连接状态（带会话ID）
       // 每次建连生成一个标识，供事件回调判断「事件是否属于当前连接」
       const clientKey = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+      attemptClientKey = clientKey; // ✅ 供 catch 判断归属
       (wsClient as any).__connKey = clientKey;
       wsConnections.value[tokenId] = {
         client: wsClient,
@@ -1805,10 +1836,20 @@ export const useTokenStore = defineStore("tokens", () => {
         //    若不校验会直接把新连接改成 disconnected，甚至触发刷新 Token / 重连，
         //    表现为「刚连上又失败、频繁刷新 Token」
         const curKey = wsConnections.value[tokenId]?.clientKey;
-        if (curKey && curKey !== clientKey) {
+        // ⚠️ 注意不能写成 `curKey && curKey !== clientKey`：
+        //    条目已被 closeWebSocketConnectionAsync 删除时 curKey 为 undefined，
+        //    守卫会失效，旧 socket 迟到的 onopen/onclose 仍会执行，
+        //    把已删除的连接重新标记状态、甚至触发 refreshGameData 再建一条连接。
+        if (curKey !== undefined && curKey !== clientKey) {
           wsLogger.debug(`忽略旧连接的断开事件（已被新连接替换） [${tokenId}]`);
           return;
         }
+        // ✅ 任何断开都必须释放 connect 锁：
+        //    原先只有「代理上游握手超时换 IP」这一个分支放锁，
+        //    普通断开（含只触发 onclose、未触发 onerror 的握手失败）会把锁占满 30 秒，
+        //    下一次连接必须空等到 300×100ms 强拆旧锁才继续 ——
+        //    用户感知就是「点一下卡半分钟才动」、「换 IP 后要等半分钟」。
+        try { releaseConnectionLock(tokenId, "connect"); } catch (_e) { /* ignore */ }
         const client = wsClient as any;
         const reason = event.code === 1006 ? "异常断开" : event.reason || "";
         wsLogger.wsDisconnect(tokenId, reason);
@@ -1986,6 +2027,25 @@ export const useTokenStore = defineStore("tokens", () => {
       return wsClient;
     } catch (error) {
       wsLogger.error(`创建连接失败 [${tokenId}]:`, error);
+      // ✅ 关键修复：异常时必须清理已写入的 "connecting" 条目。
+      //    原实现只做了跨标签页标记和放锁，既没删条目也没改状态，
+      //    于是 wsConnections[tokenId].status 永久停在 "connecting" ——
+      //    getWebSocketStatus 一直返回 connecting、waitForConnection 空等满 30/60 秒、
+      //    卡片一直转圈且连接按钮 disabled，用户只能刷新页面。
+      try {
+        const stale = wsConnections.value[tokenId];
+        // 只有当前条目仍属于本次尝试时才清理，避免误删后来者的新连接
+        if (stale && (!attemptClientKey || stale.clientKey === attemptClientKey)) {
+          stale.status = "error";
+          stale.lastError = {
+            timestamp: new Date().toISOString(),
+            error: error instanceof Error ? error.message : String(error),
+          };
+          // 客户端实例若已创建则一并断开，避免残留 socket
+          try { stale.client?.disconnect?.(); } catch (_e) { /* ignore */ }
+          delete wsConnections.value[tokenId];
+        }
+      } catch (_e) { /* 清理失败不影响错误返回 */ }
       updateCrossTabConnectionState(tokenId, "disconnected");
       releaseConnectionLock(tokenId, "connect");
       return null;
