@@ -21215,10 +21215,27 @@ const connectionQueue = {
   get active() { return wsPool.activeCount; }
 };
 
-const waitForConnectionSlot = async (timeout = 60000, owner = '_generic_') => {
-  // ✅ 槽位按 owner 记账：默认仍用 _generic_ 保持既有调用兼容，
-  //    但 ensureConnection 会传真实 tokenId（见下方 releaseConnectionSlot 注释）。
+const waitForConnectionSlot = async (timeout = 60000, owner) => {
+  // ✅ 槽位按 owner 记账；ensureConnection 会传真实 tokenId。
+  //    owner 不设默认值：让「未传」保持 undefined 语义，
+  //    否则 acquire 会用一个固定字符串记账，与 release 端无法对应。
   await wsPool.acquire(owner, timeout);
+};
+
+// ✅ 槽位归还必须带 owner。
+//    ⚠️ 这里**不能**写 `owner = '_generic_'` 这种默认参数：
+//    历史实现正是如此，导致所有无参调用（tasksBottle / tasksItem / tasksStore 等
+//    90+ 处 `releaseConnectionSlot()`）实际传的是字符串 '_generic_'，
+//    而 acquire 端用的是真实 tokenId —— 精确匹配必然失败、槽位永不释放，
+//    第一批 20 个账号跑完池子就满，第二批起全部「等待连接槽位超时」。
+//    现在保持 owner 原样透传（undefined 表示「按数量归还任意一个槽位」），
+//    由 WebSocketPool.release 统一处理两种语义。
+const releaseConnectionSlot = (owner) => {
+  try {
+    wsPool.release(owner);
+  } catch (e) {
+    // 归还失败不应影响任务收尾
+  }
 };
 
 // ✅ 槽位归还必须带 owner。
@@ -21227,14 +21244,6 @@ const waitForConnectionSlot = async (timeout = 60000, owner = '_generic_') => {
 //    '_generic_'，那么「同一账号的两次归还」或「A 账号归还时误扣了 B 的槽位」
 //    都无法区分，activeCount 会被多扣，实际并发悄悄超过 poolSize，
 //    服务端开始拒连，表现为「批量越跑越慢、后段账号成批连不上」。
-//    这里改为按 tokenId 记账，并对未传 owner 的旧调用保持兼容。
-const releaseConnectionSlot = (owner = '_generic_') => {
-  try {
-    wsPool.release(owner);
-  } catch (e) {
-    // 归还失败不应影响任务收尾
-  }
-};
 
 /**
  * 流式执行器：替代 Promise.all，确保同时只有 maxActive 个任务在运行
